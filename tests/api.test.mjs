@@ -1668,3 +1668,166 @@ test("5-Tab Central Management rules: Course fee immutability, permanent user de
     null,
   );
 });
+
+test("syncEnrollmentFeesToCourse syncs 0-fee student enrollments to the tagged Course immutable fee (₹15,000), purgeTestSandboxBatchIfRealBatchExists removes sandbox, and parse-course-sop extracts Weekly & Daily Goals with flexible batch dates", async () => {
+  const { env, call } = await campus();
+
+  // 1. Create DevOps course with ₹15,000 fee (1500000 paise) and real batch "DevOps (Azure) - 01-11/26" with flexible empty end_date
+  const devopsCourse = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      title: "DevOps",
+      description: "Production Azure DevOps & Kubernetes Bootcamp",
+      fee: 1500000,
+      currency: "INR",
+      syllabus: JSON.stringify([
+        { title: "Day 1 — DevOps & Git", detail: "Weekly Goal: Foundations | Daily Goal: Git branching" },
+      ]),
+    },
+  });
+  assert.equal(devopsCourse.status, 200);
+  const courseId = devopsCourse.data.id;
+
+  const realBatch = await call(owner, "admin/save", {
+    entity: "batches",
+    values: {
+      name: "DevOps (Azure) - 01-11/26",
+      course_id: courseId,
+      start_date: "2026-11-01",
+      end_date: "", // Flexible open end date allowed!
+      timezone: "Asia/Kolkata",
+      covered: 1,
+      status: "active",
+    },
+  });
+  assert.equal(realBatch.status, 200);
+  const realBatchId = realBatch.data.id;
+
+  // Verify Starter batch · self-paced (sandbox) is automatically purged on next admin/data or bootstrap call
+  const adminDataAfterRealBatch = await call(owner, "admin/data");
+  assert.equal(adminDataAfterRealBatch.status, 200);
+  assert.equal(
+    adminDataAfterRealBatch.data.batches.some((b) => b.id === "sandbox"),
+    false,
+    "Expected Starter batch · self-paced (sandbox) to be purged once a real batch exists",
+  );
+
+  // 2. Simulate legacy enrollments with fee=0 for Sandhya Gogula & Manohar Pillimitla in DevOps (Azure) - 01-11/26
+  const sandhya = await call(owner, "admin/users", {
+    name: "Sandhya Gogula",
+    email: "sandhyagogula703@gmail.com",
+    role: "student",
+  });
+  const manohar = await call(owner, "admin/users", {
+    name: "Manohar Pillimitla",
+    email: "manoharpillimitla@gmail.com",
+    role: "student",
+  });
+  assert.equal(sandhya.status, 200);
+  assert.equal(manohar.status, 200);
+
+  await env.DB.prepare(
+    "INSERT INTO enrollments (id,user_id,batch_id,fee,created) VALUES ('enr-sandhya',?,?,0,'2026-11-01T00:00:00Z')",
+  )
+    .bind(sandhya.data.id, realBatchId)
+    .run();
+  await env.DB.prepare(
+    "INSERT INTO enrollments (id,user_id,batch_id,fee,created) VALUES ('enr-manohar',?,?,0,'2026-11-01T00:00:00Z')",
+  )
+    .bind(manohar.data.id, realBatchId)
+    .run();
+
+  // Calling POST /api/admin/payment or GET /api/admin/data automatically syncs fee from 0 -> 1500000 (₹15,000)
+  const paySandhya = await call(owner, "admin/payment", {
+    enrollment_id: "enr-sandhya",
+    amount: 500000,
+    reference: "UPI-SANDHYA-001",
+    paid_at: "2026-11-29",
+  });
+  assert.equal(paySandhya.status, 200);
+
+  const syncedRows = (
+    await env.DB.prepare(
+      "SELECT id,fee FROM enrollments WHERE id IN ('enr-sandhya','enr-manohar') ORDER BY id",
+    ).all()
+  ).results;
+  assert.deepEqual(syncedRows, [
+    { id: "enr-manohar", fee: 1500000 },
+    { id: "enr-sandhya", fee: 1500000 },
+  ]);
+
+  // 3. Batch schedule deviation: updating start_date, end_date, and status='extended' while students are enrolled succeeds
+  const extendedRes = await call(owner, "admin/save", {
+    entity: "batches",
+    values: {
+      id: realBatchId,
+      name: "DevOps (Azure) - 01-11/26",
+      course_id: courseId,
+      start_date: "2026-11-05",
+      end_date: "2027-02-28",
+      timezone: "Asia/Kolkata",
+      covered: 2,
+      status: "extended",
+    },
+  });
+  assert.equal(extendedRes.status, 200);
+  const updatedBatchRow = await env.DB.prepare(
+    "SELECT start_date,end_date,status FROM batches WHERE id=?",
+  )
+    .bind(realBatchId)
+    .first();
+  assert.equal(updatedBatchRow.start_date, "2026-11-05");
+  assert.equal(updatedBatchRow.end_date, "2027-02-28");
+  assert.equal(updatedBatchRow.status, "extended");
+
+  // 4. POST /api/admin/parse-course-sop extracts Weekly Goals and Daily Goals from SOP text and multipart file upload
+  const sopRes = await call(owner, "admin/parse-course-sop", {
+    course_id: courseId,
+    text: [
+      "Week 1: Linux, Git & DevOps Culture",
+      "Weekly Goal: Build confidence with Linux CLI and Git branching workflows",
+      "Day 1: SDLC & Agile Foundations — Understand CI/CD pipelines and delivery lifecycle",
+      "Day 2: Git Branching & Merge Conflicts — Create feature branches, open PRs, and resolve conflicts",
+      "Week 2: Docker & Kubernetes Orchestration",
+      "Day 3: Dockerfile & Multi-Stage Builds — Containerize a Node.js & Python microservice",
+    ].join("\n"),
+  });
+  assert.equal(sopRes.status, 200);
+  assert.equal(sopRes.data.ok, true);
+  assert.equal(sopRes.data.syllabus.length, 3);
+  assert.match(sopRes.data.syllabus[0].week, /Week 1/i);
+  assert.match(sopRes.data.syllabus[0].title, /Day 1/i);
+  assert.match(sopRes.data.syllabus[0].detail, /Weekly Goal:/i);
+  assert.match(sopRes.data.syllabus[0].detail, /Daily Goal:/i);
+  assert.match(sopRes.data.syllabus[2].week, /Week 2/i);
+
+  // Multipart SOP upload test
+  const sopForm = new FormData();
+  sopForm.set(
+    "file",
+    new File(
+      [
+        "Week 1: Azure Cloud Infrastructure\nDay 1: Azure VNet & Subnets | Configure public/private subnets and NSGs\nDay 2: Terraform IaC | Provision Azure resources with Terraform state",
+      ],
+      "azure-sop.md",
+      { type: "text/markdown" },
+    ),
+  );
+  const mpRes = await api(
+    new Request("https://campus.test/api/admin/parse-course-sop", {
+      method: "POST",
+      headers: {
+        "oai-authenticated-user-id": owner.id,
+        "oai-authenticated-user-email": owner.email,
+      },
+      body: sopForm,
+    }),
+    env,
+  );
+  assert.equal(mpRes.status, 200);
+  const mpJson = await mpRes.json();
+  assert.equal(mpJson.ok, true);
+  assert.equal(mpJson.syllabus.length, 2);
+  assert.match(mpJson.syllabus[0].title, /Day 1/i);
+  assert.match(mpJson.syllabus[1].title, /Day 2/i);
+});

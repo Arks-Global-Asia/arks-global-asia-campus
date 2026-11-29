@@ -86137,6 +86137,264 @@ async function ensureUnassignedCourse(db) {
     `INSERT OR IGNORE INTO courses (id,title,description,syllabus,fee,currency) VALUES ('unassigned','Unassigned','Pending course assignment','[{"title":"Pending","detail":"Tag a course to this batch"}]',0,'INR')`
   );
 }
+async function decompressionBytes(bytes, format = "deflate-raw") {
+  if (typeof DecompressionStream === "function") {
+    try {
+      const ds = new DecompressionStream(format);
+      const writer = ds.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+    } catch {
+    }
+  }
+  return bytes;
+}
+async function extractReadableTextFromSopBuffer(buf, fileName = "") {
+  const lower = String(fileName || "").toLowerCase();
+  if (/\.docx$/i.test(lower)) {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let offset = 0;
+    const chunks = [];
+    while (offset + 30 <= buf.byteLength) {
+      const sig2 = view.getUint32(offset, true);
+      if (sig2 !== 67324752) {
+        offset++;
+        continue;
+      }
+      const method = view.getUint16(offset + 8, true);
+      const compSize = view.getUint32(offset + 18, true);
+      const nameLen = view.getUint16(offset + 26, true);
+      const extraLen = view.getUint16(offset + 28, true);
+      const nameBytes = buf.subarray(offset + 30, offset + 30 + nameLen);
+      const entryName = new TextDecoder().decode(nameBytes);
+      const dataStart = offset + 30 + nameLen + extraLen;
+      const dataEnd = Math.min(buf.byteLength, dataStart + compSize);
+      if (/word\/document\.xml$/i.test(entryName) && dataEnd > dataStart) {
+        try {
+          const slice = buf.subarray(dataStart, dataEnd);
+          const xmlBytes = method === 8 ? await decompressionBytes(slice, "deflate-raw") : slice;
+          const xml = new TextDecoder("utf-8", { fatal: false }).decode(
+            xmlBytes
+          );
+          const paragraphs = xml.replace(/<\/w:p>/gi, "\n").replace(/<\/w:tr>/gi, "\n").replace(/<w:tab[^>]*\/>/gi, "	").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+          chunks.push(paragraphs);
+        } catch {
+        }
+      }
+      offset = dataEnd > offset ? dataEnd : offset + 30;
+    }
+    if (chunks.length) return chunks.join("\n").trim();
+  }
+  if (/\.pdf$/i.test(lower)) {
+    const rawLatin = new TextDecoder("latin1").decode(buf);
+    const extracted = [];
+    const streamRegex = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
+    let m;
+    while ((m = streamRegex.exec(rawLatin)) !== null) {
+      const streamStr = m[1];
+      let decodedStream = streamStr;
+      try {
+        const bytes = new Uint8Array(streamStr.length);
+        for (let i = 0; i < streamStr.length; i++)
+          bytes[i] = streamStr.charCodeAt(i) & 255;
+        const inflated = await decompressionBytes(bytes, "deflate");
+        decodedStream = new TextDecoder("latin1").decode(inflated);
+      } catch {
+      }
+      const strLiterals = decodedStream.match(/\(([^()\\]|\\.)*\)/g) || [];
+      if (strLiterals.length) {
+        const line = strLiterals.map(
+          (lit) => lit.slice(1, -1).replace(/\\n/g, "\n").replace(/\\r/g, " ").replace(/\\\(/g, "(").replace(/\\\)/g, ")")
+        ).join(" ").replace(/\s+/g, " ").trim();
+        if (line.length > 2) extracted.push(line);
+      }
+    }
+    if (extracted.length) return extracted.join("\n").trim();
+    const asciiLines = rawLatin.match(/[A-Za-z0-9][A-Za-z0-9 ,.:;()\-_/|&+#]{4,}/g)?.filter(
+      (l) => !/^(obj|endobj|stream|endstream|xref|trailer|startxref|Type|Font|Page|Parent|Resources|Filter|FlateDecode|Length)/i.test(
+        l.trim()
+      )
+    ) || [];
+    if (asciiLines.length) return asciiLines.join("\n").trim();
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(buf).trim();
+}
+async function parseSopIntoWeeklyAndDailyGoals(rawText, env = {}) {
+  const cleanText = String(rawText || "").replace(/\r\n/g, "\n").trim().slice(0, 45e3);
+  if (env?.DEEPSEEK_API_KEY) {
+    try {
+      const res = await fetch("https://api.deepseek.com/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`
+        },
+        body: JSON.stringify({
+          model: env.DEEPSEEK_MODEL || "deepseek-chat",
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content: 'Extract a structured Course SOP Roadmap divided into Weekly Goals and Daily Goals. Return strict JSON: {"syllabus":[{"week":"Week 1 \u2014 Weekly Goal Title","weekly_goal":"Core outcome for the week","title":"Day 1 \u2014 Topic Title","daily_goal":"Specific daily goal and hands-on tasks","detail":"Weekly Goal: ... | Daily Goal: ..."}]} with 1 to 100 items. Do not use rigid calendar dates so batches can shift start/end dates flexibly.'
+            },
+            {
+              role: "user",
+              content: cleanText
+            }
+          ]
+        }),
+        signal: AbortSignal.timeout(15e3)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = JSON.parse(
+          data.choices?.[0]?.message?.content || "{}"
+        );
+        if (Array.isArray(parsed.syllabus) && parsed.syllabus.length > 0) {
+          const normalized = parsed.syllabus.slice(0, 100).map((item, idx) => {
+            const week = String(
+              item.week || item.weekly_goal || `Week ${Math.floor(idx / 5) + 1}`
+            ).trim().slice(0, 160);
+            const rawTitle = String(
+              item.title || `Day ${idx + 1} \u2014 Topic ${idx + 1}`
+            ).trim().slice(0, 200);
+            const dailyGoal = String(
+              item.daily_goal || item.detail || "Complete daily guided practice and review."
+            ).trim().slice(0, 800);
+            const detail = String(
+              item.detail || (week ? `Weekly Goal: ${week} \xB7 Daily Goal: ${dailyGoal}` : dailyGoal)
+            ).trim().slice(0, 1e3);
+            return {
+              week,
+              weekly_goal: String(item.weekly_goal || week).slice(0, 300),
+              title: rawTitle,
+              daily_goal: dailyGoal,
+              detail
+            };
+          }).filter((s) => s.title && s.detail);
+          if (normalized.length) return normalized;
+        }
+      }
+    } catch {
+    }
+  }
+  const lines = cleanText.split(/\n+/).map((l) => l.replace(/^[\s•*\-]+/, "").trim()).filter(Boolean);
+  let currentWeek = "Week 1 \u2014 Core Foundations";
+  let currentWeeklyGoal = "Establish foundational concepts and hands-on workflow";
+  const items = [];
+  let pendingItem = null;
+  const flushPending = () => {
+    if (!pendingItem) return;
+    const dg = pendingItem.daily_goal.trim() || `Master ${pendingItem.title} with guided hands-on lab tasks.`;
+    items.push({
+      week: pendingItem.week,
+      weekly_goal: pendingItem.weekly_goal,
+      title: pendingItem.title.slice(0, 200),
+      daily_goal: dg.slice(0, 800),
+      detail: `Weekly Goal: ${pendingItem.weekly_goal} | Daily Goal: ${dg}`.slice(
+        0,
+        1e3
+      )
+    });
+    pendingItem = null;
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^#+\s*/, "").trim();
+    if (!line) continue;
+    const weekMatch = line.match(
+      /^(?:week|module|phase|sprint|unit)\s*(\d+)\s*[:\-–—.]?\s*(.*)$/i
+    );
+    if (weekMatch) {
+      flushPending();
+      const weekNum = weekMatch[1];
+      const weekTitle = weekMatch[2]?.trim() || `Module ${weekNum} Milestone`;
+      currentWeek = `Week ${weekNum} \u2014 ${weekTitle}`;
+      currentWeeklyGoal = weekTitle;
+      continue;
+    }
+    const weeklyGoalMatch = line.match(/^weekly\s*goal\s*[:\-–—]\s*(.+)$/i);
+    if (weeklyGoalMatch) {
+      currentWeeklyGoal = weeklyGoalMatch[1].trim();
+      if (!currentWeek.includes(currentWeeklyGoal)) {
+        currentWeek = `${currentWeek.split("\u2014")[0].trim()} \u2014 ${currentWeeklyGoal}`;
+      }
+      continue;
+    }
+    const dayMatch = line.match(
+      /^(?:day|session|topic|lecture|class)\s*(\d+)\s*[:\-–—.]?\s*(.*)$/i
+    );
+    if (dayMatch) {
+      flushPending();
+      const dayNum = dayMatch[1];
+      const rest = dayMatch[2]?.trim() || `Core Session ${dayNum}`;
+      const [topicPart, ...goalParts] = rest.split(/\s*(?:\||—|–|->|:)\s*/);
+      const titleText = `Day ${dayNum} \u2014 ${(topicPart || rest).trim()}`;
+      const inlineGoal = goalParts.join(" \u2014 ").trim();
+      pendingItem = {
+        week: currentWeek,
+        weekly_goal: currentWeeklyGoal,
+        title: titleText,
+        daily_goal: inlineGoal
+      };
+      continue;
+    }
+    const dailyGoalMatch = line.match(
+      /^(?:daily\s*goal|goal|objective|lab|task|deliverable|outcome)s?\s*[:\-–—]\s*(.+)$/i
+    );
+    if (dailyGoalMatch) {
+      if (pendingItem) {
+        pendingItem.daily_goal = pendingItem.daily_goal ? `${pendingItem.daily_goal}; ${dailyGoalMatch[1].trim()}` : dailyGoalMatch[1].trim();
+      } else {
+        const dayIndex = items.length + 1;
+        pendingItem = {
+          week: currentWeek,
+          weekly_goal: currentWeeklyGoal,
+          title: `Day ${dayIndex} \u2014 ${dailyGoalMatch[1].trim().slice(0, 70)}`,
+          daily_goal: dailyGoalMatch[1].trim()
+        };
+      }
+      continue;
+    }
+    if (pendingItem) {
+      pendingItem.daily_goal = pendingItem.daily_goal ? `${pendingItem.daily_goal} \xB7 ${line}` : line;
+    } else if (line.length >= 4) {
+      const parts = line.split(/\s*[:\-–—|]\s*/);
+      const dayIdx = items.length + 1;
+      const weekIdx = Math.floor((dayIdx - 1) / 5) + 1;
+      if (items.length > 0 && (dayIdx - 1) % 5 === 0 && currentWeek.startsWith("Week 1 ")) {
+        currentWeek = `Week ${weekIdx} \u2014 Module ${weekIdx}`;
+        currentWeeklyGoal = `Complete Week ${weekIdx} practical milestones`;
+      }
+      const topicTitle = parts[0].trim();
+      const goalDetail = parts.slice(1).join(": ").trim() || `Complete ${topicTitle} concepts and hands-on lab exercises.`;
+      items.push({
+        week: currentWeek,
+        weekly_goal: currentWeeklyGoal,
+        title: /^day\s*\d+/i.test(topicTitle) ? topicTitle.slice(0, 200) : `Day ${dayIdx} \u2014 ${topicTitle}`.slice(0, 200),
+        daily_goal: goalDetail.slice(0, 800),
+        detail: `Weekly Goal: ${currentWeeklyGoal} | Daily Goal: ${goalDetail}`.slice(
+          0,
+          1e3
+        )
+      });
+    }
+  }
+  flushPending();
+  if (!items.length) {
+    return [
+      {
+        week: "Week 1 \u2014 Course Foundations",
+        weekly_goal: "Understand core workflow and environment setup",
+        title: "Day 1 \u2014 Course Overview & Environment Setup",
+        daily_goal: cleanText.slice(0, 400) || "Complete foundational setup",
+        detail: `Weekly Goal: Understand core workflow and environment setup | Daily Goal: ${cleanText.slice(0, 400) || "Complete foundational setup"}`
+      }
+    ];
+  }
+  return items.slice(0, 100);
+}
 async function ensureDefaultBatchGroup(db, batchId, batchName) {
   let g = await one(
     db,
@@ -86923,6 +87181,68 @@ async function featureRoutes(req, env, u) {
     const dispatched = await wakeEngine(env);
     return json({ id: id2, dispatched });
   }
+  if (p === "/api/admin/parse-course-sop" && req.method === "POST") {
+    staff(u);
+    let rawText = "", fileName = "", courseId = "";
+    const ct = req.headers.get("content-type") || "";
+    if (ct.includes("multipart/form-data")) {
+      const form = await req.formData();
+      const file = form.get("file");
+      courseId = String(form.get("course_id") || "").trim();
+      const extraText = String(form.get("text") || "").trim();
+      if (file && typeof file === "object" && typeof file.arrayBuffer === "function") {
+        fileName = String(file.name || "sop.txt");
+        const buf = new Uint8Array(await file.arrayBuffer());
+        rawText = await extractReadableTextFromSopBuffer(buf, fileName);
+      }
+      if (extraText) rawText = rawText ? `${rawText}
+${extraText}` : extraText;
+    } else {
+      const d = await req.json();
+      courseId = String(d.course_id || "").trim();
+      rawText = String(d.text || "").trim();
+      if (d.file_id) {
+        const f = await one(db, "SELECT * FROM files WHERE id=?", String(d.file_id));
+        if (!f) fail(404, "Uploaded SOP file not found.");
+        fileName = f.name || "sop.txt";
+        const obj = await env.BUCKET?.get(f.id);
+        if (obj) {
+          const buf = obj.body instanceof Uint8Array ? obj.body : new Uint8Array(await new Response(obj.body).arrayBuffer());
+          const extracted = await extractReadableTextFromSopBuffer(buf, fileName);
+          rawText = rawText ? `${rawText}
+${extracted}` : extracted;
+        }
+      }
+    }
+    if (!rawText || !rawText.trim()) {
+      fail(
+        400,
+        "Provide SOP text or upload a readable SOP document (.pdf, .docx, .md, .txt, .csv)."
+      );
+    }
+    const syllabus2 = await parseSopIntoWeeklyAndDailyGoals(rawText, env);
+    if (courseId && courseId !== "unassigned") {
+      const existingCourse = await one(
+        db,
+        "SELECT id FROM courses WHERE id=?",
+        courseId
+      );
+      if (existingCourse) {
+        await run(
+          db,
+          "UPDATE courses SET syllabus=? WHERE id=?",
+          JSON.stringify(syllabus2),
+          courseId
+        );
+      }
+    }
+    return json({
+      ok: true,
+      file_name: fileName,
+      count: syllabus2.length,
+      syllabus: syllabus2
+    });
+  }
   if (p === "/api/admin/apply-roadmap" && req.method === "POST") {
     staff(u);
     const d = await req.json(), j = await one(
@@ -87577,6 +87897,82 @@ var url2 = (v) => {
 function publicQuestions(qs) {
   return qs.map(publicQuestion);
 }
+async function syncEnrollmentFeesToCourse(db) {
+  const rowsToSync = await rows2(
+    db,
+    "SELECT e.id, c.fee FROM enrollments e JOIN batches b ON b.id=e.batch_id JOIN courses c ON c.id=b.course_id WHERE b.course_id<>'unassigned' AND c.fee>0 AND e.fee<>c.fee"
+  );
+  for (const r of rowsToSync) {
+    await run3(db, "UPDATE enrollments SET fee=? WHERE id=?", r.fee, r.id);
+  }
+  const invitesToSync = await rows2(
+    db,
+    "SELECT i.id, c.fee FROM invitations i JOIN batches b ON b.id=i.batch_id JOIN courses c ON c.id=b.course_id WHERE b.course_id<>'unassigned' AND c.fee>0 AND i.fee<>c.fee"
+  );
+  for (const r of invitesToSync) {
+    await run3(db, "UPDATE invitations SET fee=? WHERE id=?", r.fee, r.id);
+  }
+}
+async function cascadeDeleteBatch(db, targetId) {
+  const sources = await rows2(
+    db,
+    "SELECT id FROM automation_sources WHERE batch_id=?",
+    targetId
+  );
+  for (const s of sources) {
+    await run3(db, "DELETE FROM import_items WHERE source_id=?", s.id);
+    await run3(db, "DELETE FROM import_runs WHERE source_id=?", s.id);
+  }
+  await run3(db, "DELETE FROM automation_sources WHERE batch_id=?", targetId);
+  const groups = await rows2(
+    db,
+    "SELECT id FROM access_groups WHERE batch_id=?",
+    targetId
+  );
+  for (const g of groups) {
+    await run3(db, "DELETE FROM group_members WHERE group_id=?", g.id);
+  }
+  await run3(db, "DELETE FROM access_groups WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM completions WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM submissions WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM tickets WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM attempts WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM engine_jobs WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM invitations WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM enrollments WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM content WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM tests WHERE batch_id=?", targetId);
+  await run3(db, "DELETE FROM batches WHERE id=?", targetId);
+}
+async function purgeTestSandboxBatchIfRealBatchExists(db) {
+  const realCount = await one3(
+    db,
+    "SELECT COUNT(*) n FROM batches WHERE id<>'sandbox'"
+  );
+  if (Number(realCount?.n) <= 0) return;
+  const sandboxRow = await one3(
+    db,
+    "SELECT id,config FROM batches WHERE id='sandbox'"
+  );
+  if (!sandboxRow) return;
+  if (typeof JSON === "object" && String(sandboxRow.config || "").includes("trainer_id")) {
+    try {
+      if (JSON.parse(sandboxRow.config || "{}").trainer_id) return;
+    } catch {
+    }
+  }
+  const paidCount = await one3(
+    db,
+    "SELECT COUNT(*) n FROM payments p JOIN enrollments e ON e.id=p.enrollment_id WHERE e.batch_id='sandbox'"
+  );
+  if (Number(paidCount?.n) > 0) return;
+  const studentEnrCount = await one3(
+    db,
+    "SELECT COUNT(*) n FROM enrollments e JOIN users u ON u.id=e.user_id WHERE e.batch_id='sandbox' AND u.role='student'"
+  );
+  if (Number(studentEnrCount?.n) > 0) return;
+  await cascadeDeleteBatch(db, "sandbox");
+}
 async function log2(db, u, action5, entity) {
   await run3(
     db,
@@ -87699,6 +88095,8 @@ async function handle(req, env) {
         now3()
       );
     }
+    await purgeTestSandboxBatchIfRealBatchExists(db);
+    await syncEnrollmentFeesToCourse(db);
     let batches = isStaff(u) ? await rows2(db, "SELECT * FROM batches ORDER BY start_date DESC") : await rows2(
       db,
       "SELECT b.* FROM batches b JOIN enrollments e ON e.batch_id=b.id WHERE e.user_id=? ORDER BY b.start_date DESC",
@@ -87738,6 +88136,7 @@ async function handle(req, env) {
     return json2({ ok: true });
   }
   if (p === "/api/campus" && req.method === "GET") {
+    await syncEnrollmentFeesToCourse(db);
     const batch = new URL(req.url).searchParams.get("batch");
     const b = await member(db, u, batch);
     const content = await rows2(
@@ -88279,6 +88678,8 @@ async function checkFile(db, u, fid) {
 }
 async function adminApi(req, db, u, p) {
   if (p === "/api/admin/data" && req.method === "GET") {
+    await purgeTestSandboxBatchIfRealBatchExists(db);
+    await syncEnrollmentFeesToCourse(db);
     const names = [
       "users",
       "courses",
@@ -88413,7 +88814,11 @@ async function adminApi(req, db, u, p) {
       } catch {
         fail3(400, "Use a valid timezone, such as Asia/Kolkata.");
       }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(v.start_date) || !/^\d{4}-\d{2}-\d{2}$/.test(v.end_date) || v.end_date < v.start_date)
+      const nextStartDate = String(v.start_date ?? old?.start_date ?? "").trim();
+      const nextEndDate = String(v.end_date ?? old?.end_date ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate))
+        fail3(400, "Choose valid batch dates.");
+      if (nextEndDate && (!/^\d{4}-\d{2}-\d{2}$/.test(nextEndDate) || nextEndDate < nextStartDate))
         fail3(400, "Choose valid batch dates.");
       const oldCfg = JSON.parse(old?.config || "{}");
       const nextCfg = safeConfig({
@@ -88425,11 +88830,11 @@ async function adminApi(req, db, u, p) {
       fields = {
         course_id: courseId,
         name: required(v.name, "Name"),
-        start_date: v.start_date,
-        end_date: v.end_date,
+        start_date: nextStartDate,
+        end_date: nextEndDate,
         timezone: v.timezone,
         covered: integer(v.covered ?? old?.covered ?? 0, "covered topics", 0, 100),
-        status: ["active", "upcoming", "archived"].includes(v.status) ? v.status : "active",
+        status: ["active", "upcoming", "extended", "archived"].includes(v.status) ? v.status : "active",
         config: JSON.stringify(nextCfg)
       };
     } else if (kind === "invitations") {
@@ -88660,31 +89065,14 @@ async function adminApi(req, db, u, p) {
       await run3(db, "DELETE FROM courses WHERE id=?", targetId);
     } else if (kind === "batches") {
       await member(db, u, targetId);
-      if (await one3(db, "SELECT id FROM enrollments WHERE batch_id=?", targetId))
-        fail3(400, "Remove student enrollments before deleting this batch.");
-      const sources = await rows2(
+      const hasPayments = await one3(
         db,
-        "SELECT id FROM automation_sources WHERE batch_id=?",
+        "SELECT p.id FROM payments p JOIN enrollments e ON e.id=p.enrollment_id WHERE e.batch_id=? LIMIT 1",
         targetId
       );
-      for (const s of sources) {
-        await run3(db, "DELETE FROM import_items WHERE source_id=?", s.id);
-        await run3(db, "DELETE FROM import_runs WHERE source_id=?", s.id);
-      }
-      await run3(db, "DELETE FROM automation_sources WHERE batch_id=?", targetId);
-      const groups = await rows2(
-        db,
-        "SELECT id FROM access_groups WHERE batch_id=?",
-        targetId
-      );
-      for (const g of groups) {
-        await run3(db, "DELETE FROM group_members WHERE group_id=?", g.id);
-      }
-      await run3(db, "DELETE FROM access_groups WHERE batch_id=?", targetId);
-      await run3(db, "DELETE FROM invitations WHERE batch_id=?", targetId);
-      await run3(db, "DELETE FROM content WHERE batch_id=?", targetId);
-      await run3(db, "DELETE FROM tests WHERE batch_id=?", targetId);
-      await run3(db, "DELETE FROM batches WHERE id=?", targetId);
+      if (hasPayments)
+        fail3(400, "Void recorded fee payments before deleting this batch.");
+      await cascadeDeleteBatch(db, targetId);
     } else if (kind === "invitations") {
       await run3(db, "DELETE FROM invitations WHERE id=?", targetId);
     } else if (kind === "enrollments") {
@@ -88862,6 +89250,7 @@ async function adminApi(req, db, u, p) {
   }
   if (action5 === "payment") {
     admin(u);
+    await syncEnrollmentFeesToCourse(db);
     const enrollment = await one3(
       db,
       "SELECT * FROM enrollments WHERE id=?",

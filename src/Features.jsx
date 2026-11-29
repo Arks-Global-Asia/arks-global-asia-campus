@@ -2356,6 +2356,15 @@ function UnifiedBatchesGroups({
   const [driveInput, setDriveInput] = useState(
     () => currentSource?.folder_input || "",
   );
+  const [editStartDate, setEditStartDate] = useState(
+    () => currentBatch?.start_date || "",
+  );
+  const [editEndDate, setEditEndDate] = useState(
+    () => currentBatch?.end_date || "",
+  );
+  const [editBatchStatus, setEditBatchStatus] = useState(
+    () => currentBatch?.status || "active",
+  );
   const [studentSearch, setStudentSearch] = useState("");
   const [selectedUserIds, setSelectedUserIds] = useState([]);
 
@@ -2374,11 +2383,17 @@ function UnifiedBatchesGroups({
       (s) => s.batch_id === currentBatch?.id,
     );
     setDriveInput(src?.folder_input || "");
+    setEditStartDate(currentBatch?.start_date || "");
+    setEditEndDate(currentBatch?.end_date || "");
+    setEditBatchStatus(currentBatch?.status || "active");
     setSelectedUserIds([]);
   }, [
     currentBatch?.id,
     currentBatch?.course_id,
     currentBatch?.config,
+    currentBatch?.start_date,
+    currentBatch?.end_date,
+    currentBatch?.status,
     currentSource?.folder_input,
     allCourses.length,
   ]);
@@ -2493,11 +2508,10 @@ function UnifiedBatchesGroups({
                 required
               />
               <Field
-                label="End Date"
+                label="Target End Date (optional — flexible if schedule deviates)"
                 type="date"
                 value={newEnd}
                 onChange={(e) => setNewEnd(e.target.value)}
-                required
               />
               <Field
                 label="Timezone"
@@ -2595,7 +2609,7 @@ function UnifiedBatchesGroups({
                         </button>
                         <br />
                         <small className="muted">
-                          {b.start_date} to {b.end_date}
+                          {b.start_date} to {b.end_date || "Flexible / Open"}
                         </small>
                       </td>
                       <td>
@@ -2651,20 +2665,25 @@ function UnifiedBatchesGroups({
                           >
                             Edit Dates
                           </button>
-                          {isHeadAdmin && bEnrolledCount === 0 && (
-                            <button
-                              type="button"
-                              className="text-btn"
-                              onClick={() =>
-                                save("admin/delete", {
-                                  entity: "batches",
-                                  id: b.id,
-                                })
-                              }
-                            >
-                              Delete
-                            </button>
-                          )}
+                          {isHeadAdmin &&
+                            !(data.payments || []).some((p) =>
+                              (data.enrollments || []).some(
+                                (e) => e.id === p.enrollment_id && e.batch_id === b.id,
+                              ),
+                            ) && (
+                              <button
+                                type="button"
+                                className="text-btn"
+                                onClick={() =>
+                                  save("admin/delete", {
+                                    entity: "batches",
+                                    id: b.id,
+                                  })
+                                }
+                              >
+                                Delete
+                              </button>
+                            )}
                         </div>
                       </td>
                     </tr>
@@ -2870,6 +2889,70 @@ function UnifiedBatchesGroups({
                 </button>
               )}
             </div>
+          </form>
+
+          {/* Card 2.5: Flexible Schedule & Date Adjustment */}
+          <form
+            className="panel form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await save("admin/save", {
+                entity: "batches",
+                values: {
+                  ...currentBatch,
+                  start_date: editStartDate,
+                  end_date: editEndDate,
+                  status: editBatchStatus,
+                },
+              });
+            }}
+          >
+            <div className="row between wrap gap">
+              <div>
+                <h3>
+                  Flexible Schedule &amp; Date Deviation Adjustment —{" "}
+                  {currentBatch.name}
+                </h3>
+                <p className="help-note">
+                  Because courses follow <b>Weekly Goals &amp; Daily Goals</b>,
+                  you can shift or extend start and end dates anytime if a
+                  cohort deviates from its initial schedule.
+                </p>
+              </div>
+              <span className="badge green">{editBatchStatus}</span>
+            </div>
+            <div className="two-col">
+              <Field
+                label="Start Date"
+                type="date"
+                value={editStartDate}
+                onChange={(e) => setEditStartDate(e.target.value)}
+                required
+              />
+              <Field
+                label="Target End Date (optional / flexible)"
+                type="date"
+                value={editEndDate}
+                onChange={(e) => setEditEndDate(e.target.value)}
+              />
+              <Field
+                label="Schedule Status"
+                children={
+                  <select
+                    value={editBatchStatus}
+                    onChange={(e) => setEditBatchStatus(e.target.value)}
+                  >
+                    <option value="active">Active</option>
+                    <option value="upcoming">Upcoming</option>
+                    <option value="extended">Extended / Flexible Schedule</option>
+                    <option value="archived">Archived</option>
+                  </select>
+                }
+              />
+            </div>
+            <button className="button secondary" disabled={pending}>
+              Update Batch Dates &amp; Schedule Status
+            </button>
           </form>
 
           {/* Card 3: Add & Manage Students in This Batch / Group */}

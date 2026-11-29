@@ -2011,76 +2011,92 @@ function App() {
                   immutable fee. Record payments against any student enrollment
                   below.
                 </p>
-                {a.enrollments.length ? (
-                  <div className="table-wrap" style={{ marginBottom: "18px" }}>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Student</th>
-                          <th>Batch / Group</th>
-                          <th>Course</th>
-                          <th>Immutable Course Fee</th>
-                          <th>Amount Paid</th>
-                          <th>Remaining Balance</th>
-                          <th>Action</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {a.enrollments.map((enr) => {
-                          const bRow = a.batches.find(
-                            (b) => b.id === enr.batch_id,
-                          );
-                          const cRow = a.courses.find(
-                            (c) => c.id === bRow?.course_id,
-                          );
-                          const paidAmt = a.payments
-                            .filter((p) => p.enrollment_id === enr.id)
-                            .reduce((s, p) => s + p.amount, 0);
-                          const remAmt = Math.max(0, enr.fee - paidAmt);
-                          const cur = cRow?.currency || "INR";
-                          return (
-                            <tr key={enr.id}>
-                              <td>
-                                <b>{name(enr.user_id)}</b>
-                              </td>
-                              <td>{bRow?.name || enr.batch_id}</td>
-                              <td>{cRow?.title || "Unassigned"}</td>
-                              <td>
-                                <Badge tone="green">
-                                  {money(enr.fee, cur)} · Locked
-                                </Badge>
-                              </td>
-                              <td>{money(paidAmt, cur)}</td>
-                              <td>
-                                <Badge tone={remAmt > 0 ? "amber" : "green"}>
-                                  {money(remAmt, cur)}
-                                </Badge>
-                              </td>
-                              <td>
-                                {isHeadAdmin && remAmt > 0 && (
-                                  <button
-                                    type="button"
-                                    className="text-btn"
-                                    onClick={() =>
-                                      setModal({
-                                        type: "payment",
-                                        enrollment_id: enr.id,
-                                      })
-                                    }
-                                  >
-                                    Quick Record Payment
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <p className="help-note">No student enrollments yet.</p>
-                )}
+                {(() => {
+                  const studentEnrollments = (a.enrollments || []).filter(
+                    (enr) => {
+                      const u = (a.users || []).find(
+                        (usr) => usr.id === enr.user_id,
+                      );
+                      return !u || u.role === "student";
+                    },
+                  );
+                  return studentEnrollments.length ? (
+                    <div className="table-wrap" style={{ marginBottom: "18px" }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Student</th>
+                            <th>Batch / Group</th>
+                            <th>Course</th>
+                            <th>Immutable Course Fee</th>
+                            <th>Amount Paid</th>
+                            <th>Remaining Balance</th>
+                            <th>Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {studentEnrollments.map((enr) => {
+                            const bRow = a.batches.find(
+                              (b) => b.id === enr.batch_id,
+                            );
+                            const cRow = a.courses.find(
+                              (c) => c.id === bRow?.course_id,
+                            );
+                            const courseFee =
+                              cRow &&
+                              cRow.id !== "unassigned" &&
+                              Number(cRow.fee) > 0
+                                ? Number(cRow.fee)
+                                : Number(enr.fee) || 0;
+                            const paidAmt = a.payments
+                              .filter((p) => p.enrollment_id === enr.id)
+                              .reduce((s, p) => s + p.amount, 0);
+                            const remAmt = Math.max(0, courseFee - paidAmt);
+                            const cur = cRow?.currency || "INR";
+                            return (
+                              <tr key={enr.id}>
+                                <td>
+                                  <b>{name(enr.user_id)}</b>
+                                </td>
+                                <td>{bRow?.name || enr.batch_id}</td>
+                                <td>{cRow?.title || "Unassigned"}</td>
+                                <td>
+                                  <Badge tone="green">
+                                    {money(courseFee, cur)} · Locked
+                                  </Badge>
+                                </td>
+                                <td>{money(paidAmt, cur)}</td>
+                                <td>
+                                  <Badge tone={remAmt > 0 ? "amber" : "green"}>
+                                    {money(remAmt, cur)}
+                                  </Badge>
+                                </td>
+                                <td>
+                                  {isHeadAdmin && remAmt > 0 && (
+                                    <button
+                                      type="button"
+                                      className="text-btn"
+                                      onClick={() =>
+                                        setModal({
+                                          type: "payment",
+                                          enrollment_id: enr.id,
+                                        })
+                                      }
+                                    >
+                                      Quick Record Payment
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="help-note">No student enrollments yet.</p>
+                  );
+                })()}
                 <h3>Recorded Payments History</h3>
               </div>
             )}
@@ -2372,7 +2388,7 @@ function App() {
                                       className="text-btn"
                                       onClick={() => edit("courses", v)}
                                     >
-                                      Edit Syllabus / Details
+                                      Upload SOP / Edit Syllabus
                                     </button>
                                     {isHeadAdmin && (
                                       <button
@@ -4707,7 +4723,14 @@ function Editor({ entity, item, data, user, save }) {
           {field("course_id", "Course", "select", courseOpts)}
           <div className="form-grid">
             {field("start_date", "Start date", "date")}
-            {field("end_date", "End date", "date")}
+            {field(
+              "end_date",
+              "Target end date (optional / flexible)",
+              "date",
+              null,
+              "Batches can deviate from planned dates anytime without disrupting weekly & daily goals.",
+              true,
+            )}
           </div>
           {field(
             "timezone",
@@ -4726,6 +4749,7 @@ function Editor({ entity, item, data, user, save }) {
           {field("status", "Status", "select", [
             ["upcoming", "Upcoming"],
             ["active", "Active"],
+            ["extended", "Extended / Flexible Schedule"],
             ["archived", "Archived"],
           ])}
         </>
@@ -4865,10 +4889,22 @@ function Editor({ entity, item, data, user, save }) {
 }
 
 function PaymentForm({ data, initialEnrollmentId, save }) {
-  const options = data.enrollments.map((e) => ({
-    value: e.id,
-    label: `${data.users.find((u) => u.id === e.user_id)?.name} · ${data.batches.find((b) => b.id === e.batch_id)?.name} · fee ${e.fee / 100}`,
-  }));
+  const studentEnrollments = (data.enrollments || []).filter((e) => {
+    const u = (data.users || []).find((usr) => usr.id === e.user_id);
+    return !u || u.role === "student";
+  });
+  const options = studentEnrollments.map((e) => {
+    const bRow = data.batches.find((b) => b.id === e.batch_id);
+    const cRow = data.courses.find((c) => c.id === bRow?.course_id);
+    const courseFee =
+      cRow && cRow.id !== "unassigned" && Number(cRow.fee) > 0
+        ? Number(cRow.fee)
+        : Number(e.fee) || 0;
+    return {
+      value: e.id,
+      label: `${data.users.find((u) => u.id === e.user_id)?.name} · ${bRow?.name} · fee ${courseFee / 100}`,
+    };
+  });
   return (
     <>
       <p>
@@ -4896,21 +4932,150 @@ function PaymentForm({ data, initialEnrollmentId, save }) {
 createRoot(document.getElementById("root")).render(<App />);
 
 function SyllabusBuilder({ value, onChange }) {
-  const items = JSON.parse(value),
-    update = (i, key, val) =>
-      onChange(
-        JSON.stringify(
-          items.map((s, n) => (n === i ? { ...s, [key]: val } : s)),
-        ),
-      );
+  const items = JSON.parse(value);
+  const [sopText, setSopText] = useState("");
+  const [parsing, setParsing] = useState(false);
+  const [sopNotice, setSopNotice] = useState("");
+
+  const update = (i, key, val) =>
+    onChange(
+      JSON.stringify(
+        items.map((s, n) => {
+          if (n !== i) return s;
+          const next = { ...s, [key]: val };
+          if (key === "week" || key === "daily_goal") {
+            const w = (key === "week" ? val : next.week || "").trim();
+            const dg = (
+              key === "daily_goal" ? val : next.daily_goal || next.detail || ""
+            ).trim();
+            if (w && dg) {
+              next.detail = `Weekly Goal: ${w} | Daily Goal: ${dg}`;
+            } else if (dg) {
+              next.detail = dg;
+            }
+          }
+          return next;
+        }),
+      ),
+    );
+
+  async function handleSopFileUpload(file) {
+    if (!file) return;
+    setParsing(true);
+    setSopNotice("");
+    try {
+      const fd = new FormData();
+      fd.set("file", file);
+      const r = await api("admin/parse-course-sop", fd);
+      if (Array.isArray(r.syllabus) && r.syllabus.length > 0) {
+        onChange(JSON.stringify(r.syllabus));
+        setSopNotice(
+          `Extracted ${r.syllabus.length} Weekly & Daily Goals from "${file.name}".`,
+        );
+      }
+    } catch (e) {
+      setSopNotice(e.message || "Could not parse SOP file.");
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  async function handleSopTextExtract() {
+    if (!sopText.trim()) return;
+    setParsing(true);
+    setSopNotice("");
+    try {
+      const r = await api("admin/parse-course-sop", { text: sopText.trim() });
+      if (Array.isArray(r.syllabus) && r.syllabus.length > 0) {
+        onChange(JSON.stringify(r.syllabus));
+        setSopText("");
+        setSopNotice(
+          `Extracted ${r.syllabus.length} Weekly & Daily Goals from SOP text.`,
+        );
+      }
+    } catch (e) {
+      setSopNotice(e.message || "Could not extract goals from SOP text.");
+    } finally {
+      setParsing(false);
+    }
+  }
+
   return (
     <div className="builder">
-      <h3>Course roadmap</h3>
-      <p>Add the topics in the order your students will learn them.</p>
+      <div className="row between wrap gap">
+        <div>
+          <h3>Course SOP &amp; Weekly / Daily Goals Roadmap</h3>
+          <p className="help-note">
+            Topics follow flexible <b>Weekly Goals &amp; Daily Goals</b> rather
+            than rigid calendar dates — if a batch deviates from its planned
+            start or end dates, the curriculum and daily/weekly assessments
+            adapt automatically.
+          </p>
+        </div>
+      </div>
+
+      <div
+        className="panel"
+        style={{
+          marginBottom: "14px",
+          padding: "12px 14px",
+          background: "rgba(37, 99, 235, 0.04)",
+        }}
+      >
+        <h4>Upload Course SOP (PDF / DOCX / MD / TXT) to Auto-Extract Weekly &amp; Daily Goals</h4>
+        <p className="help-note">
+          Upload your Course SOP document or paste your SOP outline below to
+          automatically populate the Weekly Goals and Daily Goals roadmap.
+        </p>
+        <div className="row gap wrap" style={{ marginTop: "8px" }}>
+          <label className="button secondary" style={{ cursor: "pointer" }}>
+            <Upload size={15} />{" "}
+            {parsing ? "Extracting SOP Goals…" : "Upload SOP File (.pdf, .docx, .md, .txt)"}
+            <input
+              type="file"
+              aria-label="Upload Course SOP File"
+              accept=".pdf,.docx,.md,.txt,.csv"
+              disabled={parsing}
+              style={{ display: "none" }}
+              onChange={(e) => handleSopFileUpload(e.target.files?.[0])}
+            />
+          </label>
+        </div>
+        <label style={{ marginTop: "10px", display: "block" }}>
+          Or Paste SOP Curriculum Outline (Weeks &amp; Days)
+          <textarea
+            rows={4}
+            value={sopText}
+            onChange={(e) => setSopText(e.target.value)}
+            placeholder={
+              "Week 1: DevOps & Linux Foundations\nDay 1: SDLC & Git Workflow — Understand branching, PRs, and merge conflict resolution\nDay 2: Linux Shell & Permissions — Master bash scripting, systemd, and SSH security"
+            }
+          />
+        </label>
+        {sopText.trim() && (
+          <Button
+            secondary
+            type="button"
+            disabled={parsing}
+            onClick={handleSopTextExtract}
+          >
+            {parsing ? "Extracting…" : "Extract Weekly & Daily Goals from Text"}
+          </Button>
+        )}
+        {sopNotice && (
+          <p role="status" className="info-strip" style={{ marginTop: "8px" }}>
+            {sopNotice}
+          </p>
+        )}
+      </div>
+
       {items.map((s, i) => (
         <div className="builder-item" key={i}>
           <div className="row between">
-            <Badge tone="blue">Topic {i + 1}</Badge>
+            <div className="row gap wrap">
+              <Badge tone="blue">Topic {i + 1}</Badge>
+              {s.week && <Badge tone="green">{s.week}</Badge>}
+            </div>
             <button
               type="button"
               className="text-btn"
@@ -4922,16 +5087,27 @@ function SyllabusBuilder({ value, onChange }) {
               Remove
             </button>
           </div>
+          <div className="form-grid">
+            <label>
+              Week / Weekly Goal (optional)
+              <input
+                value={s.week || ""}
+                placeholder={`e.g., Week ${Math.floor(i / 5) + 1} — Weekly Milestone`}
+                onChange={(e) => update(i, "week", e.target.value)}
+              />
+            </label>
+            <label>
+              Daily Topic / Session Title
+              <input
+                required
+                value={s.title}
+                placeholder={`e.g., Day ${i + 1} — Topic Title`}
+                onChange={(e) => update(i, "title", e.target.value)}
+              />
+            </label>
+          </div>
           <label>
-            Topic name
-            <input
-              required
-              value={s.title}
-              onChange={(e) => update(i, "title", e.target.value)}
-            />
-          </label>
-          <label>
-            What students will learn
+            Daily Goal &amp; What Students Will Learn
             <textarea
               required
               rows={2}
@@ -4945,7 +5121,16 @@ function SyllabusBuilder({ value, onChange }) {
         secondary
         type="button"
         onClick={() =>
-          onChange(JSON.stringify([...items, { title: "", detail: "" }]))
+          onChange(
+            JSON.stringify([
+              ...items,
+              {
+                week: `Week ${Math.floor(items.length / 5) + 1}`,
+                title: `Day ${items.length + 1} — `,
+                detail: "",
+              },
+            ]),
+          )
         }
       >
         <Plus size={15} /> Add topic

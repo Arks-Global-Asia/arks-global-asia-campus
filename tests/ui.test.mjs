@@ -559,14 +559,22 @@ test("Students & Team cleanly separates Students, Trainers & Admins, and Batch G
       "Expected Delete Permanently button for Head/Admin",
     );
 
-    // Tab 2: Courses shows Immutable Course Fee with Locked badge and Clone Course action
+    // Tab 2: Courses shows Immutable Course Fee with Locked badge, Upload SOP / Edit Syllabus and Clone Course action
     await settle(() => button("Courses").click());
     assert.match(document.body.textContent, /DevOps Engineering Bootcamp/);
     assert.match(document.body.textContent, /Locked/);
     assert.ok(button("Clone Course"), "Expected Clone Course button");
     assert.ok(
-      button("Edit Syllabus / Details"),
-      "Expected Edit Syllabus / Details button",
+      button("Upload SOP / Edit Syllabus"),
+      "Expected Upload SOP / Edit Syllabus button",
+    );
+    await settle(() => button("Upload SOP / Edit Syllabus").click());
+    assert.match(
+      document.body.textContent,
+      /Upload Course SOP \(PDF \/ DOCX \/ MD \/ TXT\) to Auto-Extract Weekly & Daily Goals/,
+    );
+    await settle(() =>
+      document.querySelector('[aria-label="Close dialog"]').click(),
     );
 
     // Tab 3: Batches / Groups Unified Cohort Hub
@@ -581,12 +589,20 @@ test("Students & Team cleanly separates Students, Trainers & Admins, and Batch G
       document.body.textContent,
       /3\. Trainer Google Drive Folder & Materials Sync/,
     );
+    assert.match(
+      document.body.textContent,
+      /Flexible Schedule & Date Deviation Adjustment/,
+    );
     assert.match(document.body.textContent, /4\. Add & Manage Students/);
     assert.match(document.body.textContent, /Rohan Learner/);
 
-    // Tab 4: Fee Payment Updation
+    // Tab 4: Fee Payment Updation (excludes staff/admin accounts from Student Fee Ledger)
     await settle(() => button("Fee Payment Updation").click());
     assert.match(document.body.textContent, /Student Fee Ledger/);
+    assert.doesNotMatch(
+      document.querySelector(".table-panel")?.textContent || "",
+      /Campus Owner/,
+    );
     assert.match(document.body.textContent, /Recorded Payments History/);
     assert.ok(button("Record payment"), "Expected Record payment button");
 

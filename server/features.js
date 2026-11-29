@@ -536,6 +536,328 @@ export async function ensureUnassignedCourse(db) {
   );
 }
 
+export async function decompressionBytes(bytes, format = "deflate-raw") {
+  if (typeof DecompressionStream === "function") {
+    try {
+      const ds = new DecompressionStream(format);
+      const writer = ds.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+    } catch {}
+  }
+  return bytes;
+}
+
+export async function extractReadableTextFromSopBuffer(buf, fileName = "") {
+  const lower = String(fileName || "").toLowerCase();
+  if (/\.docx$/i.test(lower)) {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let offset = 0;
+    const chunks = [];
+    while (offset + 30 <= buf.byteLength) {
+      const sig = view.getUint32(offset, true);
+      if (sig !== 0x04034b50) {
+        offset++;
+        continue;
+      }
+      const method = view.getUint16(offset + 8, true);
+      const compSize = view.getUint32(offset + 18, true);
+      const nameLen = view.getUint16(offset + 26, true);
+      const extraLen = view.getUint16(offset + 28, true);
+      const nameBytes = buf.subarray(offset + 30, offset + 30 + nameLen);
+      const entryName = new TextDecoder().decode(nameBytes);
+      const dataStart = offset + 30 + nameLen + extraLen;
+      const dataEnd = Math.min(buf.byteLength, dataStart + compSize);
+      if (/word\/document\.xml$/i.test(entryName) && dataEnd > dataStart) {
+        try {
+          const slice = buf.subarray(dataStart, dataEnd);
+          const xmlBytes =
+            method === 8 ? await decompressionBytes(slice, "deflate-raw") : slice;
+          const xml = new TextDecoder("utf-8", { fatal: false }).decode(
+            xmlBytes,
+          );
+          const paragraphs = xml
+            .replace(/<\/w:p>/gi, "\n")
+            .replace(/<\/w:tr>/gi, "\n")
+            .replace(/<w:tab[^>]*\/>/gi, "\t")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/&amp;/g, "&")
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">")
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'");
+          chunks.push(paragraphs);
+        } catch {}
+      }
+      offset = dataEnd > offset ? dataEnd : offset + 30;
+    }
+    if (chunks.length) return chunks.join("\n").trim();
+  }
+  if (/\.pdf$/i.test(lower)) {
+    const rawLatin = new TextDecoder("latin1").decode(buf);
+    const extracted = [];
+    const streamRegex = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
+    let m;
+    while ((m = streamRegex.exec(rawLatin)) !== null) {
+      const streamStr = m[1];
+      let decodedStream = streamStr;
+      try {
+        const bytes = new Uint8Array(streamStr.length);
+        for (let i = 0; i < streamStr.length; i++)
+          bytes[i] = streamStr.charCodeAt(i) & 0xff;
+        const inflated = await decompressionBytes(bytes, "deflate");
+        decodedStream = new TextDecoder("latin1").decode(inflated);
+      } catch {}
+      const strLiterals = decodedStream.match(/\(([^()\\]|\\.)*\)/g) || [];
+      if (strLiterals.length) {
+        const line = strLiterals
+          .map((lit) =>
+            lit
+              .slice(1, -1)
+              .replace(/\\n/g, "\n")
+              .replace(/\\r/g, " ")
+              .replace(/\\\(/g, "(")
+              .replace(/\\\)/g, ")"),
+          )
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (line.length > 2) extracted.push(line);
+      }
+    }
+    if (extracted.length) return extracted.join("\n").trim();
+    const asciiLines =
+      rawLatin
+        .match(/[A-Za-z0-9][A-Za-z0-9 ,.:;()\-_/|&+#]{4,}/g)
+        ?.filter(
+          (l) =>
+            !/^(obj|endobj|stream|endstream|xref|trailer|startxref|Type|Font|Page|Parent|Resources|Filter|FlateDecode|Length)/i.test(
+              l.trim(),
+            ),
+        ) || [];
+    if (asciiLines.length) return asciiLines.join("\n").trim();
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(buf).trim();
+}
+
+export async function parseSopIntoWeeklyAndDailyGoals(rawText, env = {}) {
+  const cleanText = String(rawText || "")
+    .replace(/\r\n/g, "\n")
+    .trim()
+    .slice(0, 45000);
+
+  if (env?.DEEPSEEK_API_KEY) {
+    try {
+      const res = await fetch("https://api.deepseek.com/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: env.DEEPSEEK_MODEL || "deepseek-chat",
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content:
+                'Extract a structured Course SOP Roadmap divided into Weekly Goals and Daily Goals. Return strict JSON: {"syllabus":[{"week":"Week 1 — Weekly Goal Title","weekly_goal":"Core outcome for the week","title":"Day 1 — Topic Title","daily_goal":"Specific daily goal and hands-on tasks","detail":"Weekly Goal: ... | Daily Goal: ..."}]} with 1 to 100 items. Do not use rigid calendar dates so batches can shift start/end dates flexibly.',
+            },
+            {
+              role: "user",
+              content: cleanText,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parsed = JSON.parse(
+          data.choices?.[0]?.message?.content || "{}",
+        );
+        if (Array.isArray(parsed.syllabus) && parsed.syllabus.length > 0) {
+          const normalized = parsed.syllabus
+            .slice(0, 100)
+            .map((item, idx) => {
+              const week = String(
+                item.week || item.weekly_goal || `Week ${Math.floor(idx / 5) + 1}`,
+              )
+                .trim()
+                .slice(0, 160);
+              const rawTitle = String(
+                item.title || `Day ${idx + 1} — Topic ${idx + 1}`,
+              )
+                .trim()
+                .slice(0, 200);
+              const dailyGoal = String(
+                item.daily_goal || item.detail || "Complete daily guided practice and review.",
+              )
+                .trim()
+                .slice(0, 800);
+              const detail = String(
+                item.detail ||
+                  (week ? `Weekly Goal: ${week} · Daily Goal: ${dailyGoal}` : dailyGoal),
+              )
+                .trim()
+                .slice(0, 1000);
+              return {
+                week,
+                weekly_goal: String(item.weekly_goal || week).slice(0, 300),
+                title: rawTitle,
+                daily_goal: dailyGoal,
+                detail,
+              };
+            })
+            .filter((s) => s.title && s.detail);
+          if (normalized.length) return normalized;
+        }
+      }
+    } catch {}
+  }
+
+  // Deterministic Weekly & Daily Goal parser fallback
+  const lines = cleanText
+    .split(/\n+/)
+    .map((l) => l.replace(/^[\s•*\-]+/, "").trim())
+    .filter(Boolean);
+
+  let currentWeek = "Week 1 — Core Foundations";
+  let currentWeeklyGoal = "Establish foundational concepts and hands-on workflow";
+  const items = [];
+  let pendingItem = null;
+
+  const flushPending = () => {
+    if (!pendingItem) return;
+    const dg =
+      pendingItem.daily_goal.trim() ||
+      `Master ${pendingItem.title} with guided hands-on lab tasks.`;
+    items.push({
+      week: pendingItem.week,
+      weekly_goal: pendingItem.weekly_goal,
+      title: pendingItem.title.slice(0, 200),
+      daily_goal: dg.slice(0, 800),
+      detail: `Weekly Goal: ${pendingItem.weekly_goal} | Daily Goal: ${dg}`.slice(
+        0,
+        1000,
+      ),
+    });
+    pendingItem = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^#+\s*/, "").trim();
+    if (!line) continue;
+
+    const weekMatch = line.match(
+      /^(?:week|module|phase|sprint|unit)\s*(\d+)\s*[:\-–—.]?\s*(.*)$/i,
+    );
+    if (weekMatch) {
+      flushPending();
+      const weekNum = weekMatch[1];
+      const weekTitle =
+        weekMatch[2]?.trim() || `Module ${weekNum} Milestone`;
+      currentWeek = `Week ${weekNum} — ${weekTitle}`;
+      currentWeeklyGoal = weekTitle;
+      continue;
+    }
+
+    const weeklyGoalMatch = line.match(/^weekly\s*goal\s*[:\-–—]\s*(.+)$/i);
+    if (weeklyGoalMatch) {
+      currentWeeklyGoal = weeklyGoalMatch[1].trim();
+      if (!currentWeek.includes(currentWeeklyGoal)) {
+        currentWeek = `${currentWeek.split("—")[0].trim()} — ${currentWeeklyGoal}`;
+      }
+      continue;
+    }
+
+    const dayMatch = line.match(
+      /^(?:day|session|topic|lecture|class)\s*(\d+)\s*[:\-–—.]?\s*(.*)$/i,
+    );
+    if (dayMatch) {
+      flushPending();
+      const dayNum = dayMatch[1];
+      const rest = dayMatch[2]?.trim() || `Core Session ${dayNum}`;
+      const [topicPart, ...goalParts] = rest.split(/\s*(?:\||—|–|->|:)\s*/);
+      const titleText = `Day ${dayNum} — ${(topicPart || rest).trim()}`;
+      const inlineGoal = goalParts.join(" — ").trim();
+      pendingItem = {
+        week: currentWeek,
+        weekly_goal: currentWeeklyGoal,
+        title: titleText,
+        daily_goal: inlineGoal,
+      };
+      continue;
+    }
+
+    const dailyGoalMatch = line.match(
+      /^(?:daily\s*goal|goal|objective|lab|task|deliverable|outcome)s?\s*[:\-–—]\s*(.+)$/i,
+    );
+    if (dailyGoalMatch) {
+      if (pendingItem) {
+        pendingItem.daily_goal = pendingItem.daily_goal
+          ? `${pendingItem.daily_goal}; ${dailyGoalMatch[1].trim()}`
+          : dailyGoalMatch[1].trim();
+      } else {
+        const dayIndex = items.length + 1;
+        pendingItem = {
+          week: currentWeek,
+          weekly_goal: currentWeeklyGoal,
+          title: `Day ${dayIndex} — ${dailyGoalMatch[1].trim().slice(0, 70)}`,
+          daily_goal: dailyGoalMatch[1].trim(),
+        };
+      }
+      continue;
+    }
+
+    if (pendingItem) {
+      pendingItem.daily_goal = pendingItem.daily_goal
+        ? `${pendingItem.daily_goal} · ${line}`
+        : line;
+    } else if (line.length >= 4) {
+      const parts = line.split(/\s*[:\-–—|]\s*/);
+      const dayIdx = items.length + 1;
+      const weekIdx = Math.floor((dayIdx - 1) / 5) + 1;
+      if (items.length > 0 && (dayIdx - 1) % 5 === 0 && currentWeek.startsWith("Week 1 ")) {
+        currentWeek = `Week ${weekIdx} — Module ${weekIdx}`;
+        currentWeeklyGoal = `Complete Week ${weekIdx} practical milestones`;
+      }
+      const topicTitle = parts[0].trim();
+      const goalDetail =
+        parts.slice(1).join(": ").trim() ||
+        `Complete ${topicTitle} concepts and hands-on lab exercises.`;
+      items.push({
+        week: currentWeek,
+        weekly_goal: currentWeeklyGoal,
+        title: /^day\s*\d+/i.test(topicTitle)
+          ? topicTitle.slice(0, 200)
+          : `Day ${dayIdx} — ${topicTitle}`.slice(0, 200),
+        daily_goal: goalDetail.slice(0, 800),
+        detail: `Weekly Goal: ${currentWeeklyGoal} | Daily Goal: ${goalDetail}`.slice(
+          0,
+          1000,
+        ),
+      });
+    }
+  }
+  flushPending();
+
+  if (!items.length) {
+    return [
+      {
+        week: "Week 1 — Course Foundations",
+        weekly_goal: "Understand core workflow and environment setup",
+        title: "Day 1 — Course Overview & Environment Setup",
+        daily_goal: cleanText.slice(0, 400) || "Complete foundational setup",
+        detail: `Weekly Goal: Understand core workflow and environment setup | Daily Goal: ${cleanText.slice(0, 400) || "Complete foundational setup"}`,
+      },
+    ];
+  }
+  return items.slice(0, 100);
+}
+
 export async function ensureDefaultBatchGroup(db, batchId, batchName) {
   let g = await one(
     db,
@@ -1388,6 +1710,71 @@ export async function featureRoutes(req, env, u) {
     });
     const dispatched = await wakeEngine(env);
     return json({ id, dispatched });
+  }
+  if (p === "/api/admin/parse-course-sop" && req.method === "POST") {
+    staff(u);
+    let rawText = "",
+      fileName = "",
+      courseId = "";
+    const ct = req.headers.get("content-type") || "";
+    if (ct.includes("multipart/form-data")) {
+      const form = await req.formData();
+      const file = form.get("file");
+      courseId = String(form.get("course_id") || "").trim();
+      const extraText = String(form.get("text") || "").trim();
+      if (file && typeof file === "object" && typeof file.arrayBuffer === "function") {
+        fileName = String(file.name || "sop.txt");
+        const buf = new Uint8Array(await file.arrayBuffer());
+        rawText = await extractReadableTextFromSopBuffer(buf, fileName);
+      }
+      if (extraText) rawText = rawText ? `${rawText}\n${extraText}` : extraText;
+    } else {
+      const d = await req.json();
+      courseId = String(d.course_id || "").trim();
+      rawText = String(d.text || "").trim();
+      if (d.file_id) {
+        const f = await one(db, "SELECT * FROM files WHERE id=?", String(d.file_id));
+        if (!f) fail(404, "Uploaded SOP file not found.");
+        fileName = f.name || "sop.txt";
+        const obj = await env.BUCKET?.get(f.id);
+        if (obj) {
+          const buf =
+            obj.body instanceof Uint8Array
+              ? obj.body
+              : new Uint8Array(await new Response(obj.body).arrayBuffer());
+          const extracted = await extractReadableTextFromSopBuffer(buf, fileName);
+          rawText = rawText ? `${rawText}\n${extracted}` : extracted;
+        }
+      }
+    }
+    if (!rawText || !rawText.trim()) {
+      fail(
+        400,
+        "Provide SOP text or upload a readable SOP document (.pdf, .docx, .md, .txt, .csv).",
+      );
+    }
+    const syllabus = await parseSopIntoWeeklyAndDailyGoals(rawText, env);
+    if (courseId && courseId !== "unassigned") {
+      const existingCourse = await one(
+        db,
+        "SELECT id FROM courses WHERE id=?",
+        courseId,
+      );
+      if (existingCourse) {
+        await run(
+          db,
+          "UPDATE courses SET syllabus=? WHERE id=?",
+          JSON.stringify(syllabus),
+          courseId,
+        );
+      }
+    }
+    return json({
+      ok: true,
+      file_name: fileName,
+      count: syllabus.length,
+      syllabus,
+    });
   }
   if (p === "/api/admin/apply-roadmap" && req.method === "POST") {
     staff(u);

@@ -94,6 +94,84 @@ export function grade(questions, answers) {
 export function publicQuestions(qs) {
   return qs.map(publicQuestion);
 }
+export async function syncEnrollmentFeesToCourse(db) {
+  const rowsToSync = await rows(
+    db,
+    "SELECT e.id, c.fee FROM enrollments e JOIN batches b ON b.id=e.batch_id JOIN courses c ON c.id=b.course_id WHERE b.course_id<>'unassigned' AND c.fee>0 AND e.fee<>c.fee",
+  );
+  for (const r of rowsToSync) {
+    await run(db, "UPDATE enrollments SET fee=? WHERE id=?", r.fee, r.id);
+  }
+  const invitesToSync = await rows(
+    db,
+    "SELECT i.id, c.fee FROM invitations i JOIN batches b ON b.id=i.batch_id JOIN courses c ON c.id=b.course_id WHERE b.course_id<>'unassigned' AND c.fee>0 AND i.fee<>c.fee",
+  );
+  for (const r of invitesToSync) {
+    await run(db, "UPDATE invitations SET fee=? WHERE id=?", r.fee, r.id);
+  }
+}
+export async function cascadeDeleteBatch(db, targetId) {
+  const sources = await rows(
+    db,
+    "SELECT id FROM automation_sources WHERE batch_id=?",
+    targetId,
+  );
+  for (const s of sources) {
+    await run(db, "DELETE FROM import_items WHERE source_id=?", s.id);
+    await run(db, "DELETE FROM import_runs WHERE source_id=?", s.id);
+  }
+  await run(db, "DELETE FROM automation_sources WHERE batch_id=?", targetId);
+  const groups = await rows(
+    db,
+    "SELECT id FROM access_groups WHERE batch_id=?",
+    targetId,
+  );
+  for (const g of groups) {
+    await run(db, "DELETE FROM group_members WHERE group_id=?", g.id);
+  }
+  await run(db, "DELETE FROM access_groups WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM completions WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM submissions WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM tickets WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM attempts WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM engine_jobs WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM invitations WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM enrollments WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM content WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM tests WHERE batch_id=?", targetId);
+  await run(db, "DELETE FROM batches WHERE id=?", targetId);
+}
+export async function purgeTestSandboxBatchIfRealBatchExists(db) {
+  const realCount = await one(
+    db,
+    "SELECT COUNT(*) n FROM batches WHERE id<>'sandbox'",
+  );
+  if (Number(realCount?.n) <= 0) return;
+  const sandboxRow = await one(
+    db,
+    "SELECT id,config FROM batches WHERE id='sandbox'",
+  );
+  if (!sandboxRow) return;
+  if (
+    typeof JSON === "object" &&
+    String(sandboxRow.config || "").includes("trainer_id")
+  ) {
+    try {
+      if (JSON.parse(sandboxRow.config || "{}").trainer_id) return;
+    } catch {}
+  }
+  const paidCount = await one(
+    db,
+    "SELECT COUNT(*) n FROM payments p JOIN enrollments e ON e.id=p.enrollment_id WHERE e.batch_id='sandbox'",
+  );
+  if (Number(paidCount?.n) > 0) return;
+  const studentEnrCount = await one(
+    db,
+    "SELECT COUNT(*) n FROM enrollments e JOIN users u ON u.id=e.user_id WHERE e.batch_id='sandbox' AND u.role='student'",
+  );
+  if (Number(studentEnrCount?.n) > 0) return;
+  await cascadeDeleteBatch(db, "sandbox");
+}
 async function log(db, u, action, entity) {
   await run(
     db,
@@ -235,6 +313,8 @@ async function handle(req, env) {
         now(),
       );
     }
+    await purgeTestSandboxBatchIfRealBatchExists(db);
+    await syncEnrollmentFeesToCourse(db);
     let batches = isStaff(u)
       ? await rows(db, "SELECT * FROM batches ORDER BY start_date DESC")
       : await rows(
@@ -277,6 +357,7 @@ async function handle(req, env) {
     return json({ ok: true });
   }
   if (p === "/api/campus" && req.method === "GET") {
+    await syncEnrollmentFeesToCourse(db);
     const batch = new URL(req.url).searchParams.get("batch");
     const b = await member(db, u, batch);
     const content = await rows(
@@ -854,6 +935,8 @@ async function checkFile(db, u, fid) {
 }
 async function adminApi(req, db, u, p) {
   if (p === "/api/admin/data" && req.method === "GET") {
+    await purgeTestSandboxBatchIfRealBatchExists(db);
+    await syncEnrollmentFeesToCourse(db);
     const names = [
       "users",
       "courses",
@@ -1014,10 +1097,14 @@ async function adminApi(req, db, u, p) {
       } catch {
         fail(400, "Use a valid timezone, such as Asia/Kolkata.");
       }
+      const nextStartDate = String(v.start_date ?? old?.start_date ?? "").trim();
+      const nextEndDate = String(v.end_date ?? old?.end_date ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate))
+        fail(400, "Choose valid batch dates.");
       if (
-        !/^\d{4}-\d{2}-\d{2}$/.test(v.start_date) ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(v.end_date) ||
-        v.end_date < v.start_date
+        nextEndDate &&
+        (!/^\d{4}-\d{2}-\d{2}$/.test(nextEndDate) ||
+          nextEndDate < nextStartDate)
       )
         fail(400, "Choose valid batch dates.");
       const oldCfg = JSON.parse(old?.config || "{}");
@@ -1040,11 +1127,11 @@ async function adminApi(req, db, u, p) {
       fields = {
         course_id: courseId,
         name: required(v.name, "Name"),
-        start_date: v.start_date,
-        end_date: v.end_date,
+        start_date: nextStartDate,
+        end_date: nextEndDate,
         timezone: v.timezone,
         covered: integer(v.covered ?? old?.covered ?? 0, "covered topics", 0, 100),
-        status: ["active", "upcoming", "archived"].includes(v.status)
+        status: ["active", "upcoming", "extended", "archived"].includes(v.status)
           ? v.status
           : "active",
         config: JSON.stringify(nextCfg),
@@ -1310,33 +1397,14 @@ async function adminApi(req, db, u, p) {
       await run(db, "DELETE FROM courses WHERE id=?", targetId);
     } else if (kind === "batches") {
       await member(db, u, targetId);
-      if (
-        await one(db, "SELECT id FROM enrollments WHERE batch_id=?", targetId)
-      )
-        fail(400, "Remove student enrollments before deleting this batch.");
-      const sources = await rows(
+      const hasPayments = await one(
         db,
-        "SELECT id FROM automation_sources WHERE batch_id=?",
+        "SELECT p.id FROM payments p JOIN enrollments e ON e.id=p.enrollment_id WHERE e.batch_id=? LIMIT 1",
         targetId,
       );
-      for (const s of sources) {
-        await run(db, "DELETE FROM import_items WHERE source_id=?", s.id);
-        await run(db, "DELETE FROM import_runs WHERE source_id=?", s.id);
-      }
-      await run(db, "DELETE FROM automation_sources WHERE batch_id=?", targetId);
-      const groups = await rows(
-        db,
-        "SELECT id FROM access_groups WHERE batch_id=?",
-        targetId,
-      );
-      for (const g of groups) {
-        await run(db, "DELETE FROM group_members WHERE group_id=?", g.id);
-      }
-      await run(db, "DELETE FROM access_groups WHERE batch_id=?", targetId);
-      await run(db, "DELETE FROM invitations WHERE batch_id=?", targetId);
-      await run(db, "DELETE FROM content WHERE batch_id=?", targetId);
-      await run(db, "DELETE FROM tests WHERE batch_id=?", targetId);
-      await run(db, "DELETE FROM batches WHERE id=?", targetId);
+      if (hasPayments)
+        fail(400, "Void recorded fee payments before deleting this batch.");
+      await cascadeDeleteBatch(db, targetId);
     } else if (kind === "invitations") {
       await run(db, "DELETE FROM invitations WHERE id=?", targetId);
     } else if (kind === "enrollments") {
@@ -1535,6 +1603,7 @@ async function adminApi(req, db, u, p) {
   }
   if (action === "payment") {
     admin(u);
+    await syncEnrollmentFeesToCourse(db);
     const enrollment = await one(
       db,
       "SELECT * FROM enrollments WHERE id=?",

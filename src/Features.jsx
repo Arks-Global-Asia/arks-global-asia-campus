@@ -1,3 +1,4 @@
+import CampusPolicies from "./CampusPolicies.jsx";
 import { QUESTION_TYPES } from "../shared/assessment.js";
 import React, { useEffect, useState } from "react";
 
@@ -115,6 +116,10 @@ export function Login({ onLogin }) {
             </p>
           )}
         </form>
+        <details className="spaced">
+          <summary>Campus policies</summary>
+          <CampusPolicies />
+        </details>
       </section>
     </main>
   );
@@ -349,8 +354,10 @@ export function Roadmap({ batch, course, data }) {
                 {i + 1}
               </div>
               <div>
-                <h3>{s.title}</h3>
-                <p>{s.detail}</p>
+                {s.week && roadmap[i - 1]?.week !== s.week && <><h3>{s.week}</h3>{s.weekly_goal && <p>{s.weekly_goal}</p>}</>}
+                <h4>{s.title}</h4>
+                <p className="prewrap">{s.detail}</p>
+                {s.week_notes?.length > 0 && <p className="prewrap">{s.week_notes.join("\n")}</p>}
                 <small>
                   {i < batch.covered ? "Covered in class" : "Upcoming"} ·{" "}
                   {complete}/{resources.length} tasks completed
@@ -421,6 +428,20 @@ export function AdminTools({
   useEffect(() => {
     load().catch((e) => setNotice(e.message));
   }, []);
+  const activeJobs = features?.jobs.some((job) => job.batch_id === batch?.id && ["pending", "running"].includes(job.status));
+  useEffect(() => {
+    if (!activeJobs || !["engine", "settings"].includes(tab)) return;
+    const timer = setInterval(async () => {
+      try {
+        const next = await request("admin/features");
+        if (next.jobs.some((job) => job.batch_id === batch?.id && job.kind === "generate_test" && job.status === "complete" && !data.tests.some((test) => test.id === job.entity_id))) await refresh();
+        setFeatures(next);
+      } catch (e) {
+        setNotice(e.message);
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [activeJobs, batch?.id, tab, data.tests, refresh]);
   async function save(path, body) {
     setPending(true);
     try {
@@ -453,6 +474,7 @@ export function AdminTools({
           }
         </h2>
       </div>
+      {batch && ["engine", "settings", "schedule"].includes(tab) && <label className="row gap"><span>Batch</span><select aria-label="Select teaching batch" value={batch.id} onChange={(e) => onSelectBatch(e.target.value)}>{data.batches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
       {notice && (
         <p role="status" className="info-strip">
           {notice}
@@ -503,6 +525,7 @@ export function AdminTools({
               features={features}
               pending={pending}
               edit={edit}
+              refreshJobs={async () => { await load(); await refresh(); }}
             />
           )}
           {tab === "access" && (
@@ -561,7 +584,7 @@ function BatchSettings({ batch, data, save, pending, features }) {
 
   const approvedSops = (data.content || []).filter(
     (c) =>
-      c.published &&
+      (c.published || (c.kind === "sop" && c.batch_id === batch.id)) &&
       c.course_id === batch.course_id &&
       (!c.batch_id || c.batch_id === batch.id) &&
       (c.kind === "sop" ||
@@ -594,7 +617,7 @@ function BatchSettings({ batch, data, save, pending, features }) {
         content_id: reviewed.content_id,
       });
       setSopMsg(
-        `Approved "${driveItem.title}" and queued AI roadmap extraction.`,
+        `Approved "${driveItem.title}" for roadmap review.`,
       );
     } catch (e) {
       setSopMsg(e.message || "Could not approve and extract Drive SOP.");
@@ -625,7 +648,7 @@ function BatchSettings({ batch, data, save, pending, features }) {
           body: "Uploaded directly in Batch Experience for SOP roadmap extraction.",
           url: "",
           file_id: upData.id,
-          published: 1,
+          published: 0,
         },
       });
       await save("admin/extract-sop", {
@@ -806,7 +829,7 @@ function BatchSettings({ batch, data, save, pending, features }) {
       <section className="panel form">
         <h3>SOP &amp; Drive Roadmap Extraction</h3>
         <p className="help-note">
-          Extract a structured batch roadmap automatically from an approved SOP,
+          Extract a structured batch roadmap from an approved SOP,
           a synced Google Drive SOP file, or by uploading an SOP document
           directly.
         </p>
@@ -855,7 +878,7 @@ function BatchSettings({ batch, data, save, pending, features }) {
         )}
 
         <div>
-          <h4>Approved SOP / Guide Resources</h4>
+          <h4>SOP and guide sources</h4>
           {approvedSops.length ? (
             approvedSops.map((c) => (
               <div className="row between wrap gap" key={c.id}>
@@ -934,7 +957,9 @@ function SopJob({ job, save, pending }) {
             {result.roadmap.map((r, i) => (
               <li key={i}>
                 <b>{r.title}</b>
-                <p>{r.detail}</p>
+                {r.week && result.roadmap[i - 1]?.week !== r.week && <p>{r.week} · {r.weekly_goal}</p>}
+                <p className="prewrap">{r.detail}</p>
+                {r.week_notes?.length > 0 && <p className="prewrap">{r.week_notes.join("\n")}</p>}
               </li>
             ))}
           </ol>
@@ -1148,7 +1173,8 @@ function Schedule({ batch, data, save, pending, edit }) {
   );
 }
 
-function Studio({ batch, data, save, features, pending, edit }) {
+function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
+  const [jobError, setJobError] = useState("");
   const [chosen, setChosen] = useState([]),
     [kind, setKind] = useState("daily"),
     [count, setCount] = useState(20);
@@ -1350,7 +1376,9 @@ function Studio({ batch, data, save, features, pending, edit }) {
         </button>
       </form>
       <section className="panel">
-        <h3>Generation and evaluation jobs</h3>
+        <div className="row between wrap gap"><h3>Generation and evaluation jobs</h3><button className="button secondary" onClick={() => refreshJobs().catch((e) => setJobError(e.message))}>Refresh status</button></div>
+        {jobError && <p role="alert">{jobError}</p>}
+        {!features.jobs.some((job) => job.batch_id === batch.id) && <p>No jobs for this batch yet.</p>}
         {features.jobs
           .filter((j) => j.batch_id === batch.id)
           .map((j) => (

@@ -1,3 +1,6 @@
+import { pushRoutes, notifyCampus } from "./push.js";
+import { assessmentPerformance } from "./performance.js";
+import { assessmentInterruptions, checkExamLease, examRoutes, markInterrupted, sessionCutoff } from "./exam.js";
 import {
   validQuestion,
   normalizeQuestions,
@@ -289,6 +292,10 @@ async function handle(req, env) {
     fail(404, "Authentication endpoint not found.");
   }
   const u = await identity(req, db, env);
+  const push = await pushRoutes(p, req, env, u);
+  if (push) return push;
+  const exam = await examRoutes(p, req, db, u, env);
+  if (exam) return exam;
   const enhanced = await featureRoutes(req, env, u);
   if (enhanced) return enhanced;
   if (p.startsWith("/api/admin/automation/"))
@@ -366,6 +373,8 @@ async function handle(req, env) {
       b.course_id,
       batch,
     );
+    await run(db, "UPDATE attempts SET interruption=? WHERE user_id=? AND batch_id=? AND submitted IS NULL AND interruption IS NULL AND exam_session IS NOT NULL AND exam_seen<?",
+      assessmentInterruptions.connection, u.id, batch, sessionCutoff());
     const tests = await rows(
       db,
       "SELECT id,title,kind,topic_order,duration,ai_generated,batch_id FROM tests WHERE course_id=? AND published=1 AND (batch_id IS NULL OR batch_id=?)",
@@ -399,7 +408,7 @@ async function handle(req, env) {
       ),
       attempts: await rows(
         db,
-        "SELECT id,test_id,started,submitted,score,total,grading_status,summary FROM attempts WHERE user_id=? AND batch_id=? ORDER BY started DESC",
+        "SELECT id,test_id,started,submitted,score,total,grading_status,summary,interruption,retry_status FROM attempts WHERE user_id=? AND batch_id=? ORDER BY started DESC",
         u.id,
         batch,
       ),
@@ -582,6 +591,8 @@ async function handle(req, env) {
     if (!t) fail(404, "Test not found.");
     if (t.topic_order > b.covered)
       fail(403, "Your instructor has not yet released this topic.");
+    const studentExam = !isStaff(u);
+    const session = studentExam ? required(d.session, "Assessment session", 80) : null;
     const existing = await one(
       db,
       "SELECT * FROM attempts WHERE test_id=? AND user_id=? AND batch_id=? AND submitted IS NULL ORDER BY started DESC LIMIT 1",
@@ -590,6 +601,21 @@ async function handle(req, env) {
       b.id,
     );
     let a = existing;
+    if (a && studentExam) {
+      const snapshot = JSON.stringify({ questions: normalizeQuestions(JSON.parse(t.questions)), duration: t.duration });
+      if (a.retry_status === "approved") {
+        await run(db, "UPDATE attempts SET started=?,snapshot=?,answers='[]',exam_session=?,exam_seen=?,interruption=NULL,retry_status=NULL WHERE id=? AND retry_status='approved' AND submitted IS NULL",
+          now(), snapshot, session, now(), a.id);
+      } else if (!a.exam_session && !a.interruption) {
+        await run(db, "UPDATE attempts SET exam_session=?,exam_seen=? WHERE id=? AND exam_session IS NULL AND submitted IS NULL",
+          session, now(), a.id);
+      } else if (a.exam_session !== session) {
+        await markInterrupted(db, a.id, assessmentInterruptions.connection, " AND exam_seen<?", sessionCutoff());
+      }
+      a = await one(db, "SELECT * FROM attempts WHERE id=?", a.id);
+      if (!a) fail(409, "This assessment changed. Refresh and try again.");
+      await checkExamLease(db, a, session);
+    }
     if (!a) {
       const n = await one(
         db,
@@ -609,16 +635,15 @@ async function handle(req, env) {
       };
       await run(
         db,
-        "INSERT INTO attempts (id,test_id,user_id,batch_id,started,snapshot) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM attempts WHERE test_id=? AND user_id=? AND batch_id=?)<1 AND NOT EXISTS (SELECT 1 FROM attempts WHERE test_id=? AND user_id=? AND batch_id=? AND submitted IS NULL)",
+        "INSERT INTO attempts (id,test_id,user_id,batch_id,started,snapshot,exam_session,exam_seen) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM attempts WHERE test_id=? AND user_id=? AND batch_id=?)<1 ON CONFLICT DO NOTHING",
         a.id,
         t.id,
         u.id,
         b.id,
         a.started,
         a.snapshot,
-        t.id,
-        u.id,
-        b.id,
+        session,
+        session ? now() : null,
         t.id,
         u.id,
         b.id,
@@ -632,8 +657,10 @@ async function handle(req, env) {
       );
       if (!a) fail(400, "You have already attempted this assessment.");
     }
+    await checkExamLease(db, a, session);
     const snap = JSON.parse(a.snapshot);
     return json({
+      session,
       id: a.id,
       title: t.title,
       questions: publicQuestions(snap.questions),
@@ -653,6 +680,7 @@ async function handle(req, env) {
       );
     if (!a) fail(409, "This attempt is already submitted or unavailable.");
     await member(db, u, a.batch_id);
+    await checkExamLease(db, a, d.session);
     const snap = JSON.parse(a.snapshot);
     if (Date.now() > Date.parse(a.started) + snap.duration * 60000)
       fail(409, "The test timer has expired.");
@@ -662,12 +690,9 @@ async function handle(req, env) {
       d.answers.some((v, i) => !validAnswer(snap.questions[i], v))
     )
       fail(400, "Invalid answers.");
-    await run(
-      db,
-      "UPDATE attempts SET answers=? WHERE id=? AND submitted IS NULL",
-      JSON.stringify(d.answers),
-      a.id,
-    );
+    const saved = await run(db, "UPDATE attempts SET answers=? WHERE id=? AND submitted IS NULL AND interruption IS NULL AND (exam_session IS NULL OR exam_session=?)",
+      JSON.stringify(d.answers), a.id, d.session || null);
+    if (!saved.meta?.changes) fail(409, "This assessment session ended.");
     return json({ ok: true });
   }
   if (p === "/api/tests/submit" && req.method === "POST") {
@@ -679,6 +704,9 @@ async function handle(req, env) {
       u.id,
     );
     if (!a) fail(404, "Attempt not found.");
+    await member(db, u, a.batch_id);
+    await checkExamLease(db, a, d.session);
+    if (!isStaff(u) && !a.exam_session && !a.submitted) fail(409, "Open the assessment again to start a supervised session.");
     const snap = JSON.parse(a.snapshot),
       qs = snap.questions;
     if (a.submitted)
@@ -698,7 +726,6 @@ async function handle(req, env) {
       d.answers.some((v, i) => !validAnswer(qs[i], v))
     )
       fail(400, "Invalid answers.");
-    await member(db, u, a.batch_id);
     const expired =
       Date.now() >
       new Date(a.started).getTime() + snap.duration * 60000 + 10000;
@@ -719,52 +746,44 @@ async function handle(req, env) {
         (objectiveCorrect(q, answers[i]) ? "Correct answer." : "Review this topic."),
     }));
     const baselineSummary = sanitizeSummary({}, qs, baselineFeedback);
-    const submissionWrite = await run(
-      db,
-      "UPDATE attempts SET submitted=?,answers=?,score=?,total=?,summary=? WHERE id=? AND submitted IS NULL",
-      now(),
-      JSON.stringify(answers),
-      score,
-      100,
-      JSON.stringify(baselineSummary),
-      a.id,
-    );
     const assessment = await one(
       db,
       "SELECT ai_generated FROM tests WHERE id=?",
       a.test_id,
     );
-    if (
-      (assessment?.ai_generated || qs.some(written)) &&
-      submissionWrite.meta?.changes
-    ) {
-      await queueJob(db, "evaluate_test", a.batch_id, a.id, {});
-      await run(
-        db,
-        "UPDATE attempts SET grading_status='pending' WHERE id=?",
-        a.id,
-      );
+    const evaluate = assessment?.ai_generated || qs.some(written) ||
+      (a.exam_session && env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY);
+    const submitted = now();
+    const statements = [db.prepare(
+      "UPDATE attempts SET submitted=?,answers=?,score=?,total=100,summary=?,feedback=?,grading_status=? WHERE id=? AND submitted IS NULL AND interruption IS NULL AND (exam_session IS NULL OR exam_session=?)",
+    ).bind(submitted, JSON.stringify(answers), score, JSON.stringify(baselineSummary),
+      JSON.stringify(baselineFeedback), evaluate ? "pending" : "complete", a.id, d.session || null)];
+    if (evaluate) statements.push(db.prepare(
+      "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created) SELECT ?,'evaluate_test',?,?,'{}',? WHERE EXISTS (SELECT 1 FROM attempts WHERE id=? AND submitted=? AND grading_status='pending') ON CONFLICT DO NOTHING",
+    ).bind("evaluation-" + a.id, a.batch_id, a.id, submitted, a.id, submitted));
+    await db.batch(statements);
+    const saved = await one(db, "SELECT * FROM attempts WHERE id=?", a.id);
+    if (!saved?.submitted) fail(409, "This assessment session ended before submission.");
+    if (evaluate && saved.submitted === submitted) {
       if (env.AZURE_ENGINE_URL)
         try {
           await wakeEngine(env);
         } catch {}
     }
-    const saved = await one(
-      db,
-      "SELECT score,total,answers,grading_status,summary FROM attempts WHERE id=?",
-      a.id,
-    );
     return json({
       id: a.id,
       grading_status: saved.grading_status,
       score: saved.score,
       total: saved.total,
+      feedback: JSON.parse(saved.feedback || "[]"),
       summary: JSON.parse(saved.summary || "{}"),
       questions: qs,
       answers: JSON.parse(saved.answers),
       expired,
     });
   }
+  if (p.startsWith("/api/performance/") && req.method === "GET")
+    return assessmentPerformance(db, u, p.split("/").pop());
   if (p.startsWith("/api/results/") && req.method === "GET") {
     const a = await one(
       db,
@@ -773,6 +792,7 @@ async function handle(req, env) {
     );
     if (!a || (!isStaff(u) && a.user_id !== u.id))
       fail(404, "Result not found.");
+    await member(db, u, a.batch_id);
     if (!a.submitted) fail(400, "Test not submitted yet.");
     return json({
       id: a.id,
@@ -843,10 +863,17 @@ async function handle(req, env) {
     const fid = p.split("/").pop(),
       f = await one(db, "SELECT * FROM files WHERE id=?", fid);
     if (!f) fail(404, "File not found.");
+    if (u.role === "trainer" && f.owner_id !== u.id) {
+      const candidates = await rows(db,
+        "SELECT DISTINCT b.id,b.config FROM batches b WHERE EXISTS (SELECT 1 FROM content c WHERE c.course_id=b.course_id AND (c.batch_id IS NULL OR c.batch_id=b.id) AND (c.file_id=? OR c.preview_file_id=?)) OR EXISTS (SELECT 1 FROM submissions s WHERE s.batch_id=b.id AND s.file_id=?) OR EXISTS (SELECT 1 FROM import_items i JOIN automation_sources src ON src.id=i.source_id WHERE src.batch_id=b.id AND i.file_id=?)",
+        fid, fid, fid, fid);
+      if (!candidates.some((batch) => isBatchAssignedToTrainer(batch, u))) fail(403, "File access denied.");
+    }
     if (f.owner_id !== u.id && !isStaff(u)) {
       const candidates = await rows(
         db,
-        "SELECT DISTINCT b.id FROM content c JOIN batches b ON b.course_id=c.course_id JOIN enrollments e ON e.batch_id=b.id WHERE c.file_id=? AND c.published=1 AND e.user_id=? AND (c.batch_id IS NULL OR c.batch_id=b.id)",
+        "SELECT DISTINCT b.id FROM content c JOIN batches b ON b.course_id=c.course_id JOIN enrollments e ON e.batch_id=b.id WHERE (c.file_id=? OR c.preview_file_id=?) AND c.published=1 AND e.user_id=? AND (c.batch_id IS NULL OR c.batch_id=b.id)",
+        fid,
         fid,
         u.id,
       );
@@ -916,7 +943,7 @@ async function handle(req, env) {
   }
   if (p.startsWith("/api/admin")) {
     staff(u);
-    return adminApi(req, db, u, p);
+    return adminApi(req, db, u, p, env);
   }
   fail(404, "Endpoint not found.");
 }
@@ -933,7 +960,14 @@ async function checkFile(db, u, fid) {
   )
     fail(400, "Upload a valid file first.");
 }
-async function adminApi(req, db, u, p) {
+async function requireTeachingScope(db, u, entity) {
+  if (entity.batch_id) {
+    const batch = await member(db, u, entity.batch_id);
+    if (batch.course_id !== entity.course_id) fail(400, "Batch and course must match.");
+  } else admin(u);
+}
+
+async function adminApi(req, db, u, p, env) {
   if (p === "/api/admin/data" && req.method === "GET") {
     await purgeTestSandboxBatchIfRealBatchExists(db);
     await syncEnrollmentFeesToCourse(db);
@@ -964,7 +998,7 @@ async function adminApi(req, db, u, p) {
         db,
         `SELECT ${
           n === "attempts"
-            ? "id,test_id,user_id,batch_id,started,submitted,score,total,grading_status,summary"
+            ? "id,test_id,user_id,batch_id,started,submitted,score,total,grading_status,summary,interruption,retry_status,retry_explanation"
             : "*"
         } FROM ${n} LIMIT 5000`,
       );
@@ -986,20 +1020,43 @@ async function adminApi(req, db, u, p) {
           allowedBatchIds.has(r.batch_id),
         );
       }
+      const allowedCourseIds = new Set(data.batches.map((b) => b.course_id));
+      for (const table of ["content", "tests"])
+        data[table] = data[table].filter((r) => r.batch_id ? allowedBatchIds.has(r.batch_id) : allowedCourseIds.has(r.course_id));
+      data.courses = data.courses.filter((c) => allowedCourseIds.has(c.id));
+      const visibleUsers = new Set([u.id, ...data.enrollments.map((e) => e.user_id)]);
+      data.users = data.users.filter((person) => visibleUsers.has(person.id));
       const allowedGroupIds = new Set(data.access_groups.map((g) => g.id));
       data.group_members = data.group_members.filter((m) =>
         allowedGroupIds.has(m.group_id),
       );
     }
-    data.audit = await rows(
+    data.audit = u.role === "admin" ? await rows(
       db,
       "SELECT * FROM audit ORDER BY created DESC LIMIT 100",
-    );
+    ) : [];
     return json(data);
   }
   if (req.method !== "POST") fail(405, "Method not allowed.");
   const d = await req.json();
   const action = p.split("/").pop();
+  if (action === "unpublish-content") {
+    const ids = Array.isArray(d.ids) ? [...new Set(d.ids)] : [];
+    if (!ids.length || ids.length > 100) fail(400, "Select 1–100 resources to unpublish.");
+    const list = [];
+    for (const contentId of ids) {
+      const content = await one(db, "SELECT * FROM content WHERE id=?", contentId);
+      if (!content) fail(404, "Resource not found.");
+      await requireTeachingScope(db, u, content);
+      if (content.published) list.push(content.id);
+    }
+    if (list.length) await db.batch(list.flatMap((contentId) => [
+      db.prepare("UPDATE content SET published=0 WHERE id=? AND published=1").bind(contentId),
+      db.prepare("UPDATE import_items SET status='unpublished',review_note='Unpublished from the library.',reviewed_by=?,reviewed_at=? WHERE content_id=? AND status='published'").bind(u.id, now(), contentId),
+      db.prepare("INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)").bind(id(), u.id, "unpublish:content", contentId, now()),
+    ]));
+    return json({ count: list.length });
+  }
   if (action === "save") {
     const kind = d.entity,
       v = d.values || {},
@@ -1192,6 +1249,8 @@ async function adminApi(req, db, u, p) {
           fail(400, "Batch and course must match.");
       }
       const old = await one(db, "SELECT * FROM content WHERE id=?", key);
+      if (old) await requireTeachingScope(db, u, old);
+      await requireTeachingScope(db, u, v);
       if (
         old &&
         (old.course_id !== v.course_id ||
@@ -1199,6 +1258,12 @@ async function adminApi(req, db, u, p) {
       )
         fail(400, "Create a new resource to change its course or batch.");
       if (v.file_id !== old?.file_id) await checkFile(db, u, v.file_id);
+      const preview = v.kind === "slides" ? (v.preview_file_id ?? old?.preview_file_id ?? null) || null : null;
+      if (preview && preview !== old?.preview_file_id) {
+        await checkFile(db, u, preview);
+        const file = await one(db, "SELECT name FROM files WHERE id=?", preview);
+        if (!/\.pdf$/i.test(file?.name || "")) fail(400, "The slide preview must be a PDF.");
+      }
       if (v.starts_at && isNaN(Date.parse(v.starts_at)))
         fail(400, "Choose a valid session date.");
       fields = {
@@ -1213,6 +1278,7 @@ async function adminApi(req, db, u, p) {
         starts_at: v.starts_at ? new Date(v.starts_at).toISOString() : "",
         duration: integer(v.duration || 60, "duration", 1, 1440),
         file_id: v.file_id || null,
+        preview_file_id: preview,
         published: Number(v.published) ? 1 : 0,
         created: old?.created || now(),
       };
@@ -1239,6 +1305,8 @@ async function adminApi(req, db, u, p) {
       if (!(await one(db, "SELECT id FROM courses WHERE id=?", v.course_id)))
         fail(400, "Choose a course.");
       const old = await one(db, "SELECT * FROM tests WHERE id=?", key);
+      if (old) await requireTeachingScope(db, u, old);
+      await requireTeachingScope(db, u, { ...v, batch_id: v.batch_id === undefined ? old?.batch_id : v.batch_id });
       fields = {
         course_id: v.course_id,
         title: required(v.title, "Title"),
@@ -1267,12 +1335,14 @@ async function adminApi(req, db, u, p) {
     } else fail(400, "Unknown entity.");
     const keys = Object.keys(fields),
       vals = Object.values(fields);
-    await run(
-      db,
+    const statement = db.prepare(
       `INSERT INTO ${kind} (id,${keys.join(",")}) VALUES (?,${keys.map(() => "?").join(",")}) ON CONFLICT(id) DO UPDATE SET ${keys.map((k) => `${k}=excluded.${k}`).join(",")}`,
-      key,
-      ...vals,
-    );
+    ).bind(key, ...vals);
+    if (kind === "content") await db.batch([statement,
+      db.prepare("UPDATE import_items SET status=?,reviewed_by=?,reviewed_at=? WHERE content_id=? AND status=?")
+        .bind(fields.published ? "published" : "unpublished", u.id, now(), key, fields.published ? "unpublished" : "published"),
+    ]);
+    else await statement.run();
     if (kind === "invitations") {
       const existingUser = await one(
         db,
@@ -1351,6 +1421,8 @@ async function adminApi(req, db, u, p) {
       }
     }
     await log(db, u, `save:${kind}`, key);
+    if (["content", "tests"].includes(kind) && fields.published)
+      await notifyCampus(env, fields.batch_id ? { batchId: fields.batch_id } : { courseId: fields.course_id });
     return json({ id: key });
   }
   if (action === "delete") {
@@ -1421,6 +1493,9 @@ async function adminApi(req, db, u, p) {
       admin(u);
       await run(db, "DELETE FROM payments WHERE id=?", targetId);
     } else if (kind === "content") {
+      const content = await one(db, "SELECT * FROM content WHERE id=?", targetId);
+      if (!content) fail(404, "Resource not found.");
+      await requireTeachingScope(db, u, content);
       await run(db, "DELETE FROM completions WHERE content_id=?", targetId);
       await run(db, "DELETE FROM submissions WHERE content_id=?", targetId);
       await run(
@@ -1430,6 +1505,9 @@ async function adminApi(req, db, u, p) {
       );
       await run(db, "DELETE FROM content WHERE id=?", targetId);
     } else if (kind === "tests") {
+      const test = await one(db, "SELECT * FROM tests WHERE id=?", targetId);
+      if (!test) fail(404, "Assessment not found.");
+      await requireTeachingScope(db, u, test);
       await run(db, "DELETE FROM attempts WHERE test_id=?", targetId);
       await run(db, "DELETE FROM tests WHERE id=?", targetId);
     } else {
@@ -1446,7 +1524,16 @@ async function adminApi(req, db, u, p) {
     );
     if (!a) fail(404, "Attempt not found.");
     await member(db, u, a.batch_id);
+    if (["approve-retry", "deny-retry"].includes(d.mode)) {
+      const status = d.mode === "approve-retry" ? "approved" : "denied";
+      const decision = await run(db, "UPDATE attempts SET retry_status=? WHERE id=? AND retry_status='pending' AND interruption IS NOT NULL", status, a.id);
+      if (!decision.meta?.changes) fail(409, "This retry request was already reviewed.");
+      await log(db, u, "retry:" + status, a.id);
+      await notifyCampus(env, { userId: a.user_id });
+      return json({ ok: true });
+    }
     if (d.mode === "reset") {
+      if (a.interruption) fail(409, "Review the student’s retry request first.");
       await run(
         db,
         "DELETE FROM engine_jobs WHERE kind='evaluate_test' AND entity_id=?",
@@ -1457,6 +1544,7 @@ async function adminApi(req, db, u, p) {
       return json({ ok: true });
     }
     if (d.mode === "grade") {
+      if (!a.submitted) fail(409, "Only submitted attempts can be graded.");
       const newScore = Number(d.score);
       if (!Number.isFinite(newScore) || newScore < 0 || newScore > 100)
         fail(400, "Score must be between 0 and 100.");
@@ -1481,6 +1569,7 @@ async function adminApi(req, db, u, p) {
         a.id,
       );
       await log(db, u, "grade:attempt", a.id);
+      await notifyCampus(env, { userId: a.user_id });
       return json({ ok: true });
     }
     fail(400, "Choose reset or grade.");
@@ -1638,11 +1727,13 @@ async function adminApi(req, db, u, p) {
     if (recorded.meta?.changes === 0)
       fail(400, "Payment exceeds outstanding fees.");
     await log(db, u, "record:payment", enrollment.id);
+    await notifyCampus(env, { userId: enrollment.user_id });
     return json({ ok: true });
   }
   if (action === "review") {
     const s = await one(db, "SELECT * FROM submissions WHERE id=?", d.id);
     if (!s) fail(404, "Submission not found.");
+    await member(db, u, s.batch_id);
     if (!["accepted", "revision_requested", "submitted"].includes(d.status))
       fail(400, "Invalid status.");
     await run(
@@ -1680,12 +1771,14 @@ async function adminApi(req, db, u, p) {
         );
     }
     await log(db, u, "review:submission", d.id);
+    await notifyCampus(env, { userId: s.user_id });
     return json({ ok: true });
   }
   if (action === "reply") {
     if (!["open", "resolved"].includes(d.status)) fail(400, "Invalid status.");
     const t = await one(db, "SELECT * FROM tickets WHERE id=?", d.id);
     if (!t) fail(404, "Query not found.");
+    await member(db, u, t.batch_id);
     const replyText = required(d.reply, "Reply", 10000);
     let msgs = [];
     try {
@@ -1718,6 +1811,7 @@ async function adminApi(req, db, u, p) {
       d.id,
     );
     await log(db, u, "reply:ticket", d.id);
+    await notifyCampus(env, { userId: t.user_id });
     return json({ ok: true });
   }
   if (action === "role") {

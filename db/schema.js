@@ -94,6 +94,7 @@ export const content = sqliteTable(
     starts_at: text("starts_at").notNull().default(""),
     duration: integer("duration").notNull().default(60),
     file_id: text("file_id"),
+    preview_file_id: text("preview_file_id"),
     published: integer("published").notNull().default(1),
     created: text("created").notNull(),
   },
@@ -148,6 +149,11 @@ export const attempts = sqliteTable(
       .references(() => batches.id),
     started: text("started").notNull(),
     submitted: text("submitted"),
+    examSession: text("exam_session"),
+    examSeen: text("exam_seen"),
+    interruption: text("interruption"),
+    retryExplanation: text("retry_explanation"),
+    retryStatus: text("retry_status"),
     answers: text("answers"),
     score: integer("score"),
     total: integer("total"),
@@ -156,7 +162,9 @@ export const attempts = sqliteTable(
     grading_status: text("grading_status").notNull().default("complete"),
     snapshot: text("snapshot").notNull(),
   },
-  (t) => [index("attempt_user").on(t.user_id, t.test_id)],
+  (t) => [index("attempt_user").on(t.user_id, t.test_id),
+    uniqueIndex("attempts_exam_session").on(t.user_id, t.test_id, t.batch_id).where(sql`${t.examSession} is not null`),
+  ],
 );
 export const submissions = sqliteTable("submissions", {
   id: text("id").primaryKey(),
@@ -358,3 +366,9 @@ export const engineJobs = sqliteTable(
       .where(sql`status IN ('pending','running')`),
   ],
 );
+
+export const pushSubscriptions = sqliteTable("push_subscriptions", {
+  endpoint: text("endpoint").primaryKey(),
+  user_id: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  subscription: text("subscription").notNull(),
+}, (t) => [index("push_subscriptions_user").on(t.user_id)]);

@@ -15,6 +15,15 @@ export async function database(filename) {
       sqlite.run(await fs.readFile("drizzle/" + file, "utf8"));
   } else {
     const alters = [
+      "ALTER TABLE content ADD COLUMN preview_file_id text",
+      "ALTER TABLE attempts ADD COLUMN exam_session text",
+      "ALTER TABLE attempts ADD COLUMN exam_seen text",
+      "ALTER TABLE attempts ADD COLUMN interruption text",
+      "ALTER TABLE attempts ADD COLUMN retry_explanation text",
+      "ALTER TABLE attempts ADD COLUMN retry_status text",
+      "CREATE UNIQUE INDEX IF NOT EXISTS attempts_exam_session ON attempts(user_id, test_id, batch_id) WHERE exam_session IS NOT NULL",
+      "CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, subscription text NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions(user_id)",
       "ALTER TABLE attempts ADD summary text DEFAULT '{}' NOT NULL",
       "ALTER TABLE tickets ADD category text DEFAULT 'academic' NOT NULL",
       "ALTER TABLE tickets ADD messages text DEFAULT '[]' NOT NULL",

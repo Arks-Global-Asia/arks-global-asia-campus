@@ -3522,3 +3522,22 @@ button:disabled {
     height: 380px;
   }
 }
+
+.document-reader { display: grid; gap: .75rem; }
+.reader-controls { position: sticky; top: 0; padding: .45rem; z-index: 1; background: white; }
+.reader-page { touch-action: pan-y pinch-zoom; text-align: center; }
+.reader-page canvas { display: block; margin-inline: auto; max-width: 100%; height: auto; }
+.presentation-text { padding: 1.25rem; color: #142438; background: #f1f5f9; text-align: start; overflow-wrap: anywhere; }
+.presentation-text small { display: block; margin-bottom: 1rem; }
+.campus-back { white-space: nowrap; flex: none; }
+.sidebar nav { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 620px) {
+  .reader-controls .button { padding-inline: .65rem; }
+  .sidebar { max-width: 85vw; height: 100dvh; }
+}
+
+.assessment-modal { width: 100%; max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
+.assessment-modal .modal-body { width: min(100%, 900px); margin-inline: auto; }
+.assessment-modal .modal-header .icon-btn { width: auto; padding-inline: .65rem; }
+
+.reader-back { width: max-content; margin-bottom: .55rem; }

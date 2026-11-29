@@ -1,3 +1,4 @@
+import { notifyCampus } from "./push.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
 import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
 
@@ -383,6 +384,7 @@ export async function adminAutomation(req, env, u) {
       d.id,
     );
     if (!i) fail(404, "Import not found.");
+    await member(db, u, i.batch_id);
     if (i.generation !== i.current_generation)
       fail(409, "The source folder changed. Review a current import.");
 
@@ -408,7 +410,7 @@ export async function adminAutomation(req, env, u) {
     }
 
     if (
-      i.status !== "pending" &&
+      !["pending", "unpublished"].includes(i.status) &&
       !(i.status === "restricted" && hasValidOverride)
     )
       fail(409, "This revision has already been reviewed or is restricted.");
@@ -518,6 +520,7 @@ export async function adminAutomation(req, env, u) {
         )
         .bind(uuid(), u.id, "publish:import", i.id, timestamp),
     ]);
+    await notifyCampus(env, { batchId: i.batch_id });
     return response({ ok: true, content_id: cid });
   }
   if (p.endsWith("/approve-batch")) {
@@ -634,6 +637,7 @@ export async function adminAutomation(req, env, u) {
       "approve_batch:import",
       d.batch_id || eligible[0].batch_id,
     );
+    await Promise.all([...new Set(eligible.map((item) => item.batch_id))].map((batchId) => notifyCampus(env, { batchId })));
     return response({
       ok: true,
       approved_count: contentIds.length,

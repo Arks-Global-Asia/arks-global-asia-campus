@@ -406,6 +406,7 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
         .click(),
     );
 
+    await settle(() => button("Image / Diagram").click());
     // Open Image resource -> inline image preview + Open Full Image + Download Image
     const imgCard = [...document.querySelectorAll(".resource-card")].find((el) =>
       el.textContent.includes("K8s Architecture Diagram"),
@@ -421,18 +422,17 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
       document.querySelector('[aria-label="Close dialog"]').click(),
     );
 
-    // Open PDF resource -> inline PDF iframe + Open PDF in New Tab + Download PDF
+    assert.equal(button("Image / Diagram").getAttribute("aria-pressed"), "true");
+    assert.equal(button("All resources").getAttribute("aria-pressed"), "false");
+    await settle(() => button("Notes").click());
+    // Open PDF resource -> in-app reader + Open PDF in New Tab + Download PDF
     const pdfCard = [...document.querySelectorAll(".resource-card")].find((el) =>
       el.textContent.includes("Docker Deep Dive PDF"),
     );
     assert.ok(pdfCard, "Expected Docker Deep Dive PDF card in Learning library");
     await settle(() => pdfCard.click());
-    const previewFrame = document.querySelector("iframe.inline-preview-frame");
-    assert.ok(previewFrame, "Expected inline PDF iframe reader");
-    assert.match(
-      previewFrame.getAttribute("src") || "",
-      /\/api\/files\/pdf-file-1\?inline=1/,
-    );
+    assert.ok(document.querySelector(".document-reader"), "Expected in-app PDF reader");
+    assert.equal(document.querySelector("iframe.inline-preview-frame"), null);
     assert.match(document.body.textContent, /Open PDF in New Tab/);
     assert.match(document.body.textContent, /Download PDF/);
   } finally {

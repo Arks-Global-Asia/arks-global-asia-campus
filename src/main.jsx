@@ -1,3 +1,6 @@
+import PushPreferences from "./PushPreferences.jsx";
+import ResourcePreview from "./ResourcePreview.jsx";
+import CampusPolicies from "./CampusPolicies.jsx";
 import { QuestionInput, MixedQuestionBuilder } from "./QuestionControls.jsx";
 import {
   QUESTION_TYPES,
@@ -218,6 +221,17 @@ function isAnswered(val) {
 
 function App() {
   const [adminTab, setAdminTab] = useState("overview");
+  const [workspaceId, setWorkspaceId] = useState("overview");
+  const [paymentBatch, setPaymentBatch] = useState("all");
+  const [resourceSelection, setResourceSelection] = useState([]);
+  const [resourceFilter, setResourceFilter] = useState("all");
+  const [reportTestId, setReportTestId] = useState("all");
+  const [userBatchFilter, setUserBatchFilter] = useState("all");
+  const [studentStatusFilter, setStudentStatusFilter] = useState("active");
+  const [studentSearch, setStudentSearch] = useState("");
+  const [navDepth, setNavDepth] = useState(0);
+  const navPosition = useRef(0);
+  const campusAccount = useRef(null);
   const [boot, setBoot] = useState(null),
     [data, setData] = useState(null),
     [page, setPage] = useState("dashboard"),
@@ -233,6 +247,9 @@ function App() {
     [onboarding, setOnboarding] = useState(false),
     [install, setInstall] = useState(null);
   const noticeTimer = useRef();
+  const examRunning = useRef(null);
+  const examStarting = useRef(false);
+  const [examNotice, setExamNotice] = useState("");
   const firstLogin = useRef(true);
   const [loginRequired, setLoginRequired] = useState(false);
   const batch = boot?.batches.find((b) => b.id === batchId),
@@ -248,7 +265,22 @@ function App() {
   async function init() {
     try {
       const b = await api("bootstrap");
+      if (campusAccount.current !== b.user.id) {
+        campusAccount.current = b.user.id;
+        navPosition.current = 0;
+        setNavDepth(0);
+        setAdminTab("overview");
+        setWorkspaceId("overview");
+        setPage("dashboard");
+        setAdminData(null);
+        setResourceSelection([]);
+        setPaymentBatch("all");
+      }
       setBoot(b);
+      try {
+        const stored = window.sessionStorage.getItem("arks-library-" + b.user.id);
+        setResourceFilter(["notes", "slides", "guide", "image"].includes(stored) ? stored : "all");
+      } catch {}
       setLoginRequired(false);
       if (firstLogin.current) {
         setAdminMode(isStaffRole(b.user.role));
@@ -263,6 +295,27 @@ function App() {
       setError(e.message);
       if (e.status === 401) setLoginRequired(true);
     }
+  }
+
+  async function logout() {
+    if (navigator.serviceWorker) {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        const subscription = await registration?.pushManager?.getSubscription();
+        if (subscription) {
+          try { await api("push/subscription", { endpoint: subscription.endpoint, remove: true }); }
+          finally { await subscription.unsubscribe(); }
+        }
+      } catch {}
+    }
+    await api("auth/logout", {});
+    campusAccount.current = null;
+    setBatchId("");
+    setData(null);
+    setAdminMode(false);
+    setAdminData(null);
+    setExamNotice("");
+    setModal(null);
   }
 
   async function refresh() {
@@ -280,7 +333,15 @@ function App() {
       setInstall(e);
     };
     window.addEventListener("beforeinstallprompt", fn);
-    return () => window.removeEventListener("beforeinstallprompt", fn);
+    function openUpdates(event) {
+      if (event.data?.type === "open-campus-updates" && !examRunning.current) setModal({ type: "updates" });
+    }
+    navigator.serviceWorker?.addEventListener("message", openUpdates);
+    if (new URL(window.location.href).searchParams.get("updates") === "1") setModal({ type: "updates" });
+    return () => {
+      window.removeEventListener("beforeinstallprompt", fn);
+      navigator.serviceWorker?.removeEventListener("message", openUpdates);
+    };
   }, []);
 
   useEffect(() => {
@@ -322,11 +383,49 @@ function App() {
     }
   }
 
-  function navigate(p) {
-    setPage(p);
+  function applyLocation(location) {
+    setPage(location.page);
+    setAdminMode(location.adminMode);
+    setAdminTab(location.adminTab);
+    setWorkspaceId(location.workspaceId);
     setMobile(false);
     setSearch("");
   }
+
+  function move(location) {
+    if (location.page === page && location.adminMode === adminMode && location.adminTab === adminTab && location.workspaceId === workspaceId) {
+      setMobile(false);
+      return;
+    }
+    const account = campusAccount.current;
+    window.history.replaceState({ campus: { page, adminMode, adminTab, workspaceId }, position: navPosition.current, account }, "");
+    navPosition.current += 1;
+    window.history.pushState({ campus: location, position: navPosition.current, account }, "");
+    setNavDepth(navPosition.current);
+    applyLocation(location);
+  }
+
+  function navigate(p) {
+    move({ page: p, adminMode: false, adminTab, workspaceId });
+  }
+
+  function navigateAdmin(tab, workspace) {
+    const current = ADMIN_WORKSPACES.find((w) => w.id === workspaceId);
+    const next = workspace || (current?.tabs.includes(tab) ? current.id : ADMIN_WORKSPACES.find((w) => w.tabs.includes(tab))?.id) || "overview";
+    move({ page: "dashboard", adminMode: true, adminTab: tab, workspaceId: next });
+  }
+
+  useEffect(() => {
+    function back(event) {
+      if (!event.state?.campus || event.state.account !== campusAccount.current) return;
+      navPosition.current = event.state.position;
+      setNavDepth(navPosition.current);
+      setModal(null);
+      applyLocation(event.state.campus);
+    }
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
 
   function download(name, content, type = "text/plain") {
     const a = document.createElement("a");
@@ -339,6 +438,94 @@ function App() {
   function openResource(c) {
     setModal({ type: "resource", item: c });
   }
+
+  async function startAssessment(test) {
+    if (examStarting.current) return;
+    examStarting.current = true;
+    setBusy(true);
+    let session = null;
+    let fullscreen = false;
+    try {
+      if (!isStaffRole(boot.user.role)) {
+        session = crypto.randomUUID();
+        if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+          fullscreen = true;
+        }
+      }
+      const attempt = await api("tests/start", { test_id: test.id, batch_id: batchId, session });
+      if (session) examRunning.current = { ...attempt, fullscreen };
+      setModal({ type: "quiz", test: attempt });
+      if (session && (document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()) || (fullscreen && !document.fullscreenElement))) {
+        await interruptAssessment(document.hidden ? "hidden" : fullscreen && !document.fullscreenElement ? "fullscreen" : "blur");
+      }
+    } catch (e) {
+      if (fullscreen && document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      toast(e.message);
+      await refresh().catch(() => {});
+    } finally {
+      examStarting.current = false;
+      setBusy(false);
+    }
+  }
+
+  function endAssessment() {
+    examRunning.current = null;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
+
+  async function interruptAssessment(reason) {
+    const running = examRunning.current;
+    if (!running) return;
+    endAssessment();
+    const messages = {
+      hidden: "The assessment was hidden or the app was minimized.",
+      blur: "Focus moved away from the assessment.",
+      fullscreen: "Full-screen mode was exited.",
+      closed: "The assessment page was closed or reloaded.",
+      navigation: "You left the assessment.",
+      connection: "The assessment lost its connection.",
+    };
+    const payload = JSON.stringify({ attempt_id: running.id, session: running.session, reason });
+    setModal(null);
+    setExamNotice(messages[reason]);
+    try {
+      await fetch("/api/tests/interrupt", {
+        method: "POST", credentials: "same-origin", keepalive: true,
+        headers: { "Content-Type": "application/json" }, body: payload,
+      });
+      if (reason !== "closed") await refresh();
+    } catch {
+      // The server expires the session if the close request cannot be delivered.
+    }
+  }
+
+  useEffect(() => {
+    if (modal?.type !== "quiz" || !modal.test.session) return;
+    const visibility = () => { if (document.hidden) interruptAssessment("hidden"); };
+    const blur = () => interruptAssessment(document.hidden ? "hidden" : "blur");
+    const fullscreen = () => { if (examRunning.current?.fullscreen && !document.fullscreenElement) interruptAssessment("fullscreen"); };
+    const close = () => interruptAssessment("closed");
+    const back = () => interruptAssessment("navigation");
+    document.addEventListener("visibilitychange", visibility);
+    document.addEventListener("fullscreenchange", fullscreen);
+    window.addEventListener("blur", blur);
+    window.addEventListener("pagehide", close);
+    window.addEventListener("popstate", back);
+    const heartbeat = setInterval(() => {
+      if (examRunning.current && navigator.onLine !== false) api("tests/heartbeat", {
+        attempt_id: modal.test.id, session: modal.test.session,
+      }).catch(() => interruptAssessment("connection"));
+    }, 10_000);
+    return () => {
+      clearInterval(heartbeat);
+      document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("fullscreenchange", fullscreen);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("pagehide", close);
+      window.removeEventListener("popstate", back);
+    };
+  }, [modal?.type, modal?.test?.id]);
 
   const done = new Set(data?.completions.map((c) => c.content_id) || []),
     trackable =
@@ -410,7 +597,7 @@ function App() {
     );
 
   const activeWorkspace =
-    ADMIN_WORKSPACES.find((w) => w.tabs.includes(adminTab)) ||
+    ADMIN_WORKSPACES.find((w) => w.id === workspaceId) ||
     ADMIN_WORKSPACES[0];
 
   function ResourceCard({ c }) {
@@ -577,6 +764,8 @@ function App() {
           const r = data.attempts.filter(
             (a) => a.test_id === t.id && a.submitted,
           );
+          const attempt = data.attempts.find((a) => a.test_id === t.id && !a.submitted);
+          const blocked = Boolean(attempt?.interruption && attempt.retry_status !== "approved");
           return (
             <div className="panel test-card" key={t.id}>
               <div className="row between">
@@ -595,6 +784,7 @@ function App() {
               </div>
               <h3>{t.title}</h3>
               <p>{t.duration} minutes · 100 marks · One attempt</p>
+              {blocked && <p role="status">Attempt blocked. {attempt.interruption}{attempt.retry_status === "denied" ? " Your retry request was declined." : ""}</p>}
               <div className="test-bottom">
                 {r.length > 0 ? (
                   <button
@@ -611,32 +801,19 @@ function App() {
                     {t.locked ? "Available after class" : "Ready when you are"}
                   </span>
                 )}
-                <Button
-                  secondary
-                  disabled={t.locked || busy || r.length >= 1}
-                  onClick={() =>
-                    act(async () =>
-                      setModal({
-                        type: "quiz",
-                        test: await api("tests/start", {
-                          test_id: t.id,
-                          batch_id: batchId,
-                        }),
-                      }),
-                    )
-                  }
-                >
-                  {t.locked
-                    ? "Locked"
-                    : r.length
-                      ? "Submitted"
-                      : data.attempts.some(
-                            (a) => a.test_id === t.id && !a.submitted,
-                          )
-                        ? "Resume test"
-                        : "Start test"}{" "}
-                  <ArrowRight size={15} />
-                </Button>
+                {r[0] && <Button secondary onClick={() => viewResult(r[0].id, "performance")}>Performance</Button>}
+                {blocked ? (
+                  <Button secondary disabled={busy || attempt.retry_status === "pending"}
+                    onClick={() => setModal({ type: "request-retry", item: attempt })}>
+                    {attempt.retry_status === "pending" ? "Retry under review" : "Request a retry"}
+                  </Button>
+                ) : (
+                  <Button secondary disabled={t.locked || busy || r.length >= 1}
+                    onClick={() => isStaffRole(boot.user.role) ? startAssessment(t) : setModal({ type: "assessment-start", item: t })}>
+                    {t.locked ? "Locked" : r.length ? "Submitted" : attempt?.retry_status === "approved" ? "Start approved retry" : "Start test"}
+                    <ArrowRight size={15} />
+                  </Button>
+                )}
               </div>
             </div>
           );
@@ -645,10 +822,8 @@ function App() {
     );
   }
 
-  async function viewResult(id) {
-    await act(async () =>
-      setModal({ type: "result", result: await api("results/" + id) }),
-    );
+  async function viewResult(id, type = "result") {
+    await act(async () => setModal({ type, result: await api(type === "performance" ? "performance/" + id : "results/" + id) }));
   }
 
   function Report() {
@@ -949,7 +1124,7 @@ function App() {
   }
 
   function Resources({ kind }) {
-    const [filter, setFilter] = useState("all");
+    const filter = kind ? "all" : resourceFilter;
     const kinds = kind ? [kind] : ["notes", "slides", "guide", "image"];
     const items = data.content.filter(
       (c) =>
@@ -984,7 +1159,11 @@ function App() {
               <button
                 key={k}
                 className={filter === k ? "active" : ""}
-                onClick={() => setFilter(k)}
+                aria-pressed={filter === k}
+                onClick={() => {
+                  setResourceFilter(k);
+                  try { window.sessionStorage.setItem("arks-library-" + boot.user.id, k); } catch {}
+                }}
               >
                 {k === "all" ? "All resources" : kindName[k]}
               </button>
@@ -1277,7 +1456,7 @@ function App() {
   }
 
   function Content() {
-    if (adminMode) return <Admin />;
+    if (adminMode) return Admin();
     if (!batchId)
       return (
         <Empty
@@ -1362,10 +1541,7 @@ function App() {
             <div className="info-strip">
               <ClipboardCheck size={20} />
               <span>
-                Each test is worth 100 marks. You have one attempt; resume it
-                before the timer expires. Review your DeepSeek diagnostic
-                strengths, areas for improvement, and official docs links
-                afterwards.
+                Each test is worth 100 marks. Keep the assessment visible until you submit. Review your grading and learning recommendations after submission.
               </span>
             </div>
             <Assessments
@@ -1451,10 +1627,6 @@ function App() {
   }
 
   function Admin() {
-    const [reportTestId, setReportTestId] = useState("all");
-    const [userBatchFilter, setUserBatchFilter] = useState("all");
-    const [studentStatusFilter, setStudentStatusFilter] = useState("active");
-    const [studentSearch, setStudentSearch] = useState("");
     if (!adminData)
       return (
         <div className="loading">
@@ -1480,7 +1652,7 @@ function App() {
       ["submissions", "Lab Reviews"],
       ["tickets", "Student Queries"],
       ["audit", "Activity Log"],
-    ];
+    ].filter(([id]) => isHeadAdmin || !["payments", "staff", "audit"].includes(id));
     const workspaceTabs = activeWorkspace.tabs
       .map((id) => allTabs.find(([tid]) => tid === id))
       .filter(Boolean);
@@ -1605,7 +1777,7 @@ function App() {
             <button
               key={id}
               className={adminTab === id ? "active" : ""}
-              onClick={() => setAdminTab(id)}
+              onClick={() => navigateAdmin(id)}
             >
               {label}
               {id === "submissions" &&
@@ -1641,7 +1813,7 @@ function App() {
               await refresh();
             }}
             edit={edit}
-            onNavigateTab={setAdminTab}
+            onNavigateTab={navigateAdmin}
             onSelectBatch={(nextBatchId) => setBatchId(nextBatchId)}
           />
         </>
@@ -1671,15 +1843,18 @@ function App() {
     return (
       <>
         <AdminSubNav />
+        {adminTab === "content" && resourceSelection.length > 0 && <div className="row gap spaced"><Button secondary disabled={busy} onClick={async () => {
+          if (await act(() => api("admin/unpublish-content", { ids: resourceSelection }), "Selected resources unpublished.")) setResourceSelection([]);
+        }}>Unpublish selected ({resourceSelection.length})</Button><button className="text-btn" onClick={() => setResourceSelection([])}>Clear selection</button></div>}
         <PageHeading
           title={
             adminTab === "overview"
-              ? "Make room for what’s next."
+              ? isHeadAdmin ? "Make room for what’s next." : "Trainer workspace"
               : labels[adminTab]
           }
           subtitle={
             adminTab === "overview"
-              ? "Your students, classes, Drive Sync Up and 9:00 AM IST assessments — thoughtfully connected."
+              ? isHeadAdmin ? "Your students, classes, Drive Sync Up and 9:00 AM IST assessments — thoughtfully connected." : "Manage your batches, release class materials, generate assessments, and review student work."
               : "Manage your campus with changes saved across devices."
           }
           action={
@@ -1788,7 +1963,7 @@ function App() {
                   <button
                     className="admin-step"
                     key={num}
-                    onClick={() => setAdminTab(tab)}
+                    onClick={() => navigateAdmin(tab)}
                   >
                     <span>{num}</span>
                     <div>
@@ -1926,6 +2101,17 @@ function App() {
                     </span>
                   </div>
                 )}
+                <h3>Retry requests</h3>
+                {!a.attempts.some((attempt) => attempt.retry_status === "pending") && <p className="muted">No pending retry requests.</p>}
+                {a.attempts.filter((attempt) => attempt.retry_status === "pending" && (reportTestId === "all" || attempt.test_id === reportTestId)).map((attempt) => (
+                  <article className="panel" key={attempt.id}>
+                    <h4>{name(attempt.user_id)} · {a.tests.find((t) => t.id === attempt.test_id)?.title} · {batchName(attempt.batch_id)}</h4>
+                    <p>{attempt.interruption}</p><p className="prewrap">{attempt.retry_explanation}</p>
+                    <div className="row gap wrap">{["approve", "deny"].map((decision) => (
+                      <Button key={decision} secondary={decision === "deny"} disabled={busy} onClick={() => act(() => api("admin/attempt-action", { attempt_id: attempt.id, mode: decision + "-retry" }), decision === "approve" ? "Retry approved." : "Retry declined.")}>{decision === "approve" ? "Approve retry" : "Decline retry"}</Button>
+                    ))}</div>
+                  </article>
+                ))}
                 <div className="table-wrap">
                   <table>
                     <thead>
@@ -2005,7 +2191,12 @@ function App() {
           <section className="panel table-panel">
             {adminTab === "payments" && (
               <div style={{ padding: "12px 16px" }}>
-                <h3>Student Fee Ledger</h3>
+                <div className="row between wrap gap"><h3>Student Fee Ledger</h3>
+                  <label>Batch <select aria-label="Filter fee payments by batch" value={paymentBatch} onChange={(e) => setPaymentBatch(e.target.value)}>
+                    <option value="all">All batches</option>
+                    {a.batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </select></label>
+                </div>
                 <p className="help-note">
                   Every enrollment automatically inherits the tagged Course’s
                   immutable fee. Record payments against any student enrollment
@@ -2017,7 +2208,7 @@ function App() {
                       const u = (a.users || []).find(
                         (usr) => usr.id === enr.user_id,
                       );
-                      return !u || u.role === "student";
+                      return (!u || u.role === "student") && (paymentBatch === "all" || enr.batch_id === paymentBatch);
                     },
                   );
                   return studentEnrollments.length ? (
@@ -2094,7 +2285,7 @@ function App() {
                       </table>
                     </div>
                   ) : (
-                    <p className="help-note">No student enrollments yet.</p>
+                    <p className="help-note">No student enrollments in this selection.</p>
                   );
                 })()}
                 <h3>Recorded Payments History</h3>
@@ -2146,7 +2337,7 @@ function App() {
                   <button
                     type="button"
                     className="text-btn"
-                    onClick={() => setAdminTab("batches")}
+                    onClick={() => navigateAdmin("batches")}
                   >
                     Batches / Groups
                   </button>
@@ -2216,7 +2407,9 @@ function App() {
                       ? (a.users || []).filter(
                           (u) => u.role === "trainer" || u.role === "admin",
                         )
-                      : a[adminTab] || [];
+                      : adminTab === "payments" && paymentBatch !== "all"
+                        ? a.payments.filter((p) => a.enrollments.some((e) => e.id === p.enrollment_id && e.batch_id === paymentBatch))
+                        : a[adminTab] || [];
               return tableRows.length ? (
                 <div className="table-wrap">
                   <table>
@@ -2456,6 +2649,7 @@ function App() {
                         ) : adminTab === "content" ? (
                           <>
                             <td>
+                              {Boolean(v.published && (isHeadAdmin || v.batch_id)) && <input type="checkbox" aria-label={"Select " + v.title + " to unpublish"} checked={resourceSelection.includes(v.id)} onChange={(e) => setResourceSelection((current) => e.target.checked ? [...current, v.id] : current.filter((id) => id !== v.id))} />}
                               <b>{v.title}</b>
                             </td>
                             <td>{kindName[v.kind] || v.kind}</td>
@@ -2480,6 +2674,10 @@ function App() {
                                 >
                                   Edit
                                 </button>
+                                {Boolean(v.published && (isHeadAdmin || v.batch_id)) && <button className="text-btn" disabled={busy}
+                                  onClick={() => act(() => api("admin/unpublish-content", { ids: [v.id] }), "Resource unpublished.")}>
+                                  Unpublish
+                                </button>}
                                 <button
                                   className="text-btn"
                                   onClick={() =>
@@ -2890,8 +3088,7 @@ function App() {
           adminMode={adminMode}
           onNavigate={(p) => {
             if (adminMode) {
-              setAdminTab(p === "dashboard" ? "overview" : p);
-              navigate("admin");
+              navigateAdmin(p === "dashboard" ? "overview" : p);
             } else navigate(p);
           }}
         />
@@ -2900,13 +3097,12 @@ function App() {
         className={"mobile-shade " + (mobile ? "visible" : "")}
         onClick={() => setMobile(false)}
       />
-      <aside className={"sidebar " + (mobile ? "open" : "")}>
+      <aside className={"sidebar " + (mobile ? "open" : "")} inert={modal?.type === "quiz" && Boolean(modal.test.session)}>
         <a
           className="brand"
           href="#"
           onClick={(e) => {
             e.preventDefault();
-            setAdminMode(false);
             navigate("dashboard");
           }}
         >
@@ -2924,7 +3120,7 @@ function App() {
               : "ADMIN WORKSPACE"
             : "STUDENT WORKSPACE"}
         </div>
-        <nav>
+        <nav id="campus-navigation">
           {adminMode
             ? ADMIN_WORKSPACES.map((w) => {
                 const Icon = icons[w.id] || Settings;
@@ -2934,8 +3130,7 @@ function App() {
                     key={w.id}
                     className={active ? "active" : ""}
                     onClick={() => {
-                      setAdminTab(w.defaultTab);
-                      setMobile(false);
+                      navigateAdmin(w.defaultTab, w.id);
                     }}
                   >
                     <Icon size={19} />
@@ -2975,7 +3170,6 @@ function App() {
             <button
               className="text-btn"
               onClick={() => {
-                setAdminMode(false);
                 navigate("tickets");
               }}
             >
@@ -2986,12 +3180,12 @@ function App() {
             <button
               className="mode-switch"
               onClick={() => {
-                setAdminMode(!adminMode);
-                setPage("dashboard");
+                if (adminMode) navigate("dashboard");
+                else navigateAdmin("overview");
               }}
             >
               <Settings size={18} />
-              {adminMode ? "Switch to student view" : "Admin portal"}
+              {adminMode ? "Switch to student view" : boot.user.role === "trainer" ? "Trainer portal" : "Admin portal"}
               <ArrowUpRight size={15} />
             </button>
           )}
@@ -3021,22 +3215,25 @@ function App() {
           </button>
         </div>
       </aside>
-      <div className="main-shell">
+      <div className="main-shell" inert={modal?.type === "quiz" && Boolean(modal.test.session)}>
         <header className="topbar">
           <div className="row gap">
             <button
               className="icon-btn mobile-menu"
               aria-label="Open navigation"
+              aria-controls="campus-navigation"
+              aria-expanded={mobile}
               onClick={() => setMobile(true)}
             >
               <Menu size={21} />
             </button>
+            {navDepth > 0 && <button className="text-btn campus-back" onClick={() => window.history.back()}>← Back</button>}
             <span className="breadcrumb">
               <button
                 className="text-btn"
                 onClick={() => {
-                  navigate("dashboard");
-                  if (adminMode) setAdminTab("overview");
+                  if (adminMode) navigateAdmin("overview");
+                  else navigate("dashboard");
                 }}
               >
                 Campus
@@ -3065,7 +3262,7 @@ function App() {
             <button
               className="icon-btn notification"
               aria-label="View campus updates"
-              onClick={() => setModal({ type: "updates" })}
+              onClick={() => { setModal({ type: "updates" }); refresh().catch((e) => toast(e.message)); }}
             >
               <Bell size={19} />
               {upcoming.length > 0 && <i />}
@@ -3124,7 +3321,8 @@ function App() {
               </button>
             </div>
           )}
-          <Content />
+          {examNotice && <div className="error-banner" role="alert">Attempt closed. {examNotice}<button onClick={() => { setExamNotice(""); refresh().catch((e) => toast(e.message)); }}>Dismiss and refresh</button></div>}
+          {Content()}
           <footer>
             <span>
               © {new Date().getFullYear()} Arks Global Asia Institutes
@@ -3139,7 +3337,7 @@ function App() {
               >
                 Sign out
               </button>
-              <span>Trust starts here.</span>
+              <button onClick={() => setModal({ type: "policies" })}>Campus policies</button>
             </div>
           </footer>
         </main>
@@ -3158,6 +3356,9 @@ function App() {
       )}
       {(modal || onboarding) && (
         <Modal
+          key={modal?.type}
+          exam={Boolean(modal?.type === "quiz" && modal.test.session)}
+          backLabel={modal?.type === "resource" ? modal.previous ? "Back to performance" : page === "resources" ? "Back to library" : "Back" : ""}
           title={
             onboarding
               ? "Your next chapter starts here"
@@ -3190,11 +3391,16 @@ function App() {
                             create_staff: "Create Trainer / Admin",
                             reset_password: "Reset Staff Password",
                             updates: "Your campus updates",
+                            policies: "Campus policies",
+                            "assessment-start": "Before you start",
+                            "request-retry": "Request an assessment retry",
+                            performance: "360° learning performance",
                           }[modal?.type] || "Campus"
           }
           close={() => {
             if (onboarding) setOnboarding(false);
-            else setModal(null);
+            else if (examRunning.current) interruptAssessment("navigation");
+            else setModal(modal?.previous || null);
           }}
         >
           {onboarding || modal?.type === "profile" ? (
@@ -3202,7 +3408,7 @@ function App() {
               user={boot.user}
               onboarding={onboarding}
               onLogout={async () => {
-                await api("auth/logout", {});
+                await logout();
                 setModal(null);
                 setBoot(null);
                 setLoginRequired(true);
@@ -3220,11 +3426,13 @@ function App() {
                 }
               }}
             />
+          ) : modal.type === "policies" ? (
+            <CampusPolicies />
           ) : modal.type === "resource" ? (
             <ResourceDetail
               item={modal.item}
               complete={done.has(modal.item.id)}
-              submissions={data.submissions.filter(
+              submissions={(data?.submissions || []).filter(
                 (s) => s.content_id === modal.item.id,
               )}
               busy={busy}
@@ -3278,16 +3486,35 @@ function App() {
               }}
               label="Send query"
             />
+          ) : modal.type === "assessment-start" ? (
+            <div className="prose">
+              <p>Keep the assessment visible until you submit. Switching tabs or apps, minimizing, or leaving the assessment will end the attempt. You can request a retry if it is interrupted.</p>
+              <p>DeepSeek may help grade your responses and prepare feedback. Contact your trainer before starting if you need an accommodation.</p>
+              <Button disabled={busy} onClick={() => startAssessment(modal.item)}>Start assessment</Button>
+            </div>
+          ) : modal.type === "request-retry" ? (
+            <>
+              <p>Attempt blocked. {modal.item.interruption}</p>
+              <p>Your batch trainer and campus administrators can review your explanation.</p>
+              <SimpleForm fields={[["explanation", "Describe what happened and why you are requesting another attempt", "textarea"]]}
+                initial={{ explanation: "" }} label="Send retry request"
+                save={async ({ explanation }) => {
+                  if (await act(() => api("tests/retry", { attempt_id: modal.item.id, explanation }), "Retry request sent.")) setModal(null);
+                }} />
+            </>
           ) : modal.type === "quiz" ? (
             <Quiz
               test={modal.test}
+              key={modal.test.id + (modal.test.session || "")}
               finish={async (answers) => {
                 setBusy(true);
                 try {
                   const r = await api("tests/submit", {
                     attempt_id: modal.test.id,
+                    session: modal.test.session,
                     answers,
                   });
+                  endAssessment();
                   setModal({ type: "result", result: r });
                   await refresh();
                 } catch (e) {
@@ -3302,7 +3529,10 @@ function App() {
             <Result
               result={modal.result}
               onRefresh={() => viewResult(modal.result.id)}
+              onPerformance={() => viewResult(modal.result.id, "performance")}
             />
+          ) : modal.type === "performance" ? (
+            <Performance result={modal.result} back={() => viewResult(modal.result.id)} open={(resource) => setModal({ type: "resource", item: resource, previous: modal })} />
           ) : modal.type === "editor" ? (
             <Editor
               entity={modal.entity}
@@ -3325,6 +3555,7 @@ function App() {
             <PaymentForm
               data={adminData}
               initialEnrollmentId={modal.enrollment_id}
+              batchId={paymentBatch}
               save={async (values) => {
                 if (
                   await act(
@@ -3619,7 +3850,8 @@ function App() {
             />
           ) : modal.type === "updates" ? (
             <>
-              <p>Your next classes and latest feedback, in one place.</p>
+              <PushPreferences request={api} />
+              <h3 className="spaced">Upcoming classes</h3>
               {upcoming.length ? (
                 upcoming.slice(0, 5).map((s) => (
                   <div className="result-row" key={s.id}>
@@ -3633,6 +3865,15 @@ function App() {
               ) : (
                 <p>No upcoming sessions have been scheduled.</p>
               )}
+              {!adminMode && data && <div className="panel">
+                <h3>Assessments and resources</h3>
+                {data.attempts.slice(0, 5).map((a) => <div className="row between gap" key={a.id}>
+                  <span>{tests.find((t) => t.id === a.test_id)?.title || "Assessment"}</span>
+                  {a.submitted ? <button className="text-btn" onClick={() => viewResult(a.id)}>View result</button> : a.retry_status && <Badge>Retry {a.retry_status}</Badge>}
+                </div>)}
+                {[...data.content].filter((c) => ["notes", "slides", "guide", "image"].includes(c.kind)).sort((a, b) => String(b.created).localeCompare(String(a.created))).slice(0, 4).map((c) => <div key={c.id}><button className="text-btn" onClick={() => openResource(c)}>{c.title}</button></div>)}
+              </div>}
+              {adminMode && <button className="text-btn" onClick={() => { setModal(null); navigateAdmin("reports"); }}>Review results and retry requests</button>}
               {data?.submissions
                 .filter((s) => s.feedback)
                 .map((s) => (
@@ -3786,14 +4027,14 @@ function Student360({
   );
 }
 
-function Modal({ title, close, children }) {
+function Modal({ title, close, exam, backLabel, children }) {
   const ref = useRef();
   useEffect(() => {
     const prev = document.activeElement;
     ref.current?.focus();
     document.body.style.overflow = "hidden";
     function key(e) {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !exam) close();
       if (e.key === "Tab") {
         const els = ref.current?.querySelectorAll(
           'button:not(:disabled),a[href],input,select,textarea,[tabindex="0"]',
@@ -3821,14 +4062,14 @@ function Modal({ title, close, children }) {
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (!exam && e.target === e.currentTarget) close();
       }}
     >
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className="modal"
+        className={"modal" + (exam ? " assessment-modal" : "")}
         ref={ref}
         tabIndex={-1}
       >
@@ -3839,13 +4080,13 @@ function Modal({ title, close, children }) {
           </div>
           <button
             className="icon-btn"
-            aria-label="Close dialog"
+            aria-label={exam ? "End assessment" : "Close dialog"}
             onClick={close}
           >
-            <X size={22} />
+            {exam ? "End attempt" : <X size={22} />}
           </button>
         </div>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body">{backLabel && <button className="text-btn reader-back" onClick={close}>← {backLabel}</button>}{children}</div>
       </section>
     </div>
   );
@@ -4041,6 +4282,7 @@ function ResourceDetail({
       fileMime.includes("presentation") ||
       fileMime.includes("powerpoint"));
   const isSlidesPdf = isPdfFile && c.kind === "slides";
+  const slidePreview = c.kind === "slides" && c.preview_file_id;
   const inlineHref = c.file_id ? "/api/files/" + c.file_id + "?inline=1" : "";
   const downloadHref = c.file_id ? "/api/files/" + c.file_id : "";
 
@@ -4061,14 +4303,8 @@ function ResourceDetail({
           />
         </div>
       )}
-      {isPdfFile && (
-        <div className="inline-preview-box">
-          <iframe
-            className="inline-preview-frame"
-            title={c.title}
-            src={inlineHref}
-          />
-        </div>
+      {(slidePreview || isPdfFile || (isPptFile && /\.pptx$/i.test(fileName))) && (
+        <ResourcePreview key={slidePreview || c.file_id} href={slidePreview ? "/api/files/" + slidePreview + "?inline=1" : inlineHref} title={c.title} presentation={Boolean(slidePreview || isPptFile || isSlidesPdf)} pptx={!slidePreview && isPptFile} />
       )}
       <p className="prewrap resource-text">
         {c.body || "Your instructor has shared this resource with your class."}
@@ -4237,7 +4473,7 @@ function ResourceDetail({
 }
 
 function Quiz({ test, finish, busy }) {
-  const key = "arks-attempt-" + test.id;
+  const key = "arks-attempt-" + (test.session || test.id);
   const [answers, setAnswers] = useState(() => {
       try {
         return JSON.parse(sessionStorage.getItem(key)) || test.answers || [];
@@ -4270,7 +4506,7 @@ function Quiz({ test, finish, busy }) {
   useEffect(() => {
     if (!answers.length || busy) return;
     const timer = setTimeout(() => {
-      api("tests/save", { attempt_id: test.id, answers })
+      api("tests/save", { attempt_id: test.id, session: test.session, answers })
         .then(() => setSaveStatus("Saved"))
         .catch(() =>
           setSaveStatus(
@@ -4360,14 +4596,37 @@ function Quiz({ test, finish, busy }) {
         )}
       </div>
       <p className="help-note">
-        Your timer continues if you close this window. Reopen the test to
-        resume. Unanswered questions score zero.
+        {test.session ? "Leaving this screen closes the attempt." : "Your timer continues if you close this window."} Unanswered questions score zero.
       </p>
     </div>
   );
 }
 
-function Result({ result: r, onRefresh }) {
+function Performance({ result, back, open }) {
+  return (
+    <div className="prose">
+      <button className="text-btn" onClick={back}>← Back to result</button>
+      <h3>{result.title}</h3>
+      <p>Assessment score <b>{result.score}/{result.total}</b>{result.grading_status !== "complete" ? " · Grading in progress or awaiting review" : ""}</p>
+      <p>Batch performance <b>{result.overall === null ? "Awaiting activity" : result.overall + "%"}</b></p>
+      <dl>
+        {result.metrics.map((metric) => <React.Fragment key={metric.title}>
+          <dt>{metric.title} · {metric.weight}% weight</dt>
+          <dd>{metric.value === null ? "No data yet" : metric.value + "%"}</dd>
+        </React.Fragment>)}
+      </dl>
+      <p>Weights are adjusted proportionally when a category has no data.</p>
+      {result.strengths.length > 0 && <><h3>Strengths</h3><ul>{result.strengths.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
+      {result.improvements.length > 0 && <><h3>Areas to improve</h3><ul>{result.improvements.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
+      <h3>Campus learning materials</h3>
+      {result.internal.length ? <ul>{result.internal.map((item) => <li key={item.id}><button className="text-btn" onClick={() => open(item)}>{item.title}</button></li>)}</ul> : <p>No matching campus materials are published yet.</p>}
+      <h3>Verified external references</h3>
+      {result.external.length ? <ul>{result.external.map((item) => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a></li>)}</ul> : <p>No matching external references could be verified.</p>}
+    </div>
+  );
+}
+
+function Result({ result: r, onRefresh, onPerformance }) {
   const summary = r.summary || {};
   return (
     <div className="result">
@@ -4397,6 +4656,7 @@ function Result({ result: r, onRefresh }) {
             Download branded result PDF
           </a>
         )}
+        {r.id && <Button secondary onClick={onPerformance}>Performance</Button>}
         {r.grading_status !== "complete" && r.grading_status && (
           <p>
             AI feedback: {r.grading_status.replaceAll("_", " ")}{" "}
@@ -4458,16 +4718,7 @@ function Result({ result: r, onRefresh }) {
                       </Badge>
                     </div>
                     {rec.description && <p>{rec.description}</p>}
-                    {rec.url && (
-                      <a
-                        href={rec.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-btn"
-                      >
-                        Open reference <ExternalLink size={13} />
-                      </a>
-                    )}
+
                   </div>
                 ))}
               </div>
@@ -4517,6 +4768,7 @@ function Result({ result: r, onRefresh }) {
 
 function Editor({ entity, item, data, user, save }) {
   const isHeadAdmin = !user || user.role === "admin";
+  const teachingBatch = data.batches.find((b) => data.courses.some((c) => c.id === b.course_id && c.id !== "unassigned"));
   const defaults = {
     courses: {
       title: "",
@@ -4545,8 +4797,8 @@ function Editor({ entity, item, data, user, save }) {
       fee: 0,
     },
     content: {
-      course_id: data.courses[0]?.id,
-      batch_id: "",
+      course_id: teachingBatch?.course_id || data.courses[0]?.id,
+      batch_id: isHeadAdmin ? "" : teachingBatch?.id || "",
       kind: "notes",
       title: "",
       topic: "",
@@ -4559,7 +4811,8 @@ function Editor({ entity, item, data, user, save }) {
       published: 1,
     },
     tests: {
-      course_id: data.courses[0]?.id,
+      course_id: teachingBatch?.course_id || data.courses[0]?.id,
+      batch_id: isHeadAdmin ? "" : teachingBatch?.id || "",
       title: "",
       kind: "daily",
       topic_order: 1,
@@ -4796,9 +5049,9 @@ function Editor({ entity, item, data, user, save }) {
             "batch_id",
             "Batch scope",
             "select",
-            [["", "All batches in this course"], ...batchOpts],
+            isHeadAdmin ? [["", "All batches in this course"], ...batchOpts] : [["", "Select a batch"], ...batchOpts],
             null,
-            true,
+            isHeadAdmin,
           )}
           <div className="form-grid">
             {field("topic", "Topic name")}
@@ -4833,7 +5086,13 @@ function Editor({ entity, item, data, user, save }) {
               {field("duration", "Duration (minutes)", "number")}
             </div>
           )}
-          <FileUpload onUploaded={(id) => setV({ ...v, file_id: id })} />
+          <FileUpload onUploaded={(id) => setV((current) => ({ ...current, file_id: id }))} />
+          {v.kind === "slides" && <div className="panel">
+            <h4>PDF slide preview</h4>
+            <p className="help-note">Attach a PDF export to show the full slide layout in the campus. Students can still download the PowerPoint file.</p>
+            <FileUpload accept=".pdf,application/pdf" onUploaded={(id) => setV((current) => ({ ...current, preview_file_id: id }))} />
+            {v.preview_file_id && <button type="button" className="text-btn" onClick={() => setV({ ...v, preview_file_id: "" })}>Remove PDF preview</button>}
+          </div>}
           {v.file_id && (
             <p className="green">
               Attachment ready ·{" "}
@@ -4852,6 +5111,7 @@ function Editor({ entity, item, data, user, save }) {
         <>
           {field("title", "Assessment title")}
           {field("course_id", "Course", "select", courseOpts)}
+          {field("batch_id", "Batch scope", "select", isHeadAdmin ? [["", "All batches in this course"], ...batchOpts] : [["", "Select a batch"], ...batchOpts], null, isHeadAdmin)}
           {field("kind", "Assessment type", "select", [
             ["daily", "Daily"],
             ["weekly", "Weekly"],
@@ -4888,10 +5148,10 @@ function Editor({ entity, item, data, user, save }) {
   );
 }
 
-function PaymentForm({ data, initialEnrollmentId, save }) {
+function PaymentForm({ data, initialEnrollmentId, batchId, save }) {
   const studentEnrollments = (data.enrollments || []).filter((e) => {
     const u = (data.users || []).find((usr) => usr.id === e.user_id);
-    return !u || u.role === "student";
+    return (!u || u.role === "student") && (batchId === "all" || e.batch_id === batchId);
   });
   const options = studentEnrollments.map((e) => {
     const bRow = data.batches.find((b) => b.id === e.batch_id);
@@ -4905,6 +5165,7 @@ function PaymentForm({ data, initialEnrollmentId, save }) {
       label: `${data.users.find((u) => u.id === e.user_id)?.name} · ${bRow?.name} · fee ${courseFee / 100}`,
     };
   });
+  if (!options.length) return <p>No student enrollments in this batch.</p>;
   return (
     <>
       <p>

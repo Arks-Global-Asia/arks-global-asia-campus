@@ -531,6 +531,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                 {[
                   ["pending", "Awaiting review"],
                   ["published", "Released"],
+                  ["unpublished", "Unpublished"],
                   ["restricted", "Instructor only / Excluded"],
                   ["rejected", "Rejected"],
                   ["superseded", "Older versions"],
@@ -723,7 +724,11 @@ export default function AutomationPanel({ batches, onPublished }) {
                       </a>
                     )}
                   </div>
-                  {i.status === "pending" || i.status === "restricted" ? (
+                  {i.status === "published" && i.content_id ? (
+                    <button className="button secondary" disabled={busy} onClick={() => action(async () => {
+                      await request("admin/unpublish-content", { ids: [i.content_id] });
+                    }, "Resource unpublished.")}>Unpublish</button>
+                  ) : ["pending", "restricted", "unpublished"].includes(i.status) ? (
                     <button
                       className="button secondary"
                       onClick={() => {
@@ -733,7 +738,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                     >
                       {i.status === "restricted"
                         ? "Override category & release"
-                        : "Review & release"}{" "}
+                        : i.status === "unpublished" ? "Review & republish" : "Review & release"}{" "}
                       <ArrowRight size={15} />
                     </button>
                   ) : (

@@ -3,6 +3,7 @@ const assets = __ASSETS__;
 const types = {
   html: "text/html; charset=utf-8",
   js: "application/javascript",
+  mjs: "application/javascript",
   css: "text/css",
   png: "image/png",
   svg: "image/svg+xml",
@@ -12,10 +13,10 @@ const types = {
   zip: "application/zip",
 };
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const pathname = new URL(request.url).pathname;
     let res;
-    if (pathname.startsWith("/api/")) res = await api(request, env);
+    if (pathname.startsWith("/api/")) res = await api(request, context?.waitUntil ? { ...env, waitUntil: context.waitUntil.bind(context) } : env);
     else {
       const key = assets[pathname]
         ? pathname

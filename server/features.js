@@ -1,3 +1,5 @@
+import { notifyCampus } from "./push.js";
+import { checklistRoadmap, wordBodyText } from "./sop.js";
 import {
   QUESTION_TYPES,
   validQuestion,
@@ -540,10 +542,7 @@ export async function decompressionBytes(bytes, format = "deflate-raw") {
   if (typeof DecompressionStream === "function") {
     try {
       const ds = new DecompressionStream(format);
-      const writer = ds.writable.getWriter();
-      writer.write(bytes);
-      writer.close();
-      return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      return new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(ds)).arrayBuffer());
     } catch {}
   }
   return bytes;
@@ -552,47 +551,7 @@ export async function decompressionBytes(bytes, format = "deflate-raw") {
 export async function extractReadableTextFromSopBuffer(buf, fileName = "") {
   const lower = String(fileName || "").toLowerCase();
   if (/\.docx$/i.test(lower)) {
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    let offset = 0;
-    const chunks = [];
-    while (offset + 30 <= buf.byteLength) {
-      const sig = view.getUint32(offset, true);
-      if (sig !== 0x04034b50) {
-        offset++;
-        continue;
-      }
-      const method = view.getUint16(offset + 8, true);
-      const compSize = view.getUint32(offset + 18, true);
-      const nameLen = view.getUint16(offset + 26, true);
-      const extraLen = view.getUint16(offset + 28, true);
-      const nameBytes = buf.subarray(offset + 30, offset + 30 + nameLen);
-      const entryName = new TextDecoder().decode(nameBytes);
-      const dataStart = offset + 30 + nameLen + extraLen;
-      const dataEnd = Math.min(buf.byteLength, dataStart + compSize);
-      if (/word\/document\.xml$/i.test(entryName) && dataEnd > dataStart) {
-        try {
-          const slice = buf.subarray(dataStart, dataEnd);
-          const xmlBytes =
-            method === 8 ? await decompressionBytes(slice, "deflate-raw") : slice;
-          const xml = new TextDecoder("utf-8", { fatal: false }).decode(
-            xmlBytes,
-          );
-          const paragraphs = xml
-            .replace(/<\/w:p>/gi, "\n")
-            .replace(/<\/w:tr>/gi, "\n")
-            .replace(/<w:tab[^>]*\/>/gi, "\t")
-            .replace(/<[^>]+>/g, " ")
-            .replace(/&amp;/g, "&")
-            .replace(/&lt;/g, "<")
-            .replace(/&gt;/g, ">")
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'");
-          chunks.push(paragraphs);
-        } catch {}
-      }
-      offset = dataEnd > offset ? dataEnd : offset + 30;
-    }
-    if (chunks.length) return chunks.join("\n").trim();
+    try { return wordBodyText(buf); } catch { return ""; }
   }
   if (/\.pdf$/i.test(lower)) {
     const rawLatin = new TextDecoder("latin1").decode(buf);
@@ -642,6 +601,8 @@ export async function extractReadableTextFromSopBuffer(buf, fileName = "") {
 }
 
 export async function parseSopIntoWeeklyAndDailyGoals(rawText, env = {}) {
+  const exact = checklistRoadmap(String(rawText || ""));
+  if (exact.length) return exact;
   const cleanText = String(rawText || "")
     .replace(/\r\n/g, "\n")
     .trim()
@@ -1583,7 +1544,7 @@ export async function featureRoutes(req, env, u) {
     const d = await req.json(),
       b = await member(db, u, d.batch_id);
     if (d.action === "cancel" || d.action === "restore") {
-      await run(
+      const changed = await run(
         db,
         "UPDATE content SET session_status=? WHERE kind='live' AND batch_id=? AND (id=? OR (?=1 AND series_id=?))",
         d.action === "cancel" ? "cancelled" : "scheduled",
@@ -1592,6 +1553,7 @@ export async function featureRoutes(req, env, u) {
         d.whole_series ? 1 : 0,
         d.series_id || "",
       );
+      if (changed.meta?.changes) await notifyCampus(env, { batchId: b.id });
       return json({ ok: true });
     }
     const dates = d.dates;
@@ -1626,11 +1588,12 @@ export async function featureRoutes(req, env, u) {
           ),
       ),
     );
+    await notifyCampus(env, { batchId: b.id });
     return json({ ok: true, count: dates.length });
   }
   if (p === "/api/admin/generate-test" && req.method === "POST") {
     staff(u);
-    if (!env.AZURE_ENGINE_URL)
+    if (!env.AZURE_ENGINE_URL || !env.AZURE_ENGINE_KEY)
       fail(503, "Configure the Azure engine before generating assessments.");
     const d = await req.json(),
       b = await member(db, u, d.batch_id);
@@ -1681,10 +1644,13 @@ export async function featureRoutes(req, env, u) {
       source_ids: ids,
       auto_publish: Boolean(d.auto_publish),
     });
-    await wakeEngine(env);
+    let dispatched = false;
+    try { dispatched = await wakeEngine(env); } catch {}
     return json({
-      id,
-      message: "Generation queued. Review the draft before publishing.",
+      id, dispatched,
+      message: dispatched
+        ? "Generation queued. Review the draft before publishing."
+        : "The draft request is saved. The engine did not acknowledge it. Check the job status before submitting another request.",
     });
   }
   if (p === "/api/admin/trigger-scheduled-tests" && req.method === "POST") {
@@ -1699,15 +1665,25 @@ export async function featureRoutes(req, env, u) {
       b = await member(db, u, d.batch_id);
     const c = await one(
       db,
-      "SELECT * FROM content WHERE id=? AND kind IN ('sop','guide','notes') AND published=1 AND course_id=? AND (batch_id=? OR batch_id IS NULL)",
+      "SELECT * FROM content WHERE id=? AND kind IN ('sop','guide','notes') AND course_id=? AND (batch_id=? OR (batch_id IS NULL AND published=1))",
       d.content_id,
       b.course_id,
       b.id,
     );
     if (!c) fail(400, "Choose an approved SOP, guide, or notes resource for this batch.");
-    const id = await queueJob(db, "extract_sop", b.id, c.id, {
-      content_id: c.id,
-    });
+    const file = c.file_id && await one(db, "SELECT name FROM files WHERE id=?", c.file_id);
+    const object = file && await env.BUCKET?.get(c.file_id);
+    const source = object
+      ? await extractReadableTextFromSopBuffer(new Uint8Array(await new Response(object.body).arrayBuffer()), file.name)
+      : c.body;
+    const roadmap = checklistRoadmap(source || "");
+    if (roadmap.length) {
+      const id = uid();
+      await run(db, "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created,status,result,finished) VALUES (?,'extract_sop',?,?,?,?,'complete',?,?)",
+        id, b.id, c.id, JSON.stringify({ content_id: c.id }), now(), JSON.stringify({ roadmap }), now());
+      return json({ id, dispatched: false, complete: true });
+    }
+    const id = await queueJob(db, "extract_sop", b.id, c.id, { content_id: c.id });
     const dispatched = await wakeEngine(env);
     return json({ id, dispatched });
   }
@@ -1734,7 +1710,7 @@ export async function featureRoutes(req, env, u) {
       rawText = String(d.text || "").trim();
       if (d.file_id) {
         const f = await one(db, "SELECT * FROM files WHERE id=?", String(d.file_id));
-        if (!f) fail(404, "Uploaded SOP file not found.");
+        if (!f || (u.role !== "admin" && f.owner_id !== u.id)) fail(404, "Uploaded SOP file not found.");
         fileName = f.name || "sop.txt";
         const obj = await env.BUCKET?.get(f.id);
         if (obj) {
@@ -1755,6 +1731,7 @@ export async function featureRoutes(req, env, u) {
     }
     const syllabus = await parseSopIntoWeeklyAndDailyGoals(rawText, env);
     if (courseId && courseId !== "unassigned") {
+      admin(u);
       const existingCourse = await one(
         db,
         "SELECT id FROM courses WHERE id=?",
@@ -1795,21 +1772,25 @@ export async function featureRoutes(req, env, u) {
       JSON.stringify(safeConfig(config)),
       b.id,
     );
+    await notifyCampus(env, { batchId: b.id });
     return json({ ok: true });
   }
   if (p === "/api/admin/job-result" && req.method === "GET") {
     staff(u);
-    return json(
-      await one(
-        db,
-        "SELECT id,status,result,error FROM engine_jobs WHERE id=?",
-        new URL(req.url).searchParams.get("id"),
-      ),
-    );
+    const job = await one(db, "SELECT id,batch_id,status,result,error FROM engine_jobs WHERE id=?",
+      new URL(req.url).searchParams.get("id"));
+    if (!job) fail(404, "Job not found.");
+    if (job.batch_id) await member(db, u, job.batch_id);
+    else admin(u);
+    return json(job);
   }
   if (p === "/api/admin/retry-job" && req.method === "POST") {
     staff(u);
     const d = await req.json();
+    const job = await one(db, "SELECT batch_id FROM engine_jobs WHERE id=?", d.id);
+    if (!job) fail(404, "Job not found.");
+    if (job.batch_id) await member(db, u, job.batch_id);
+    else admin(u);
     await run(
       db,
       "UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL WHERE id=? AND status='failed'",
@@ -1826,6 +1807,7 @@ export async function featureRoutes(req, env, u) {
     );
     if (!a || !a.submitted || (!isStaff(u) && a.user_id !== u.id))
       fail(404, "Result not found.");
+    await member(db, u, a.batch_id);
     return resultPdf(a);
   }
   return null;
@@ -1922,14 +1904,11 @@ export async function engineRoutes(req, env) {
         payload.resources.push(c);
       }
     }
-    if (j.kind === "extract_sop")
-      payload.resources = [
-        await one(
-          db,
-          "SELECT c.*,f.name AS file_name FROM content c LEFT JOIN files f ON f.id=c.file_id WHERE c.id=? AND c.published=1",
-          j.entity_id,
-        ),
-      ];
+    if (j.kind === "extract_sop") {
+      const resource = await one(db, "SELECT c.*,f.name AS file_name FROM content c LEFT JOIN files f ON f.id=c.file_id WHERE c.id=? AND (c.published=1 OR c.batch_id=?)", j.entity_id, j.batch_id);
+      if (!resource) fail(404, "SOP source is unavailable.");
+      payload.resources = [resource];
+    }
     if (j.kind === "evaluate_test") {
       const a = await one(db, "SELECT * FROM attempts WHERE id=?", j.entity_id);
       payload.questions = JSON.parse(a.snapshot).questions;
@@ -2027,6 +2006,7 @@ export async function engineRoutes(req, env) {
       j.batch_id,
       JSON.stringify(payload.source_ids),
     );
+    if (publishFlag) await notifyCampus(env, { batchId: j.batch_id });
   }
   if (j.kind === "evaluate_test") {
     const a = await one(db, "SELECT * FROM attempts WHERE id=?", j.entity_id),
@@ -2066,6 +2046,7 @@ export async function engineRoutes(req, env) {
       Math.round(score * 100) / 100,
       j.entity_id,
     );
+    await notifyCampus(env, { userId: a.user_id });
   }
   if (j.kind === "extract_sop") safeConfig({ roadmap: result.roadmap });
   if (j.kind === "drive_submission") {
@@ -2113,8 +2094,10 @@ export async function engineFile(req, env) {
     for (const cid of payload.source_ids || [payload.content_id]) {
       const c = await one(
         env.DB,
-        "SELECT file_id FROM content WHERE id=? AND published=1",
+        "SELECT file_id FROM content WHERE id=? AND (published=1 OR (batch_id=? AND ?='extract_sop'))",
         cid,
+        j.batch_id,
+        j.kind,
       );
       allowed.push(c?.file_id);
     }
@@ -2207,7 +2190,7 @@ async function resultPdf(a) {
     y -= 8;
     text("Recommended Documentation, Notes & Learning Resources", true);
     for (const rec of summary.recommendations) {
-      const label = rec.url ? `${rec.title} (${rec.url})` : rec.title;
+      const label = rec.title;
       text("- " + label + (rec.description ? ": " + rec.description : ""));
     }
   }

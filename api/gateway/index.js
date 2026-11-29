@@ -216,9 +216,9 @@ var require_postgres_date = __commonJS({
       if (type === "Z") {
         return 0;
       }
-      var sign = type === "-" ? -1 : 1;
+      var sign2 = type === "-" ? -1 : 1;
       var offset = parseInt(zone[2], 10) * 3600 + parseInt(zone[3] || 0, 10) * 60 + parseInt(zone[4] || 0, 10);
-      return offset * sign * 1e3;
+      return offset * sign2 * 1e3;
     }
     function bcYearToNegativeYear(year) {
       return -(year - 1);
@@ -583,11 +583,11 @@ var require_pg_int8 = __commonJS({
     function readInt8(buffer2) {
       var high = buffer2.readInt32BE(0);
       var low = buffer2.readUInt32BE(4);
-      var sign = "";
+      var sign2 = "";
       if (high < 0) {
         high = ~high + (low === 0);
         low = ~low + 1 >>> 0;
-        sign = "-";
+        sign2 = "-";
       }
       var result = "";
       var carry;
@@ -603,7 +603,7 @@ var require_pg_int8 = __commonJS({
         low = t / BASE >>> 0;
         digits = "" + (t - BASE * low);
         if (low === 0 && high === 0) {
-          return sign + digits + result;
+          return sign2 + digits + result;
         }
         pad = "";
         l = 6 - digits.length;
@@ -619,7 +619,7 @@ var require_pg_int8 = __commonJS({
         low = t / BASE >>> 0;
         digits = "" + (t - BASE * low);
         if (low === 0 && high === 0) {
-          return sign + digits + result;
+          return sign2 + digits + result;
         }
         pad = "";
         l = 6 - digits.length;
@@ -635,7 +635,7 @@ var require_pg_int8 = __commonJS({
         low = t / BASE >>> 0;
         digits = "" + (t - BASE * low);
         if (low === 0 && high === 0) {
-          return sign + digits + result;
+          return sign2 + digits + result;
         }
         pad = "";
         l = 6 - digits.length;
@@ -648,7 +648,7 @@ var require_pg_int8 = __commonJS({
         carry = high % BASE;
         t = 4294967296 * carry + low;
         digits = "" + t % BASE;
-        return sign + digits + result;
+        return sign2 + digits + result;
       }
     }
     module2.exports = readInt8;
@@ -659,11 +659,11 @@ var require_pg_int8 = __commonJS({
 var require_binaryParsers = __commonJS({
   "node_modules/pg-types/lib/binaryParsers.js"(exports2, module2) {
     var parseInt64 = require_pg_int8();
-    var parseBits = function(data, bits, offset, invert, callback) {
+    var parseBits = function(data, bits2, offset, invert, callback) {
       offset = offset || 0;
       invert = invert || false;
-      callback = callback || function(lastValue, newValue, bits2) {
-        return lastValue * Math.pow(2, bits2) + newValue;
+      callback = callback || function(lastValue, newValue, bits3) {
+        return lastValue * Math.pow(2, bits3) + newValue;
       };
       var offsetBytes = offset >> 3;
       var inv = function(value) {
@@ -674,22 +674,22 @@ var require_binaryParsers = __commonJS({
       };
       var mask = 255;
       var firstBits = 8 - offset % 8;
-      if (bits < firstBits) {
-        mask = 255 << 8 - bits & 255;
-        firstBits = bits;
+      if (bits2 < firstBits) {
+        mask = 255 << 8 - bits2 & 255;
+        firstBits = bits2;
       }
       if (offset) {
         mask = mask >> offset % 8;
       }
       var result = 0;
-      if (offset % 8 + bits >= 8) {
+      if (offset % 8 + bits2 >= 8) {
         result = callback(0, inv(data[offsetBytes]) & mask, firstBits);
       }
-      var bytes = bits + offset >> 3;
+      var bytes = bits2 + offset >> 3;
       for (var i = offsetBytes + 1; i < bytes; i++) {
         result = callback(result, inv(data[i]), 8);
       }
-      var lastBits = (bits + offset) % 8;
+      var lastBits = (bits2 + offset) % 8;
       if (lastBits > 0) {
         result = callback(result, inv(data[bytes]) >> 8 - lastBits, lastBits);
       }
@@ -697,19 +697,19 @@ var require_binaryParsers = __commonJS({
     };
     var parseFloatFromBits = function(data, precisionBits, exponentBits) {
       var bias = Math.pow(2, exponentBits - 1) - 1;
-      var sign = parseBits(data, 1);
+      var sign2 = parseBits(data, 1);
       var exponent = parseBits(data, exponentBits, 1);
       if (exponent === 0) {
         return 0;
       }
       var precisionBitsCounter = 1;
-      var parsePrecisionBits = function(lastValue, newValue, bits) {
+      var parsePrecisionBits = function(lastValue, newValue, bits2) {
         if (lastValue === 0) {
           lastValue = 1;
         }
-        for (var i = 1; i <= bits; i++) {
+        for (var i = 1; i <= bits2; i++) {
           precisionBitsCounter /= 2;
-          if ((newValue & 1 << bits - i) > 0) {
+          if ((newValue & 1 << bits2 - i) > 0) {
             lastValue += precisionBitsCounter;
           }
         }
@@ -718,11 +718,11 @@ var require_binaryParsers = __commonJS({
       var mantissa = parseBits(data, precisionBits, exponentBits + 1, false, parsePrecisionBits);
       if (exponent == Math.pow(2, exponentBits + 1) - 1) {
         if (mantissa === 0) {
-          return sign === 0 ? Infinity : -Infinity;
+          return sign2 === 0 ? Infinity : -Infinity;
         }
         return NaN;
       }
-      return (sign === 0 ? 1 : -1) * Math.pow(2, exponent - bias) * mantissa;
+      return (sign2 === 0 ? 1 : -1) * Math.pow(2, exponent - bias) * mantissa;
     };
     var parseInt16 = function(value) {
       if (parseBits(value, 1) == 1) {
@@ -743,8 +743,8 @@ var require_binaryParsers = __commonJS({
       return parseFloatFromBits(value, 52, 11);
     };
     var parseNumeric = function(value) {
-      var sign = parseBits(value, 16, 32);
-      if (sign == 49152) {
+      var sign2 = parseBits(value, 16, 32);
+      if (sign2 == 49152) {
         return NaN;
       }
       var weight = Math.pow(1e4, parseBits(value, 16, 16));
@@ -756,12 +756,12 @@ var require_binaryParsers = __commonJS({
         weight /= 1e4;
       }
       var scale = Math.pow(10, parseBits(value, 16, 48));
-      return (sign === 0 ? 1 : -1) * Math.round(result * scale) / scale;
+      return (sign2 === 0 ? 1 : -1) * Math.round(result * scale) / scale;
     };
     var parseDate = function(isUTC, value) {
-      var sign = parseBits(value, 1);
+      var sign2 = parseBits(value, 1);
       var rawValue = parseBits(value, 63, 1);
-      var result = new Date((sign === 0 ? 1 : -1) * rawValue / 1e3 + 9466848e5);
+      var result = new Date((sign2 === 0 ? 1 : -1) * rawValue / 1e3 + 9466848e5);
       if (!isUTC) {
         result.setTime(result.getTime() + result.getTimezoneOffset() * 6e4);
       }
@@ -1137,25 +1137,25 @@ var require_utils = __commonJS({
       if (isBCYear) ret += " BC";
       return ret;
     }
-    function normalizeQueryConfig(config, values, callback) {
-      config = typeof config === "string" ? { text: config } : cloneQueryConfig(config);
+    function normalizeQueryConfig(config2, values, callback) {
+      config2 = typeof config2 === "string" ? { text: config2 } : cloneQueryConfig(config2);
       if (values) {
         if (typeof values === "function") {
-          config.callback = values;
+          config2.callback = values;
         } else {
-          config.values = values;
+          config2.values = values;
         }
       }
       if (callback) {
-        config.callback = callback;
+        config2.callback = callback;
       }
-      return config;
+      return config2;
     }
-    function cloneQueryConfig(config) {
-      if (config == null) {
-        return config;
+    function cloneQueryConfig(config2) {
+      if (config2 == null) {
+        return config2;
       }
-      return Object.defineProperties(Object.create(Object.getPrototypeOf(config)), Object.getOwnPropertyDescriptors(config));
+      return Object.defineProperties(Object.create(Object.getPrototypeOf(config2)), Object.getOwnPropertyDescriptors(config2));
     }
     var escapeIdentifier2 = function(str) {
       return '"' + str.replace(/"/g, '""') + '"';
@@ -1587,10 +1587,10 @@ var require_pg_connection_string = __commonJS({
     "use strict";
     function parse2(str, options = {}) {
       if (str.charAt(0) === "/") {
-        const config2 = str.split(" ");
-        return { host: config2[0], database: config2[1] };
+        const config3 = str.split(" ");
+        return { host: config3[0], database: config3[1] };
       }
-      const config = /* @__PURE__ */ Object.create(null);
+      const config2 = /* @__PURE__ */ Object.create(null);
       let result;
       let dummyHost = false;
       if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(str)) {
@@ -1603,83 +1603,83 @@ var require_pg_connection_string = __commonJS({
           result = new URL(str.replace("@/", "@___DUMMY___/"), "postgres://base");
           dummyHost = true;
         }
-      } catch (err) {
-        err.input && (err.input = "*****REDACTED*****");
-        throw err;
+      } catch (err2) {
+        err2.input && (err2.input = "*****REDACTED*****");
+        throw err2;
       }
       for (const entry of result.searchParams.entries()) {
-        config[entry[0]] = entry[1];
+        config2[entry[0]] = entry[1];
       }
-      config.user = config.user || decodeURIComponent(result.username);
-      config.password = config.password || decodeURIComponent(result.password);
+      config2.user = config2.user || decodeURIComponent(result.username);
+      config2.password = config2.password || decodeURIComponent(result.password);
       if (result.protocol == "socket:") {
-        config.host = decodeURI(result.pathname);
-        config.database = result.searchParams.get("db");
-        config.client_encoding = result.searchParams.get("encoding");
-        return config;
+        config2.host = decodeURI(result.pathname);
+        config2.database = result.searchParams.get("db");
+        config2.client_encoding = result.searchParams.get("encoding");
+        return config2;
       }
       const hostname = (dummyHost ? "" : result.hostname).replace(/^\[(.+)\]$/, "$1");
-      if (!config.host) {
-        config.host = decodeURIComponent(hostname);
+      if (!config2.host) {
+        config2.host = decodeURIComponent(hostname);
       } else if (hostname && /^%2f/i.test(hostname)) {
         result.pathname = hostname + result.pathname;
       }
-      if (!config.port) {
-        config.port = result.port;
+      if (!config2.port) {
+        config2.port = result.port;
       }
       const pathname = result.pathname.slice(1) || null;
-      config.database = pathname ? decodeURI(pathname) : null;
-      if (config.ssl === "true" || config.ssl === "1") {
-        config.ssl = true;
+      config2.database = pathname ? decodeURI(pathname) : null;
+      if (config2.ssl === "true" || config2.ssl === "1") {
+        config2.ssl = true;
       }
-      if (config.ssl === "0") {
-        config.ssl = false;
+      if (config2.ssl === "0") {
+        config2.ssl = false;
       }
-      if (config.sslcert || config.sslkey || config.sslrootcert || config.sslmode) {
-        config.ssl = {};
+      if (config2.sslcert || config2.sslkey || config2.sslrootcert || config2.sslmode) {
+        config2.ssl = {};
       }
-      if (config.sslnegotiation === "direct" && config.ssl === void 0) {
-        config.ssl = true;
+      if (config2.sslnegotiation === "direct" && config2.ssl === void 0) {
+        config2.ssl = true;
       }
-      const fs2 = config.sslcert || config.sslkey || config.sslrootcert ? require("fs") : null;
-      if (config.sslcert) {
-        config.ssl.cert = fs2.readFileSync(config.sslcert).toString();
+      const fs2 = config2.sslcert || config2.sslkey || config2.sslrootcert ? require("fs") : null;
+      if (config2.sslcert) {
+        config2.ssl.cert = fs2.readFileSync(config2.sslcert).toString();
       }
-      if (config.sslkey) {
-        config.ssl.key = fs2.readFileSync(config.sslkey).toString();
+      if (config2.sslkey) {
+        config2.ssl.key = fs2.readFileSync(config2.sslkey).toString();
       }
-      if (config.sslrootcert) {
-        config.ssl.ca = fs2.readFileSync(config.sslrootcert).toString();
+      if (config2.sslrootcert) {
+        config2.ssl.ca = fs2.readFileSync(config2.sslrootcert).toString();
       }
-      if (options.useLibpqCompat && config.uselibpqcompat) {
+      if (options.useLibpqCompat && config2.uselibpqcompat) {
         throw new Error("Both useLibpqCompat and uselibpqcompat are set. Please use only one of them.");
       }
-      if (config.uselibpqcompat === "true" || options.useLibpqCompat) {
-        switch (config.sslmode) {
+      if (config2.uselibpqcompat === "true" || options.useLibpqCompat) {
+        switch (config2.sslmode) {
           case "disable": {
-            config.ssl = false;
+            config2.ssl = false;
             break;
           }
           case "prefer": {
-            config.ssl.rejectUnauthorized = false;
+            config2.ssl.rejectUnauthorized = false;
             break;
           }
           case "require": {
-            if (config.sslrootcert) {
-              config.ssl.checkServerIdentity = function() {
+            if (config2.sslrootcert) {
+              config2.ssl.checkServerIdentity = function() {
               };
             } else {
-              config.ssl.rejectUnauthorized = false;
+              config2.ssl.rejectUnauthorized = false;
             }
             break;
           }
           case "verify-ca": {
-            if (!config.ssl.ca) {
+            if (!config2.ssl.ca) {
               throw new Error(
                 "SECURITY WARNING: Using sslmode=verify-ca requires specifying a CA with sslrootcert. If a public CA is used, verify-ca allows connections to a server that somebody else may have registered with the CA, making you vulnerable to Man-in-the-Middle attacks. Either specify a custom CA certificate with sslrootcert parameter or use sslmode=verify-full for proper security."
               );
             }
-            config.ssl.checkServerIdentity = function() {
+            config2.ssl.checkServerIdentity = function() {
             };
             break;
           }
@@ -1688,27 +1688,27 @@ var require_pg_connection_string = __commonJS({
           }
         }
       } else {
-        switch (config.sslmode) {
+        switch (config2.sslmode) {
           case "disable": {
-            config.ssl = false;
+            config2.ssl = false;
             break;
           }
           case "prefer":
           case "require":
           case "verify-ca":
           case "verify-full": {
-            if (config.sslmode !== "verify-full") {
-              deprecatedSslModeWarning(config.sslmode);
+            if (config2.sslmode !== "verify-full") {
+              deprecatedSslModeWarning(config2.sslmode);
             }
             break;
           }
           case "no-verify": {
-            config.ssl.rejectUnauthorized = false;
+            config2.ssl.rejectUnauthorized = false;
             break;
           }
         }
       }
-      return config;
+      return config2;
     }
     function toConnectionOptions(sslConfig) {
       const connectionOptions = Object.entries(sslConfig).reduce((c, [key, value]) => {
@@ -1719,8 +1719,8 @@ var require_pg_connection_string = __commonJS({
       }, /* @__PURE__ */ Object.create(null));
       return connectionOptions;
     }
-    function toClientConfig(config) {
-      const poolConfig = Object.entries(config).reduce((c, [key, value]) => {
+    function toClientConfig(config2) {
+      const poolConfig = Object.entries(config2).reduce((c, [key, value]) => {
         if (key === "ssl") {
           const sslConfig = value;
           if (typeof sslConfig === "boolean") {
@@ -1776,9 +1776,9 @@ var require_connection_parameters = __commonJS({
     var dns = require("dns");
     var defaults2 = require_defaults();
     var parse2 = require_pg_connection_string().parse;
-    var val = function(key, config, envVar) {
-      if (config[key]) {
-        return config[key];
+    var val = function(key, config2, envVar) {
+      if (config2[key]) {
+        return config2[key];
       }
       if (envVar === void 0) {
         envVar = process.env["PG" + key.toUpperCase()];
@@ -1805,34 +1805,34 @@ var require_connection_parameters = __commonJS({
     var quoteParamValue = function(value) {
       return "'" + ("" + value).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
     };
-    var add = function(params, config, paramName) {
-      const value = config[paramName];
+    var add = function(params, config2, paramName) {
+      const value = config2[paramName];
       if (value !== void 0 && value !== null) {
         params.push(paramName + "=" + quoteParamValue(value));
       }
     };
     var ConnectionParameters = class {
-      constructor(config) {
-        config = typeof config === "string" ? parse2(config) : config || {};
-        if (config.connectionString) {
-          config = Object.assign({}, config, parse2(config.connectionString));
+      constructor(config2) {
+        config2 = typeof config2 === "string" ? parse2(config2) : config2 || {};
+        if (config2.connectionString) {
+          config2 = Object.assign({}, config2, parse2(config2.connectionString));
         }
-        this.user = val("user", config);
-        this.database = val("database", config);
+        this.user = val("user", config2);
+        this.database = val("database", config2);
         if (this.database === void 0) {
           this.database = this.user;
         }
-        this.port = parseInt(val("port", config), 10);
-        this.host = val("host", config);
+        this.port = parseInt(val("port", config2), 10);
+        this.host = val("host", config2);
         Object.defineProperty(this, "password", {
           configurable: true,
           enumerable: false,
           writable: true,
-          value: val("password", config)
+          value: val("password", config2)
         });
-        this.binary = val("binary", config);
-        this.options = val("options", config);
-        this.ssl = typeof config.ssl === "undefined" ? readSSLConfigFromEnvironment() : config.ssl;
+        this.binary = val("binary", config2);
+        this.options = val("options", config2);
+        this.ssl = typeof config2.ssl === "undefined" ? readSSLConfigFromEnvironment() : config2.ssl;
         if (typeof this.ssl === "string") {
           if (this.ssl === "true") {
             this.ssl = true;
@@ -1846,7 +1846,7 @@ var require_connection_parameters = __commonJS({
             enumerable: false
           });
         }
-        this.sslnegotiation = val("sslnegotiation", config, "PGSSLNEGOTIATION");
+        this.sslnegotiation = val("sslnegotiation", config2, "PGSSLNEGOTIATION");
         if (this.sslnegotiation !== void 0 && this.sslnegotiation !== "postgres" && this.sslnegotiation !== "direct") {
           throw new Error(
             `Invalid sslnegotiation value: "${this.sslnegotiation}". Valid values are "postgres" and "direct".`
@@ -1855,27 +1855,27 @@ var require_connection_parameters = __commonJS({
         if (this.sslnegotiation === "direct" && !this.ssl) {
           throw new Error("sslnegotiation=direct requires SSL to be enabled");
         }
-        this.client_encoding = val("client_encoding", config);
-        this.replication = val("replication", config);
+        this.client_encoding = val("client_encoding", config2);
+        this.replication = val("replication", config2);
         this.isDomainSocket = !(this.host || "").indexOf("/");
-        this.application_name = val("application_name", config, "PGAPPNAME");
-        this.fallback_application_name = val("fallback_application_name", config, false);
-        this.statement_timeout = val("statement_timeout", config, false);
-        this.lock_timeout = val("lock_timeout", config, false);
-        this.idle_in_transaction_session_timeout = val("idle_in_transaction_session_timeout", config, false);
-        this.query_timeout = val("query_timeout", config, false);
-        if (config.connectionTimeoutMillis === void 0) {
+        this.application_name = val("application_name", config2, "PGAPPNAME");
+        this.fallback_application_name = val("fallback_application_name", config2, false);
+        this.statement_timeout = val("statement_timeout", config2, false);
+        this.lock_timeout = val("lock_timeout", config2, false);
+        this.idle_in_transaction_session_timeout = val("idle_in_transaction_session_timeout", config2, false);
+        this.query_timeout = val("query_timeout", config2, false);
+        if (config2.connectionTimeoutMillis === void 0) {
           this.connect_timeout = process.env.PGCONNECT_TIMEOUT || 0;
         } else {
-          this.connect_timeout = Math.floor(config.connectionTimeoutMillis / 1e3);
+          this.connect_timeout = Math.floor(config2.connectionTimeoutMillis / 1e3);
         }
-        if (config.keepAlive === false) {
+        if (config2.keepAlive === false) {
           this.keepalives = 0;
-        } else if (config.keepAlive === true) {
+        } else if (config2.keepAlive === true) {
           this.keepalives = 1;
         }
-        if (typeof config.keepAliveInitialDelayMillis === "number") {
-          this.keepalives_idle = Math.floor(config.keepAliveInitialDelayMillis / 1e3);
+        if (typeof config2.keepAliveInitialDelayMillis === "number") {
+          this.keepalives_idle = Math.floor(config2.keepAliveInitialDelayMillis / 1e3);
         }
       }
       getLibpqConnectionString(cb) {
@@ -1909,8 +1909,8 @@ var require_connection_parameters = __commonJS({
         if (this.client_encoding) {
           params.push("client_encoding=" + quoteParamValue(this.client_encoding));
         }
-        dns.lookup(this.host, function(err, address) {
-          if (err) return cb(err, null);
+        dns.lookup(this.host, function(err2, address) {
+          if (err2) return cb(err2, null);
           params.push("hostaddr=" + quoteParamValue(address));
           return cb(null, params.join(" "));
         });
@@ -2019,21 +2019,21 @@ var require_query = __commonJS({
     var Result2 = require_result();
     var utils = require_utils();
     var Query2 = class extends EventEmitter3 {
-      constructor(config, values, callback) {
+      constructor(config2, values, callback) {
         super();
-        config = utils.normalizeQueryConfig(config, values, callback);
-        this.text = config.text;
-        this.values = config.values;
-        this.rows = config.rows;
-        this.types = config.types;
-        this.name = config.name;
-        this.queryMode = config.queryMode;
-        this.binary = config.binary;
-        this.portal = config.portal || "";
-        this.callback = config.callback;
-        this._rowMode = config.rowMode;
-        if (process.domain && config.callback) {
-          this.callback = process.domain.bind(config.callback);
+        config2 = utils.normalizeQueryConfig(config2, values, callback);
+        this.text = config2.text;
+        this.values = config2.values;
+        this.rows = config2.rows;
+        this.types = config2.types;
+        this.name = config2.name;
+        this.queryMode = config2.queryMode;
+        this.binary = config2.binary;
+        this.portal = config2.portal || "";
+        this.callback = config2.callback;
+        this._rowMode = config2.rowMode;
+        if (process.domain && config2.callback) {
+          this.callback = process.domain.bind(config2.callback);
         }
         this._result = new Result2(this._rowMode, this.types);
         this._results = this._result;
@@ -2081,8 +2081,8 @@ var require_query = __commonJS({
         }
         try {
           row = this._result.parseRow(msg.fields);
-        } catch (err) {
-          this._canceledDueToError = err;
+        } catch (err2) {
+          this._canceledDueToError = err2;
           return;
         }
         this.emit("row", row, this._result);
@@ -2106,15 +2106,15 @@ var require_query = __commonJS({
           connection.sync();
         }
       }
-      handleError(err, connection) {
+      handleError(err2, connection) {
         if (this._canceledDueToError) {
-          err = this._canceledDueToError;
+          err2 = this._canceledDueToError;
           this._canceledDueToError = false;
         }
         if (this.callback) {
-          return this.callback(err);
+          return this.callback(err2);
         }
-        this.emit("error", err);
+        this.emit("error", err2);
       }
       handleReadyForQuery(con) {
         if (this._canceledDueToError) {
@@ -2123,9 +2123,9 @@ var require_query = __commonJS({
         if (this.callback) {
           try {
             this.callback(null, this._results);
-          } catch (err) {
+          } catch (err2) {
             process.nextTick(() => {
-              throw err;
+              throw err2;
             });
           }
         }
@@ -2191,10 +2191,10 @@ var require_query = __commonJS({
             binary: this.binary,
             valueMapper: utils.prepareValue
           });
-        } catch (err) {
+        } catch (err2) {
           connection.close({ type: "S", name: this.name });
           connection.sync();
-          this.handleError(err, connection);
+          this.handleError(err2, connection);
           return;
         }
         connection.describe({
@@ -2578,21 +2578,21 @@ var require_serializer = __commonJS({
         buf[formatsOffset++] = formatByte;
       }
     };
-    var bind = (config = {}) => {
-      const portal = config.portal || "";
-      const statement = config.statement || "";
-      const binary = config.binary || false;
-      const values = config.values || emptyArray;
+    var bind = (config2 = {}) => {
+      const portal = config2.portal || "";
+      const statement = config2.statement || "";
+      const binary = config2.binary || false;
+      const values = config2.values || emptyArray;
       const len = values.length;
       writer.addCString(portal).addCString(statement);
       writer.addInt16(len);
       const formatsOffset = writer.reserveUnsafe(len * 2);
       writer.addInt16(len);
       try {
-        writeValues(values, config.valueMapper, formatsOffset);
-      } catch (err) {
+        writeValues(values, config2.valueMapper, formatsOffset);
+      } catch (err2) {
         writer.clear();
-        throw err;
+        throw err2;
       }
       writer.addInt16(1);
       writer.addInt16(
@@ -2605,12 +2605,12 @@ var require_serializer = __commonJS({
       );
     };
     var emptyExecute = Buffer.from([69, 0, 0, 0, 9, 0, 0, 0, 0, 0]);
-    var execute = (config) => {
-      if (!config || !config.portal && !config.rows) {
+    var execute = (config2) => {
+      if (!config2 || !config2.portal && !config2.rows) {
         return emptyExecute;
       }
-      const portal = config.portal || "";
-      const rows3 = config.rows || 0;
+      const portal = config2.portal || "";
+      const rows3 = config2.rows || 0;
       const portalLength = Buffer.byteLength(portal);
       const len = 4 + portalLength + 1 + 4;
       const buff = Buffer.allocUnsafe(1 + len);
@@ -3182,19 +3182,19 @@ var require_connection = __commonJS({
     var syncBuffer = serialize.sync();
     var endBuffer = serialize.end();
     var Connection2 = class extends EventEmitter3 {
-      constructor(config) {
+      constructor(config2) {
         super();
-        config = config || {};
-        this.stream = config.stream || getStream(config.ssl);
+        config2 = config2 || {};
+        this.stream = config2.stream || getStream(config2.ssl);
         if (typeof this.stream === "function") {
-          this.stream = this.stream(config);
+          this.stream = this.stream(config2);
         }
-        this._keepAlive = config.keepAlive;
-        this._keepAliveInitialDelayMillis = config.keepAliveInitialDelayMillis;
+        this._keepAlive = config2.keepAlive;
+        this._keepAliveInitialDelayMillis = config2.keepAliveInitialDelayMillis;
         this.parsedStatements = {};
         this.submittedNamedStatements = {};
-        this.ssl = config.ssl || false;
-        this.sslNegotiation = config.sslNegotiation || "postgres";
+        this.ssl = config2.ssl || false;
+        this.sslNegotiation = config2.sslNegotiation || "postgres";
         this._ending = false;
         this._emitMessage = false;
         const self = this;
@@ -3273,8 +3273,8 @@ var require_connection = __commonJS({
         }
         try {
           self.stream = stream.getSecureStream(options);
-        } catch (err) {
-          return self.emit("error", err);
+        } catch (err2) {
+          return self.emit("error", err2);
         }
         self.attachListeners(self.stream);
         self.stream.on("error", reportStreamError);
@@ -3292,8 +3292,8 @@ var require_connection = __commonJS({
       requestSsl() {
         this.stream.write(serialize.requestSsl());
       }
-      startup(config) {
-        this.stream.write(serialize.startup(config));
+      startup(config2) {
+        this.stream.write(serialize.startup(config2));
       }
       cancel(processID, secretKey) {
         this._send(serialize.cancel(processID, secretKey));
@@ -3321,12 +3321,12 @@ var require_connection = __commonJS({
         this._send(serialize.parse(query));
       }
       // send bind message
-      bind(config) {
-        this._send(serialize.bind(config));
+      bind(config2) {
+        this._send(serialize.bind(config2));
       }
       // send execute message
-      execute(config) {
-        this._send(serialize.execute(config));
+      execute(config2) {
+        this._send(serialize.execute(config2));
       }
       flush() {
         if (this.stream.writable) {
@@ -3463,9 +3463,9 @@ var require_split2 = __commonJS({
       stream.maxLength = options.maxLength;
       stream.skipOverflow = options.skipOverflow || false;
       stream.overflow = false;
-      stream._destroy = function(err, cb) {
+      stream._destroy = function(err2, cb) {
         this._writableState.errorEmitted = false;
-        cb(err);
+        cb(err2);
       };
       return stream;
     }
@@ -3561,9 +3561,9 @@ var require_helper = __commonJS({
         stream.destroy();
         cb(pass);
       };
-      var onErr = function(err) {
+      var onErr = function(err2) {
         stream.destroy();
-        warn("WARNING: error on reading file: %s", err);
+        warn("WARNING: error on reading file: %s", err2);
         cb(void 0);
       };
       stream.on("error", onErr);
@@ -3653,8 +3653,8 @@ var require_lib = __commonJS({
     var helper = require_helper();
     module2.exports = function(connInfo, cb) {
       var file = helper.getFileName();
-      fs2.stat(file, function(err, stat) {
-        if (err || !helper.usePgPass(stat, file)) {
+      fs2.stat(file, function(err2, stat) {
+        if (err2 || !helper.usePgPass(stat, file)) {
           return cb(void 0);
         }
         var st = fs2.createReadStream(file);
@@ -3714,9 +3714,9 @@ var require_client = __commonJS({
       return defaultValue;
     }
     var Client2 = class extends EventEmitter3 {
-      constructor(config) {
+      constructor(config2) {
         super();
-        this.connectionParameters = new ConnectionParameters(config);
+        this.connectionParameters = new ConnectionParameters(config2);
         this.user = this.connectionParameters.user;
         this.database = this.connectionParameters.database;
         this.port = this.connectionParameters.port;
@@ -3728,7 +3728,7 @@ var require_client = __commonJS({
           value: this.connectionParameters.password
         });
         this.replication = this.connectionParameters.replication;
-        const c = config || {};
+        const c = config2 || {};
         if (c.Promise) {
           byoPromiseDeprecationNotice();
         }
@@ -3778,10 +3778,10 @@ var require_client = __commonJS({
       _getActiveQuery() {
         return this._activeQuery;
       }
-      _errorAllQueries(err) {
+      _errorAllQueries(err2) {
         const enqueueError = (query) => {
           process.nextTick(() => {
-            query.handleError(err, this.connection);
+            query.handleError(err2, this.connection);
           });
         };
         const activeQuery = this._getActiveQuery();
@@ -3799,9 +3799,9 @@ var require_client = __commonJS({
         const con = this.connection;
         this._connectionCallback = callback;
         if (this._connecting || this._connected) {
-          const err = new Error("Client has already been connected. You cannot reuse a client.");
+          const err2 = new Error("Client has already been connected. You cannot reuse a client.");
           process.nextTick(() => {
-            callback(err);
+            callback(err2);
           });
           return;
         }
@@ -3904,8 +3904,8 @@ var require_client = __commonJS({
               this.connectionParameters.password = this.password = null;
             }
             cb();
-          }).catch((err) => {
-            con.emit("error", err);
+          }).catch((err2) => {
+            con.emit("error", err2);
           });
         } else if (this.password !== null) {
           cb();
@@ -3948,8 +3948,8 @@ var require_client = __commonJS({
               this.scramMaxIterations
             );
             this.connection.sendSASLInitialResponseMessage(this.saslSession.mechanism, this.saslSession.response);
-          } catch (err) {
-            this.connection.emit("error", err);
+          } catch (err2) {
+            this.connection.emit("error", err2);
           }
         });
       }
@@ -3962,16 +3962,16 @@ var require_client = __commonJS({
             this.enableChannelBinding && this.connection.stream
           );
           this.connection.sendSCRAMClientFinalMessage(this.saslSession.response);
-        } catch (err) {
-          this.connection.emit("error", err);
+        } catch (err2) {
+          this.connection.emit("error", err2);
         }
       }
       _handleAuthSASLFinal(msg) {
         try {
           sasl.finalizeSession(this.saslSession, msg.data);
           this.saslSession = null;
-        } catch (err) {
-          this.connection.emit("error", err);
+        } catch (err2) {
+          this.connection.emit("error", err2);
         }
       }
       _handleBackendKeyData(msg) {
@@ -4000,27 +4000,27 @@ var require_client = __commonJS({
       }
       // if we receive an error event or error message
       // during the connection process we handle it here
-      _handleErrorWhileConnecting(err) {
+      _handleErrorWhileConnecting(err2) {
         if (this._connectionError) {
           return;
         }
         this._connectionError = true;
         clearTimeout(this.connectionTimeoutHandle);
         if (this._connectionCallback) {
-          return this._connectionCallback(err);
+          return this._connectionCallback(err2);
         }
-        this.emit("error", err);
+        this.emit("error", err2);
       }
       // if we're connected and we receive an error event from the connection
       // this means the socket is dead - do a hard abort of all queries and emit
       // the socket error on the client as well
-      _handleErrorEvent(err) {
+      _handleErrorEvent(err2) {
         if (this._connecting) {
-          return this._handleErrorWhileConnecting(err);
+          return this._handleErrorWhileConnecting(err2);
         }
         this._queryable = false;
-        this._errorAllQueries(err);
-        this.emit("error", err);
+        this._errorAllQueries(err2);
+        this.emit("error", err2);
       }
       // handle error messages from the postgres backend
       _handleErrorMessage(msg) {
@@ -4228,14 +4228,14 @@ var require_client = __commonJS({
           this.emit("drain");
         }
       }
-      query(config, values, callback) {
+      query(config2, values, callback) {
         let query;
         let result;
-        if (config == null) {
+        if (config2 == null) {
           throw new TypeError("Client was passed a null or undefined query");
         }
-        if (typeof config.submit === "function") {
-          result = query = config;
+        if (typeof config2.submit === "function") {
+          result = query = config2;
           if (!query.callback) {
             if (typeof values === "function") {
               query.callback = values;
@@ -4244,19 +4244,19 @@ var require_client = __commonJS({
             }
           }
         } else {
-          query = new Query2(config, values, callback);
+          query = new Query2(config2, values, callback);
           if (!query.callback) {
             result = new this._Promise((resolve, reject) => {
-              query.callback = (err, res) => err ? reject(err) : resolve(res);
-            }).catch((err) => {
-              Error.captureStackTrace(err);
-              throw err;
+              query.callback = (err2, res) => err2 ? reject(err2) : resolve(res);
+            }).catch((err2) => {
+              Error.captureStackTrace(err2);
+              throw err2;
             });
           } else if (typeof query.callback !== "function") {
             throw new TypeError("callback is not a function");
           }
         }
-        const readTimeout = config.query_timeout || this.connectionParameters.query_timeout;
+        const readTimeout = config2.query_timeout || this.connectionParameters.query_timeout;
         if (readTimeout) {
           const queryCallback = query.callback || (() => {
           });
@@ -4277,9 +4277,9 @@ var require_client = __commonJS({
             }
             this._pulseQueryQueue();
           }, readTimeout);
-          query.callback = (err, res) => {
+          query.callback = (err2, res) => {
             clearTimeout(readTimeoutTimer);
-            queryCallback(err, res);
+            queryCallback(err2, res);
           };
         }
         if (this.binary && !query.binary) {
@@ -4289,7 +4289,7 @@ var require_client = __commonJS({
           query._result._types = this._types;
         }
         if (this.pipeline) {
-          const portalQuery = typeof config.submit === "function" && !(query instanceof Query2) ? "Custom query classes such as pg-cursor and pg-query-stream are" : query.rows ? "The `rows` option is" : null;
+          const portalQuery = typeof config2.submit === "function" && !(query instanceof Query2) ? "Custom query classes such as pg-cursor and pg-query-stream are" : query.rows ? "The `rows` option is" : null;
           if (portalQuery) {
             process.nextTick(() => {
               query.handleError(new Error(`${portalQuery} not supported in pipeline mode`), this.connection);
@@ -4394,27 +4394,27 @@ var require_pg_pool = __commonJS({
       }
       let rej;
       let res;
-      const cb = function(err, client) {
-        err ? rej(err) : res(client);
+      const cb = function(err2, client) {
+        err2 ? rej(err2) : res(client);
       };
       const result = new Promise2(function(resolve, reject) {
         res = resolve;
         rej = reject;
-      }).catch((err) => {
-        Error.captureStackTrace(err);
-        throw err;
+      }).catch((err2) => {
+        Error.captureStackTrace(err2);
+        throw err2;
       });
       return { callback: cb, result };
     }
     function makeIdleListener(pool, client) {
-      return function idleListener(err) {
-        err.client = client;
+      return function idleListener(err2) {
+        err2.client = client;
         client.removeListener("error", idleListener);
         client.on("error", () => {
-          pool.log("additional client error after disconnection due to error", err);
+          pool.log("additional client error after disconnection due to error", err2);
         });
         pool._remove(client);
-        pool.emit("error", err, client);
+        pool.emit("error", err2, client);
       };
     }
     var Pool2 = class extends EventEmitter3 {
@@ -4523,8 +4523,8 @@ var require_pg_pool = __commonJS({
       }
       connect(cb) {
         if (this.ending) {
-          const err = new Error("Cannot use a pool after calling end on the pool");
-          return cb ? cb(err) : this.Promise.reject(err);
+          const err2 = new Error("Cannot use a pool after calling end on the pool");
+          return cb ? cb(err2) : this.Promise.reject(err2);
         }
         const response2 = promisify(this.Promise, cb);
         const result = response2.result;
@@ -4536,9 +4536,9 @@ var require_pg_pool = __commonJS({
             this._pendingQueue.push(new PendingItem(response2.callback));
             return result;
           }
-          const queueCallback = (err, res, done) => {
+          const queueCallback = (err2, res, done) => {
             clearTimeout(tid);
-            response2.callback(err, res, done);
+            response2.callback(err2, res, done);
           };
           const pendingItem = new PendingItem(queueCallback);
           const tid = setTimeout(() => {
@@ -4576,20 +4576,20 @@ var require_pg_pool = __commonJS({
           }, this.options.connectionTimeoutMillis);
         }
         this.log("connecting new client");
-        client.connect((err) => {
+        client.connect((err2) => {
           if (tid) {
             clearTimeout(tid);
           }
           client.on("error", idleListener);
-          if (err) {
-            this.log("client failed to connect", err);
+          if (err2) {
+            this.log("client failed to connect", err2);
             this._clients = this._clients.filter((c) => c !== client);
             if (timeoutHit) {
-              err = new Error("Connection terminated due to connection timeout", { cause: err });
+              err2 = new Error("Connection terminated due to connection timeout", { cause: err2 });
             }
             this._pulseQueue();
             if (!pendingItem.timedOut) {
-              pendingItem.callback(err, void 0, NOOP);
+              pendingItem.callback(err2, void 0, NOOP);
             }
           } else {
             this.log("new client connected");
@@ -4623,7 +4623,7 @@ var require_pg_pool = __commonJS({
             if (idleIndex !== -1) {
               this._acquireClient(
                 client,
-                new PendingItem((err, client2, clientRelease) => clientRelease()),
+                new PendingItem((err2, client2, clientRelease) => clientRelease()),
                 idleListener,
                 false
               );
@@ -4644,10 +4644,10 @@ var require_pg_pool = __commonJS({
         client.removeListener("error", idleListener);
         if (!pendingItem.timedOut) {
           if (isNew && this.options.verify) {
-            this.options.verify(client, (err) => {
-              if (err) {
-                client.release(err);
-                return pendingItem.callback(err, void 0, NOOP);
+            this.options.verify(client, (err2) => {
+              if (err2) {
+                client.release(err2);
+                return pendingItem.callback(err2, void 0, NOOP);
               }
               pendingItem.callback(void 0, client, client.release);
             });
@@ -4665,21 +4665,21 @@ var require_pg_pool = __commonJS({
       // returns a function that wraps _release and throws if called more than once
       _releaseOnce(client, idleListener) {
         let released = false;
-        return (err) => {
+        return (err2) => {
           if (released) {
             throwOnDoubleRelease();
           }
           released = true;
-          this._release(client, idleListener, err);
+          this._release(client, idleListener, err2);
         };
       }
       // release a client back to the poll, include an error
       // to remove it from the pool
-      _release(client, idleListener, err) {
+      _release(client, idleListener, err2) {
         client.on("error", idleListener);
         client._poolUseCount = (client._poolUseCount || 0) + 1;
-        this.emit("release", err, client);
-        if (err || this.ending || !client._queryable || client._ending || client._poolUseCount >= this.options.maxUses) {
+        this.emit("release", err2, client);
+        if (err2 || this.ending || !client._queryable || client._ending || client._poolUseCount >= this.options.maxUses) {
           if (client._poolUseCount >= this.options.maxUses) {
             this.log("remove expended client");
           }
@@ -4723,38 +4723,38 @@ var require_pg_pool = __commonJS({
         }
         const response2 = promisify(this.Promise, cb);
         cb = response2.callback;
-        this.connect((err, client) => {
-          if (err) {
-            return cb(err);
+        this.connect((err2, client) => {
+          if (err2) {
+            return cb(err2);
           }
           let clientReleased = false;
-          const onError = (err2) => {
+          const onError = (err3) => {
             if (clientReleased) {
               return;
             }
             clientReleased = true;
-            client.release(err2);
-            cb(err2);
+            client.release(err3);
+            cb(err3);
           };
           client.once("error", onError);
           this.log("dispatching query");
           try {
-            client.query(text2, values, (err2, res) => {
+            client.query(text2, values, (err3, res) => {
               this.log("query dispatched");
               client.removeListener("error", onError);
               if (clientReleased) {
                 return;
               }
               clientReleased = true;
-              client.release(err2);
-              if (err2) {
-                return cb(err2);
+              client.release(err3);
+              if (err3) {
+                return cb(err3);
               }
               return cb(void 0, res);
             });
-          } catch (err2) {
-            client.release(err2);
-            return cb(err2);
+          } catch (err3) {
+            client.release(err3);
+            return cb(err3);
           }
         });
         return response2.result;
@@ -4762,8 +4762,8 @@ var require_pg_pool = __commonJS({
       end(cb) {
         this.log("ending");
         if (this.ending) {
-          const err = new Error("Called end on pool more than once");
-          return cb ? cb(err) : this.Promise.reject(err);
+          const err2 = new Error("Called end on pool more than once");
+          return cb ? cb(err2) : this.Promise.reject(err2);
         }
         this.ending = true;
         const promised = promisify(this.Promise, cb);
@@ -4795,16 +4795,16 @@ var require_query2 = __commonJS({
     var EventEmitter3 = require("events").EventEmitter;
     var util4 = require("util");
     var utils = require_utils();
-    var NativeQuery = module2.exports = function(config, values, callback) {
+    var NativeQuery = module2.exports = function(config2, values, callback) {
       EventEmitter3.call(this);
-      config = utils.normalizeQueryConfig(config, values, callback);
-      this.text = config.text;
-      this.values = config.values;
-      this.name = config.name;
-      this.queryMode = config.queryMode;
-      this.callback = config.callback;
+      config2 = utils.normalizeQueryConfig(config2, values, callback);
+      this.text = config2.text;
+      this.values = config2.values;
+      this.name = config2.name;
+      this.queryMode = config2.queryMode;
+      this.callback = config2.callback;
       this.state = "new";
-      this._arrayMode = config.rowMode === "array";
+      this._arrayMode = config2.rowMode === "array";
       this._emitRowEvents = false;
       this.on(
         "newListener",
@@ -4830,18 +4830,18 @@ var require_query2 = __commonJS({
       sourceLine: "line",
       sourceFunction: "routine"
     };
-    NativeQuery.prototype.handleError = function(err) {
+    NativeQuery.prototype.handleError = function(err2) {
       const fields = this.native && this.native.pq.resultErrorFields();
       if (fields) {
         for (const key in fields) {
           const normalizedFieldName = errorFieldMap[key] || key;
-          err[normalizedFieldName] = fields[key];
+          err2[normalizedFieldName] = fields[key];
         }
       }
       if (this.callback) {
-        this.callback(err);
+        this.callback(err2);
       } else {
-        this.emit("error", err);
+        this.emit("error", err2);
       }
       this.state = "error";
     };
@@ -4866,13 +4866,13 @@ var require_query2 = __commonJS({
       const self = this;
       this.native = client.native;
       client.native.arrayMode = this._arrayMode;
-      let after = function(err, rows3, results) {
+      let after = function(err2, rows3, results) {
         client.native.arrayMode = false;
         setImmediate(function() {
           self.emit("_done");
         });
-        if (err) {
-          return self.handleError(err);
+        if (err2) {
+          return self.handleError(err2);
         }
         if (self._emitRowEvents) {
           if (results.length > 1) {
@@ -4905,20 +4905,20 @@ var require_query2 = __commonJS({
         const values = (this.values || []).map(utils.prepareValue);
         if (client.namedQueries[this.name] !== void 0) {
           if (this.text && client.namedQueries[this.name] !== this.text) {
-            const err = new Error(`Prepared statements must be unique - '${this.name}' was used for a different statement`);
-            return after(err);
+            const err2 = new Error(`Prepared statements must be unique - '${this.name}' was used for a different statement`);
+            return after(err2);
           }
           return client.native.execute(this.name, values, after);
         }
-        return client.native.prepare(this.name, this.text, values.length, function(err) {
-          if (err) return after(err);
+        return client.native.prepare(this.name, this.text, values.length, function(err2) {
+          if (err2) return after(err2);
           client.namedQueries[self.name] = self.text;
           return self.native.execute(self.name, values, after);
         });
       } else if (this.values) {
         if (!Array.isArray(this.values)) {
-          const err = new Error("Query values must be an array");
-          return after(err);
+          const err2 = new Error("Query values must be an array");
+          return after(err2);
         }
         const vals = this.values.map(utils.prepareValue);
         client.native.query(this.text, vals, after);
@@ -4951,11 +4951,11 @@ var require_client2 = __commonJS({
       },
       "Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead."
     );
-    var Client2 = module2.exports = function(config) {
+    var Client2 = module2.exports = function(config2) {
       EventEmitter3.call(this);
-      config = config || {};
-      this._Promise = config.Promise || global.Promise;
-      this._types = new TypeOverrides2(config.types);
+      config2 = config2 || {};
+      this._Promise = config2.Promise || global.Promise;
+      this._types = new TypeOverrides2(config2.types);
       this.native = new Native({
         types: this._types
       });
@@ -4964,10 +4964,10 @@ var require_client2 = __commonJS({
       this._connecting = false;
       this._connected = false;
       this._queryable = true;
-      this.pipeline = Boolean(config.pipeline);
+      this.pipeline = Boolean(config2.pipeline);
       this._pipelineInFlight = false;
-      const cp = this.connectionParameters = new ConnectionParameters(config);
-      if (config.nativeConnectionString) cp.nativeConnectionString = config.nativeConnectionString;
+      const cp = this.connectionParameters = new ConnectionParameters(config2);
+      if (config2.nativeConnectionString) cp.nativeConnectionString = config2.nativeConnectionString;
       this.user = cp.user;
       Object.defineProperty(this, "password", {
         configurable: true,
@@ -4982,11 +4982,11 @@ var require_client2 = __commonJS({
     };
     Client2.Query = NativeQuery;
     util4.inherits(Client2, EventEmitter3);
-    Client2.prototype._errorAllQueries = function(err) {
+    Client2.prototype._errorAllQueries = function(err2) {
       const enqueueError = (query) => {
         process.nextTick(() => {
           query.native = this.native;
-          query.handleError(err);
+          query.handleError(err2);
         });
       };
       if (this._hasActiveQuery()) {
@@ -5003,19 +5003,19 @@ var require_client2 = __commonJS({
         return;
       }
       this._connecting = true;
-      this.connectionParameters.getLibpqConnectionString(function(err, conString) {
+      this.connectionParameters.getLibpqConnectionString(function(err2, conString) {
         if (self.connectionParameters.nativeConnectionString) conString = self.connectionParameters.nativeConnectionString;
-        if (err) return cb(err);
-        self.native.connect(conString, function(err2) {
-          if (err2) {
+        if (err2) return cb(err2);
+        self.native.connect(conString, function(err3) {
+          if (err3) {
             self.native.end();
-            return cb(err2);
+            return cb(err3);
           }
           self._connected = true;
-          self.native.on("error", function(err3) {
+          self.native.on("error", function(err4) {
             self._queryable = false;
-            self._errorAllQueries(err3);
-            self.emit("error", err3);
+            self._errorAllQueries(err4);
+            self.emit("error", err4);
           });
           self.native.on("notification", function(msg) {
             self.emit("notification", {
@@ -5044,33 +5044,33 @@ var require_client2 = __commonJS({
         });
       });
     };
-    Client2.prototype.query = function(config, values, callback) {
+    Client2.prototype.query = function(config2, values, callback) {
       let query;
       let result;
       let readTimeout;
       let readTimeoutTimer;
       let queryCallback;
-      if (config === null || config === void 0) {
+      if (config2 === null || config2 === void 0) {
         throw new TypeError("Client was passed a null or undefined query");
-      } else if (typeof config.submit === "function") {
-        readTimeout = config.query_timeout || this.connectionParameters.query_timeout;
-        result = query = config;
+      } else if (typeof config2.submit === "function") {
+        readTimeout = config2.query_timeout || this.connectionParameters.query_timeout;
+        result = query = config2;
         if (typeof values === "function") {
-          config.callback = values;
+          config2.callback = values;
         }
       } else {
-        readTimeout = config.query_timeout || this.connectionParameters.query_timeout;
-        query = new NativeQuery(config, values, callback);
+        readTimeout = config2.query_timeout || this.connectionParameters.query_timeout;
+        query = new NativeQuery(config2, values, callback);
         if (!query.callback) {
           let resolveOut, rejectOut;
           result = new this._Promise((resolve, reject) => {
             resolveOut = resolve;
             rejectOut = reject;
-          }).catch((err) => {
-            Error.captureStackTrace(err);
-            throw err;
+          }).catch((err2) => {
+            Error.captureStackTrace(err2);
+            throw err2;
           });
-          query.callback = (err, res) => err ? rejectOut(err) : resolveOut(res);
+          query.callback = (err2, res) => err2 ? rejectOut(err2) : resolveOut(res);
         }
       }
       if (readTimeout) {
@@ -5090,9 +5090,9 @@ var require_client2 = __commonJS({
           }
           this._pulseQueryQueue();
         }, readTimeout);
-        query.callback = (err, res) => {
+        query.callback = (err2, res) => {
           clearTimeout(readTimeoutTimer);
-          queryCallback(err, res);
+          queryCallback(err2, res);
         };
       }
       if (!this._queryable) {
@@ -5128,7 +5128,7 @@ var require_client2 = __commonJS({
       let result;
       if (!cb) {
         result = new this._Promise(function(resolve, reject) {
-          cb = (err) => err ? reject(err) : resolve();
+          cb = (err2) => err2 ? reject(err2) : resolve();
         });
       }
       const doEnd = function() {
@@ -5204,18 +5204,18 @@ var require_client2 = __commonJS({
         }
         queries.push(pipelineEntry);
       }
-      this.native.pipeline(queries, function(err, results) {
+      this.native.pipeline(queries, function(err2, results) {
         self._pipelineInFlight = false;
-        if (err) {
+        if (err2) {
           self._connected = false;
           self._queryable = false;
           for (let i = 0; i < nativeQueries.length; i++) {
             const q = nativeQueries[i];
             q.native = self.native;
-            q.handleError(err);
+            q.handleError(err2);
           }
-          self._errorAllQueries(err);
-          self.emit("error", err);
+          self._errorAllQueries(err2);
+          self.emit("error", err2);
           self.emit("end");
           return;
         }
@@ -5329,9 +5329,9 @@ var require_lib2 = __commonJS({
         let native = null;
         try {
           native = new PG(require_native());
-        } catch (err) {
-          if (err.code !== "MODULE_NOT_FOUND") {
-            throw err;
+        } catch (err2) {
+          if (err2.code !== "MODULE_NOT_FOUND") {
+            throw err2;
           }
         }
         Object.defineProperty(module2.exports, "native", {
@@ -6042,9 +6042,9 @@ var require_helpers = __commonJS({
       try {
         return JSON.parse(str);
       } catch (_err) {
-        const err = _err;
-        err.message += ` (input: ${str})`;
-        throw err;
+        const err2 = _err;
+        err2.message += ` (input: ${str})`;
+        throw err2;
       }
     }
     exports2.json = json3;
@@ -6177,15 +6177,15 @@ var require_dist2 = __commonJS({
           if (socket instanceof http2.Agent) {
             try {
               return socket.addRequest(req, connectOpts);
-            } catch (err) {
-              return cb(err);
+            } catch (err2) {
+              return cb(err2);
             }
           }
           this[INTERNAL].currentSocket = socket;
           super.createSocket(req, options, cb);
-        }, (err) => {
+        }, (err2) => {
           this.decrementSockets(name, fakeSocket);
-          cb(err);
+          cb(err2);
         });
       }
       createConnection() {
@@ -6249,10 +6249,10 @@ var require_parse_proxy_response = __commonJS({
           debug("onend");
           reject(new Error("Proxy connection ended before receiving CONNECT response"));
         }
-        function onerror(err) {
+        function onerror(err2) {
           cleanup();
-          debug("onerror %o", err);
-          reject(err);
+          debug("onerror %o", err2);
+          reject(err2);
         }
         function ondata(b) {
           buffers.push(b);
@@ -7149,7 +7149,7 @@ function fromNodeStream(stream) {
   return __asyncGenerator(this, arguments, function* fromNodeStream_1() {
     const events = [];
     let event = "error";
-    let done = false, err = null;
+    let done = false, err2 = null;
     let cmd, size, bufferLength = 0;
     let buffers = [], buffer2;
     function byteRange() {
@@ -7169,7 +7169,7 @@ function fromNodeStream(stream) {
       events[1] = onEvent(stream, "error");
       do {
         events[2] = onEvent(stream, "readable");
-        [event, err] = yield __await(Promise.race(events.map((x) => x[2])));
+        [event, err2] = yield __await(Promise.race(events.map((x) => x[2])));
         if (event === "error") {
           break;
         }
@@ -7194,10 +7194,10 @@ function fromNodeStream(stream) {
         }
       } while (!done);
     } finally {
-      yield __await(cleanup(events, event === "error" ? err : null));
+      yield __await(cleanup(events, event === "error" ? err2 : null));
     }
     return yield __await(null);
-    function cleanup(events2, err2) {
+    function cleanup(events2, err3) {
       buffer2 = buffers = null;
       return new Promise((resolve, reject) => {
         for (const [evt, fn] of events2) {
@@ -7205,12 +7205,12 @@ function fromNodeStream(stream) {
         }
         try {
           const destroy2 = stream["destroy"];
-          destroy2 && destroy2.call(stream, err2);
-          err2 = void 0;
+          destroy2 && destroy2.call(stream, err3);
+          err3 = void 0;
         } catch (e) {
-          err2 = e || err2;
+          err3 = e || err3;
         } finally {
-          err2 != null ? reject(err2) : resolve();
+          err3 != null ? reject(err3) : resolve();
         }
       });
     }
@@ -10249,8 +10249,8 @@ function bigNumToNumber(bn, scale) {
     const remainder = negative ? -(number % denominator) : number % denominator;
     const integerPart = bigIntToNumber(quotient);
     const fractionPart = `${remainder}`.padStart(scale, "0");
-    const sign = negative && integerPart === 0 ? "-" : "";
-    return +`${sign}${integerPart}.${fractionPart}`;
+    const sign2 = negative && integerPart === 0 ? "-" : "";
+    return +`${sign2}${integerPart}.${fractionPart}`;
   }
   return bigIntToNumber(number);
 }
@@ -11637,21 +11637,21 @@ __export(math_exports, {
 function uint16ToFloat64(h) {
   const expo = (h & 31744) >> 10;
   const sigf = (h & 1023) / 1024;
-  const sign = Math.pow(-1, (h & 32768) >> 15);
+  const sign2 = Math.pow(-1, (h & 32768) >> 15);
   switch (expo) {
     case 31:
-      return sign * (sigf ? Number.NaN : 1 / 0);
+      return sign2 * (sigf ? Number.NaN : 1 / 0);
     case 0:
-      return sign * (sigf ? 6103515625e-14 * sigf : 0);
+      return sign2 * (sigf ? 6103515625e-14 * sigf : 0);
   }
-  return sign * Math.pow(2, expo - 15) * (1 + sigf);
+  return sign2 * Math.pow(2, expo - 15) * (1 + sigf);
 }
 function float64ToUint16(d) {
   if (d !== d) {
     return 32256;
   }
   f64[0] = d;
-  const sign = (u32[1] & 2147483648) >> 16 & 65535;
+  const sign2 = (u32[1] & 2147483648) >> 16 & 65535;
   let expo = u32[1] & 2146435072, sigf = 0;
   if (expo >= 1089470464) {
     if (u32[0] > 0) {
@@ -11668,7 +11668,7 @@ function float64ToUint16(d) {
     expo = expo - 1056964608 >> 10;
     sigf = (u32[1] & 1048575) + 512 >> 10;
   }
-  return sign | expo | sigf & 65535;
+  return sign2 | expo | sigf & 65535;
 }
 var f64, u32;
 var init_math = __esm({
@@ -11749,7 +11749,7 @@ var init_set = __esm({
       return buffers;
     };
     setBinaryViewBytes = (data, index, bytes) => {
-      var _a5, _b2, _c2, _d2;
+      var _a6, _b3, _c2, _d2;
       const views = data.values;
       if (!views) {
         throw new Error("BinaryView data is missing view buffer");
@@ -11768,7 +11768,7 @@ var init_set = __esm({
         views.set(bytes, viewOffset + BinaryView2.INLINE_OFFSET);
         return;
       }
-      const prefix2 = ((_a5 = bytes[0]) !== null && _a5 !== void 0 ? _a5 : 0) | ((_b2 = bytes[1]) !== null && _b2 !== void 0 ? _b2 : 0) << 8 | ((_c2 = bytes[2]) !== null && _c2 !== void 0 ? _c2 : 0) << 16 | ((_d2 = bytes[3]) !== null && _d2 !== void 0 ? _d2 : 0) << 24;
+      const prefix2 = ((_a6 = bytes[0]) !== null && _a6 !== void 0 ? _a6 : 0) | ((_b3 = bytes[1]) !== null && _b3 !== void 0 ? _b3 : 0) << 8 | ((_c2 = bytes[2]) !== null && _c2 !== void 0 ? _c2 : 0) << 16 | ((_d2 = bytes[3]) !== null && _d2 !== void 0 ? _d2 : 0) << 24;
       view.setUint32(BinaryView2.INLINE_OFFSET, prefix2 >>> 0, true);
       const buffers = ensureWritableVariadicBuffers(data);
       const copy = bytes.slice();
@@ -11890,8 +11890,8 @@ var init_set = __esm({
       instance.visit(child, index, value);
     };
     setDictionary = (data, index, value) => {
-      var _a5;
-      (_a5 = data.dictionary) === null || _a5 === void 0 ? void 0 : _a5.set(data.values[index], value);
+      var _a6;
+      (_a6 = data.dictionary) === null || _a6 === void 0 ? void 0 : _a6.set(data.values[index], value);
     };
     setIntervalValue = (data, index, value) => {
       switch (data.type.unit) {
@@ -12167,7 +12167,7 @@ var init_get = __esm({
     getFixedSizeBinary = ({ stride, values }, index) => values.subarray(stride * index, stride * (index + 1));
     getBinary = ({ values, valueOffsets }, index) => getVariableWidthBytes(values, valueOffsets, index);
     getBinaryViewBytes = (data, index) => {
-      var _a5;
+      var _a6;
       const values = data.values;
       if (!values) {
         throw new Error("BinaryView data is missing view buffer");
@@ -12191,7 +12191,7 @@ var init_get = __esm({
       }
       const bufferIndex = view.getInt32(8, true);
       const offset = view.getInt32(12, true);
-      const variadicBuffer = (_a5 = data.variadicBuffers) === null || _a5 === void 0 ? void 0 : _a5[bufferIndex];
+      const variadicBuffer = (_a6 = data.variadicBuffers) === null || _a6 === void 0 ? void 0 : _a6[bufferIndex];
       if (!variadicBuffer) {
         throw new Error(`BinaryView variadic buffer ${bufferIndex} is missing`);
       }
@@ -12275,8 +12275,8 @@ var init_get = __esm({
       return instance2.visit(child, index);
     };
     getDictionary = (data, index) => {
-      var _a5;
-      return (_a5 = data.dictionary) === null || _a5 === void 0 ? void 0 : _a5.get(data.values[index]);
+      var _a6;
+      return (_a6 = data.dictionary) === null || _a6 === void 0 ? void 0 : _a6.get(data.values[index]);
     };
     getInterval = (data, index) => data.type.unit === IntervalUnit.MONTH_DAY_NANO ? getIntervalMonthDayNano(data, index) : data.type.unit === IntervalUnit.DAY_TIME ? getIntervalDayTime(data, index) : getIntervalYearMonth(data, index);
     getIntervalDayTime = ({ values }, index) => values.subarray(2 * index, 2 * (index + 1));
@@ -12828,8 +12828,8 @@ var init_data = __esm({
         nullBitmap && (byteLength += nullBitmap.byteLength);
         typeIds && (byteLength += typeIds.byteLength);
         byteLength += this.variadicBuffers.reduce((size, data) => {
-          var _a5;
-          return size + ((_a5 = data === null || data === void 0 ? void 0 : data.byteLength) !== null && _a5 !== void 0 ? _a5 : 0);
+          var _a6;
+          return size + ((_a6 = data === null || data === void 0 ? void 0 : data.byteLength) !== null && _a6 !== void 0 ? _a6 : 0);
         }, 0);
         return this.children.reduce((byteLength2, child) => byteLength2 + child.byteLength, byteLength);
       }
@@ -12848,7 +12848,7 @@ var init_data = __esm({
         return nullCount;
       }
       constructor(type, offset, length, nullCount, buffers, children = [], dictionary, variadicBuffers = []) {
-        var _a5;
+        var _a6;
         this.type = type;
         this.children = children;
         this.dictionary = dictionary;
@@ -12873,7 +12873,7 @@ var init_data = __esm({
           }
           this.variadicBuffers = variadicBuffers;
         }
-        (_a5 = this.variadicBuffers) !== null && _a5 !== void 0 ? _a5 : this.variadicBuffers = [];
+        (_a6 = this.variadicBuffers) !== null && _a6 !== void 0 ? _a6 : this.variadicBuffers = [];
       }
       getValid(index) {
         const { type } = this;
@@ -13024,12 +13024,12 @@ var init_data = __esm({
         return new Data(type, offset, length, nullCount, [valueOffsets, data, nullBitmap]);
       }
       visitUtf8View(props) {
-        var _a5;
+        var _a6;
         const { ["type"]: type, ["offset"]: offset = 0 } = props;
         const views = toArrayBufferView(type.ArrayType, props["views"]);
         const nullBitmap = toUint8Array(props["nullBitmap"]);
         const variadicBuffers = (props["variadicBuffers"] || []).map((buffer2) => toUint8Array(buffer2));
-        const length = (_a5 = props["length"]) !== null && _a5 !== void 0 ? _a5 : Math.trunc(views.length / Utf8View2.ELEMENT_WIDTH);
+        const length = (_a6 = props["length"]) !== null && _a6 !== void 0 ? _a6 : Math.trunc(views.length / Utf8View2.ELEMENT_WIDTH);
         const nullCount = props["nullBitmap"] ? -1 : 0;
         return new Data(type, offset, length, nullCount, [void 0, views, nullBitmap], [], void 0, variadicBuffers);
       }
@@ -13050,12 +13050,12 @@ var init_data = __esm({
         return new Data(type, offset, length, nullCount, [valueOffsets, data, nullBitmap]);
       }
       visitBinaryView(props) {
-        var _a5;
+        var _a6;
         const { ["type"]: type, ["offset"]: offset = 0 } = props;
         const views = toArrayBufferView(type.ArrayType, props["views"]);
         const nullBitmap = toUint8Array(props["nullBitmap"]);
         const variadicBuffers = (props["variadicBuffers"] || []).map((buffer2) => toUint8Array(buffer2));
-        const length = (_a5 = props["length"]) !== null && _a5 !== void 0 ? _a5 : Math.trunc(views.length / BinaryView2.ELEMENT_WIDTH);
+        const length = (_a6 = props["length"]) !== null && _a6 !== void 0 ? _a6 : Math.trunc(views.length / BinaryView2.ELEMENT_WIDTH);
         const nullCount = props["nullBitmap"] ? -1 : 0;
         return new Data(type, offset, length, nullCount, [void 0, views, nullBitmap], [], void 0, variadicBuffers);
       }
@@ -13606,12 +13606,12 @@ var init_vector2 = __esm({
         return (x === null || x === void 0 ? void 0 : x[kVectorSymbol]) === true;
       }
       constructor(input) {
-        var _b2, _c2, _d2;
+        var _b3, _c2, _d2;
         const data = input[0] instanceof _Vector ? input.flatMap((x) => x.data) : input;
         if (data.length === 0 || data.some((x) => !(x instanceof Data))) {
           throw new TypeError("Vector constructor expects an Array of Data instances.");
         }
-        const type = (_b2 = data[0]) === null || _b2 === void 0 ? void 0 : _b2.type;
+        const type = (_b3 = data[0]) === null || _b3 === void 0 ? void 0 : _b3.type;
         switch (data.length) {
           case 0:
             this._offsets = [0];
@@ -13789,8 +13789,8 @@ var init_vector2 = __esm({
        * @param name The name of the child to retrieve.
        */
       getChild(name) {
-        var _b2;
-        return this.getChildAt((_b2 = this.type.children) === null || _b2 === void 0 ? void 0 : _b2.findIndex((f) => f.name === name));
+        var _b3;
+        return this.getChildAt((_b3 = this.type.children) === null || _b3 === void 0 ? void 0 : _b3.findIndex((f) => f.name === name));
       }
       /**
        * Returns a child Vector by index, or null if this Vector has no child at the supplied index.
@@ -14281,10 +14281,10 @@ var init_builder = __esm({
        * @returns {this} The cleared `Builder` instance.
        */
       clear() {
-        var _a5, _b2, _c2, _d2;
+        var _a6, _b3, _c2, _d2;
         this.length = 0;
-        (_a5 = this._nulls) === null || _a5 === void 0 ? void 0 : _a5.clear();
-        (_b2 = this._values) === null || _b2 === void 0 ? void 0 : _b2.clear();
+        (_a6 = this._nulls) === null || _a6 === void 0 ? void 0 : _a6.clear();
+        (_b3 = this._values) === null || _b3 === void 0 ? void 0 : _b3.clear();
         (_c2 = this._offsets) === null || _c2 === void 0 ? void 0 : _c2.clear();
         (_d2 = this._typeIds) === null || _d2 === void 0 ? void 0 : _d2.clear();
         for (const child of this.children)
@@ -15952,11 +15952,11 @@ var init_stream = __esm({
       }
       toUint8Array(sync = false) {
         return sync ? joinUint8Arrays(this._values)[0] : (() => __awaiter(this, void 0, void 0, function* () {
-          var _a5, e_1, _b2, _c2;
+          var _a6, e_1, _b3, _c2;
           const buffers = [];
           let byteLength = 0;
           try {
-            for (var _d2 = true, _e2 = __asyncValues(this), _f2; _f2 = yield _e2.next(), _a5 = _f2.done, !_a5; _d2 = true) {
+            for (var _d2 = true, _e2 = __asyncValues(this), _f2; _f2 = yield _e2.next(), _a6 = _f2.done, !_a6; _d2 = true) {
               _c2 = _f2.value;
               _d2 = false;
               const chunk = _c2;
@@ -15967,7 +15967,7 @@ var init_stream = __esm({
             e_1 = { error: e_1_1 };
           } finally {
             try {
-              if (!_d2 && !_a5 && (_b2 = _e2.return)) yield _b2.call(_e2);
+              if (!_d2 && !_a6 && (_b3 = _e2.return)) yield _b3.call(_e2);
             } finally {
               if (e_1) throw e_1.error;
             }
@@ -16578,24 +16578,24 @@ __export(interval_exports, {
   toIntervalMonthDayNanoObjects: () => toIntervalMonthDayNanoObjects
 });
 function toIntervalDayTimeInt32Array(objects) {
-  var _a5, _b2;
+  var _a6, _b3;
   const length = objects.length;
   const array = new Int32Array(length * 2);
   for (let oi = 0, ai = 0; oi < length; oi++) {
     const interval = objects[oi];
-    array[ai++] = (_a5 = interval["days"]) !== null && _a5 !== void 0 ? _a5 : 0;
-    array[ai++] = (_b2 = interval["milliseconds"]) !== null && _b2 !== void 0 ? _b2 : 0;
+    array[ai++] = (_a6 = interval["days"]) !== null && _a6 !== void 0 ? _a6 : 0;
+    array[ai++] = (_b3 = interval["milliseconds"]) !== null && _b3 !== void 0 ? _b3 : 0;
   }
   return array;
 }
 function toIntervalMonthDayNanoInt32Array(objects) {
-  var _a5, _b2;
+  var _a6, _b3;
   const length = objects.length;
   const data = new Int32Array(length * 4);
   for (let oi = 0, ai = 0; oi < length; oi++) {
     const interval = objects[oi];
-    data[ai++] = (_a5 = interval["months"]) !== null && _a5 !== void 0 ? _a5 : 0;
-    data[ai++] = (_b2 = interval["days"]) !== null && _b2 !== void 0 ? _b2 : 0;
+    data[ai++] = (_a6 = interval["months"]) !== null && _a6 !== void 0 ? _a6 : 0;
+    data[ai++] = (_b3 = interval["days"]) !== null && _b3 !== void 0 ? _b3 : 0;
     const nanoseconds = interval["nanoseconds"];
     if (nanoseconds) {
       const ns = BigInt(nanoseconds);
@@ -16837,8 +16837,8 @@ var init_vectorloader = __esm({
         return Array.from({ length }, () => this.readData(null));
       }
       nextVariadicBufferCount() {
-        var _a5;
-        return (_a5 = this.variadicBufferCounts[++this.variadicBufferIndex]) !== null && _a5 !== void 0 ? _a5 : 0;
+        var _a6;
+        return (_a6 = this.variadicBufferCounts[++this.variadicBufferIndex]) !== null && _a6 !== void 0 ? _a6 : 0;
       }
       readDictionary(type) {
         return this.dictionaries.get(type.id);
@@ -18226,11 +18226,11 @@ function builderThroughAsyncIterable(options) {
   const sizeProperty = queueingStrategy !== "bytes" ? "length" : "byteLength";
   return function(source) {
     return __asyncGenerator(this, arguments, function* () {
-      var _a5, e_1, _b2, _c2;
+      var _a6, e_1, _b3, _c2;
       let numChunks = 0;
       const builder = makeBuilder(options);
       try {
-        for (var _d2 = true, source_1 = __asyncValues(source), source_1_1; source_1_1 = yield __await(source_1.next()), _a5 = source_1_1.done, !_a5; _d2 = true) {
+        for (var _d2 = true, source_1 = __asyncValues(source), source_1_1; source_1_1 = yield __await(source_1.next()), _a6 = source_1_1.done, !_a6; _d2 = true) {
           _c2 = source_1_1.value;
           _d2 = false;
           const value = _c2;
@@ -18242,7 +18242,7 @@ function builderThroughAsyncIterable(options) {
         e_1 = { error: e_1_1 };
       } finally {
         try {
-          if (!_d2 && !_a5 && (_b2 = source_1.return)) yield __await(_b2.call(source_1));
+          if (!_d2 && !_a6 && (_b3 = source_1.return)) yield __await(_b3.call(source_1));
         } finally {
           if (e_1) throw e_1.error;
         }
@@ -18302,7 +18302,7 @@ function uniformlyDistributeChunksAcrossRecordBatches(schema, cols) {
   ];
 }
 function distributeChildren(fields, batchLength, children, columns, memo) {
-  var _a5;
+  var _a6;
   const nullBitmapSize = (batchLength + 63 & ~63) >> 3;
   for (let i = -1, n = columns.length; ++i < n; ) {
     const child = children[i];
@@ -18317,7 +18317,7 @@ function distributeChildren(fields, batchLength, children, columns, memo) {
     } else {
       const field = fields[i];
       fields[i] = field.clone({ nullable: true });
-      children[i] = (_a5 = child === null || child === void 0 ? void 0 : child._changeLengthAndBackfillNullBitmap(batchLength)) !== null && _a5 !== void 0 ? _a5 : makeData({
+      children[i] = (_a6 = child === null || child === void 0 ? void 0 : child._changeLengthAndBackfillNullBitmap(batchLength)) !== null && _a6 !== void 0 ? _a6 : makeData({
         type: field.type,
         length: batchLength,
         nullCount: batchLength,
@@ -18381,7 +18381,7 @@ var init_table = __esm({
         return (x === null || x === void 0 ? void 0 : x[kTableSymbol]) === true;
       }
       constructor(...args) {
-        var _b2, _c2;
+        var _b3, _c2;
         if (args.length === 0) {
           this.batches = [];
           this.schema = new Schema2([]);
@@ -18421,7 +18421,7 @@ var init_table = __esm({
           return [];
         };
         const batches = args.flatMap((v) => unwrap(v));
-        schema = (_c2 = schema !== null && schema !== void 0 ? schema : (_b2 = batches[0]) === null || _b2 === void 0 ? void 0 : _b2.schema) !== null && _c2 !== void 0 ? _c2 : new Schema2([]);
+        schema = (_c2 = schema !== null && schema !== void 0 ? schema : (_b3 = batches[0]) === null || _b3 === void 0 ? void 0 : _b3.schema) !== null && _c2 !== void 0 ? _c2 : new Schema2([]);
         if (!(schema instanceof Schema2)) {
           throw new TypeError("Table constructor expects a [Schema, RecordBatch[]] pair.");
         }
@@ -18591,8 +18591,8 @@ var init_table = __esm({
        * @returns A new Table with the supplied child for the specified name.
        */
       setChild(name, child) {
-        var _b2;
-        return this.setChildAt((_b2 = this.schema.fields) === null || _b2 === void 0 ? void 0 : _b2.findIndex((f) => f.name === name), child);
+        var _b3;
+        return this.setChildAt((_b3 = this.schema.fields) === null || _b3 === void 0 ? void 0 : _b3.findIndex((f) => f.name === name), child);
       }
       setChildAt(index, child) {
         let schema = this.schema;
@@ -18669,8 +18669,8 @@ var init_table = __esm({
 });
 
 // node_modules/apache-arrow/recordbatch.mjs
-function ensureSameLengthData(schema, chunks, maxLength = chunks.reduce((max, col) => Math.max(max, col.length), 0)) {
-  var _b2;
+function ensureSameLengthData(schema, chunks, maxLength = chunks.reduce((max2, col) => Math.max(max2, col.length), 0)) {
+  var _b3;
   const fields = [...schema.fields];
   const children = [...chunks];
   const nullBitmapSize = (maxLength + 63 & ~63) >> 3;
@@ -18678,7 +18678,7 @@ function ensureSameLengthData(schema, chunks, maxLength = chunks.reduce((max, co
     const chunk = chunks[idx];
     if (!chunk || chunk.length !== maxLength) {
       fields[idx] = field.clone({ nullable: true });
-      children[idx] = (_b2 = chunk === null || chunk === void 0 ? void 0 : chunk._changeLengthAndBackfillNullBitmap(maxLength)) !== null && _b2 !== void 0 ? _b2 : makeData({
+      children[idx] = (_b3 = chunk === null || chunk === void 0 ? void 0 : chunk._changeLengthAndBackfillNullBitmap(maxLength)) !== null && _b3 !== void 0 ? _b3 : makeData({
         type: field.type,
         length: maxLength,
         nullCount: maxLength,
@@ -18692,8 +18692,8 @@ function ensureSameLengthData(schema, chunks, maxLength = chunks.reduce((max, co
   ];
 }
 function collectDictionaries(fields, children, dictionaries = /* @__PURE__ */ new Map()) {
-  var _b2, _c2;
-  if (((_b2 = fields === null || fields === void 0 ? void 0 : fields.length) !== null && _b2 !== void 0 ? _b2 : 0) > 0 && (fields === null || fields === void 0 ? void 0 : fields.length) === (children === null || children === void 0 ? void 0 : children.length)) {
+  var _b3, _c2;
+  if (((_b3 = fields === null || fields === void 0 ? void 0 : fields.length) !== null && _b3 !== void 0 ? _b3 : 0) > 0 && (fields === null || fields === void 0 ? void 0 : fields.length) === (children === null || children === void 0 ? void 0 : children.length)) {
     for (let i = -1, n = fields.length; ++i < n; ) {
       const { type } = fields[i];
       const data = children[i];
@@ -18880,8 +18880,8 @@ var init_recordbatch2 = __esm({
        * @param name The name of the child to retrieve.
        */
       getChild(name) {
-        var _b2;
-        return this.getChildAt((_b2 = this.schema.fields) === null || _b2 === void 0 ? void 0 : _b2.findIndex((f) => f.name === name));
+        var _b3;
+        return this.getChildAt((_b3 = this.schema.fields) === null || _b3 === void 0 ? void 0 : _b3.findIndex((f) => f.name === name));
       }
       /**
        * Returns a child Vector by index, or null if this Vector has no child at the supplied index.
@@ -18899,8 +18899,8 @@ var init_recordbatch2 = __esm({
        * @returns A new RecordBatch with the new child for the specified name.
        */
       setChild(name, child) {
-        var _b2;
-        return this.setChildAt((_b2 = this.schema.fields) === null || _b2 === void 0 ? void 0 : _b2.findIndex((f) => f.name === name), child);
+        var _b3;
+        return this.setChildAt((_b3 = this.schema.fields) === null || _b3 === void 0 ? void 0 : _b3.findIndex((f) => f.name === name), child);
       }
       setChildAt(index, child) {
         let schema = this.schema;
@@ -19316,8 +19316,8 @@ var init_registry = __esm({
         this.registry[compression] = codec;
       }
       get(compression) {
-        var _a5;
-        return ((_a5 = this.registry) === null || _a5 === void 0 ? void 0 : _a5[compression]) || null;
+        var _a6;
+        return ((_a6 = this.registry) === null || _a6 === void 0 ? void 0 : _a6[compression]) || null;
       }
     };
     compressionRegistry = new _CompressionRegistry();
@@ -19535,7 +19535,7 @@ var init_reader = __esm({
         return this._impl[Symbol.iterator]();
       }
       [Symbol.asyncIterator]() {
-        return __asyncGenerator(this, arguments, function* _a5() {
+        return __asyncGenerator(this, arguments, function* _a6() {
           yield __await(yield* __asyncDelegator(__asyncValues(this[Symbol.iterator]())));
         });
       }
@@ -19547,10 +19547,10 @@ var init_reader = __esm({
       }
       readAll() {
         return __awaiter(this, void 0, void 0, function* () {
-          var _a5, e_1, _b2, _c2;
+          var _a6, e_1, _b3, _c2;
           const batches = new Array();
           try {
-            for (var _d2 = true, _e2 = __asyncValues(this), _f2; _f2 = yield _e2.next(), _a5 = _f2.done, !_a5; _d2 = true) {
+            for (var _d2 = true, _e2 = __asyncValues(this), _f2; _f2 = yield _e2.next(), _a6 = _f2.done, !_a6; _d2 = true) {
               _c2 = _f2.value;
               _d2 = false;
               const batch = _c2;
@@ -19560,7 +19560,7 @@ var init_reader = __esm({
             e_1 = { error: e_1_1 };
           } finally {
             try {
-              if (!_d2 && !_a5 && (_b2 = _e2.return)) yield _b2.call(_e2);
+              if (!_d2 && !_a6 && (_b3 = _e2.return)) yield _b3.call(_e2);
             } finally {
               if (e_1) throw e_1.error;
             }
@@ -19880,14 +19880,14 @@ var init_reader = __esm({
         return super.open(options);
       }
       readRecordBatch(index) {
-        var _a5;
+        var _a6;
         if (this.closed) {
           return null;
         }
         if (!this._footer) {
           this.open();
         }
-        const block = (_a5 = this._footer) === null || _a5 === void 0 ? void 0 : _a5.getRecordBatch(index);
+        const block = (_a6 = this._footer) === null || _a6 === void 0 ? void 0 : _a6.getRecordBatch(index);
         if (block && this._handle.seek(block.offset)) {
           const message2 = this._reader.readMessage(MessageHeader.RecordBatch);
           if (message2 === null || message2 === void 0 ? void 0 : message2.isRecordBatch()) {
@@ -19900,8 +19900,8 @@ var init_reader = __esm({
         return null;
       }
       _readDictionaryBatch(index) {
-        var _a5;
-        const block = (_a5 = this._footer) === null || _a5 === void 0 ? void 0 : _a5.getDictionaryBatch(index);
+        var _a6;
+        const block = (_a6 = this._footer) === null || _a6 === void 0 ? void 0 : _a6.getDictionaryBatch(index);
         if (block && this._handle.seek(block.offset)) {
           const message2 = this._reader.readMessage(MessageHeader.DictionaryBatch);
           if (message2 === null || message2 === void 0 ? void 0 : message2.isDictionaryBatch()) {
@@ -19920,12 +19920,12 @@ var init_reader = __esm({
         return Footer_.decode(buffer2);
       }
       _readNextMessageAndValidate(type) {
-        var _a5;
+        var _a6;
         if (!this._footer) {
           this.open();
         }
         if (this._footer && this._recordBatchIndex < this.numRecordBatches) {
-          const block = (_a5 = this._footer) === null || _a5 === void 0 ? void 0 : _a5.getRecordBatch(this._recordBatchIndex);
+          const block = (_a6 = this._footer) === null || _a6 === void 0 ? void 0 : _a6.getRecordBatch(this._recordBatchIndex);
           if (block && this._handle.seek(block.offset)) {
             return this._reader.readMessage(type);
           }
@@ -19970,14 +19970,14 @@ var init_reader = __esm({
       }
       readRecordBatch(index) {
         return __awaiter(this, void 0, void 0, function* () {
-          var _a5;
+          var _a6;
           if (this.closed) {
             return null;
           }
           if (!this._footer) {
             yield this.open();
           }
-          const block = (_a5 = this._footer) === null || _a5 === void 0 ? void 0 : _a5.getRecordBatch(index);
+          const block = (_a6 = this._footer) === null || _a6 === void 0 ? void 0 : _a6.getRecordBatch(index);
           if (block && (yield this._handle.seek(block.offset))) {
             const message2 = yield this._reader.readMessage(MessageHeader.RecordBatch);
             if (message2 === null || message2 === void 0 ? void 0 : message2.isRecordBatch()) {
@@ -19992,8 +19992,8 @@ var init_reader = __esm({
       }
       _readDictionaryBatch(index) {
         return __awaiter(this, void 0, void 0, function* () {
-          var _a5;
-          const block = (_a5 = this._footer) === null || _a5 === void 0 ? void 0 : _a5.getDictionaryBatch(index);
+          var _a6;
+          const block = (_a6 = this._footer) === null || _a6 === void 0 ? void 0 : _a6.getDictionaryBatch(index);
           if (block && (yield this._handle.seek(block.offset))) {
             const message2 = yield this._reader.readMessage(MessageHeader.DictionaryBatch);
             if (message2 === null || message2 === void 0 ? void 0 : message2.isDictionaryBatch()) {
@@ -20050,7 +20050,7 @@ function addBuffer(values) {
   return this;
 }
 function assembleUnion(data) {
-  var _a5;
+  var _a6;
   const { type, length, typeIds, valueOffsets } = data;
   addBuffer.call(this, typeIds);
   if (type.mode === UnionMode.Sparse) {
@@ -20071,7 +20071,7 @@ function assembleUnion(data) {
           shift = childOffsets[typeId] = valueOffsets[index];
         }
         shiftedOffsets[index] = valueOffsets[index] - shift;
-        childLengths[typeId] = ((_a5 = childLengths[typeId]) !== null && _a5 !== void 0 ? _a5 : 0) + 1;
+        childLengths[typeId] = ((_a6 = childLengths[typeId]) !== null && _a6 !== void 0 ? _a6 : 0) + 1;
       }
       addBuffer.call(this, shiftedOffsets);
       this.visitMany(data.children.map((child, childIndex) => {
@@ -20503,12 +20503,12 @@ function writeAll(writer, input) {
 }
 function writeAllAsync(writer, batches) {
   return __awaiter(this, void 0, void 0, function* () {
-    var _a5, batches_1, batches_1_1;
-    var _b2, e_1, _c2, _d2;
+    var _a6, batches_1, batches_1_1;
+    var _b3, e_1, _c2, _d2;
     try {
-      for (_a5 = true, batches_1 = __asyncValues(batches); batches_1_1 = yield batches_1.next(), _b2 = batches_1_1.done, !_b2; _a5 = true) {
+      for (_a6 = true, batches_1 = __asyncValues(batches); batches_1_1 = yield batches_1.next(), _b3 = batches_1_1.done, !_b3; _a6 = true) {
         _d2 = batches_1_1.value;
-        _a5 = false;
+        _a6 = false;
         const batch = _d2;
         writer.write(batch);
       }
@@ -20516,7 +20516,7 @@ function writeAllAsync(writer, batches) {
       e_1 = { error: e_1_1 };
     } finally {
       try {
-        if (!_a5 && !_b2 && (_c2 = batches_1.return)) yield _c2.call(batches_1);
+        if (!_a6 && !_b3 && (_c2 = batches_1.return)) yield _c2.call(batches_1);
       } finally {
         if (e_1) throw e_1.error;
       }
@@ -20831,11 +20831,11 @@ var init_writer = __esm({
         return this;
       }
       _writeDictionaries(batch) {
-        var _a5, _b2;
+        var _a6, _b3;
         for (const [id2, dictionary] of batch.dictionaries) {
-          const chunks = (_a5 = dictionary === null || dictionary === void 0 ? void 0 : dictionary.data) !== null && _a5 !== void 0 ? _a5 : [];
+          const chunks = (_a6 = dictionary === null || dictionary === void 0 ? void 0 : dictionary.data) !== null && _a6 !== void 0 ? _a6 : [];
           const prevDictionary = this._seenDictionaries.get(id2);
-          const offset = (_b2 = this._dictionaryDeltaOffsets.get(id2)) !== null && _b2 !== void 0 ? _b2 : 0;
+          const offset = (_b3 = this._dictionaryDeltaOffsets.get(id2)) !== null && _b3 !== void 0 ? _b3 : 0;
           if (!prevDictionary || prevDictionary.data[0] !== chunks[0]) {
             for (const [index, chunk] of chunks.entries())
               this._writeDictionaryBatch(chunk, id2, index > 0);
@@ -21095,9 +21095,9 @@ var init_builder2 = __esm({
         cb && cb();
         return result;
       }
-      _destroy(err, cb) {
+      _destroy(err2, cb) {
         this._builder.clear();
-        cb && cb(err);
+        cb && cb(err2);
       }
       _maybeFlush(builder, size) {
         if (this._getSize(builder) >= size) {
@@ -21163,10 +21163,10 @@ var init_reader2 = __esm({
           }))();
         }
       }
-      _destroy(err, cb) {
+      _destroy(err2, cb) {
         const aq = this._asyncQueue;
         if (aq) {
-          err ? aq.abort(err) : aq.close();
+          err2 ? aq.abort(err2) : aq.close();
         }
         cb(this._asyncQueue = this._reader = null);
       }
@@ -21230,10 +21230,10 @@ var init_writer2 = __esm({
           }))();
         }
       }
-      _destroy(err, cb) {
+      _destroy(err2, cb) {
         const writer = this._writer;
         if (writer) {
-          err ? writer.abort(err) : writer.close();
+          err2 ? writer.abort(err2) : writer.close();
         }
         cb(this._reader = this._writer = null);
       }
@@ -21428,12 +21428,12 @@ var init_builder3 = __esm({
       }
     };
     chunkLength = (chunk) => {
-      var _a5;
-      return (_a5 = chunk === null || chunk === void 0 ? void 0 : chunk.length) !== null && _a5 !== void 0 ? _a5 : 0;
+      var _a6;
+      return (_a6 = chunk === null || chunk === void 0 ? void 0 : chunk.length) !== null && _a6 !== void 0 ? _a6 : 0;
     };
     chunkByteLength = (chunk) => {
-      var _a5;
-      return (_a5 = chunk === null || chunk === void 0 ? void 0 : chunk.byteLength) !== null && _a5 !== void 0 ? _a5 : 0;
+      var _a6;
+      return (_a6 = chunk === null || chunk === void 0 ? void 0 : chunk.byteLength) !== null && _a6 !== void 0 ? _a6 : 0;
     };
   }
 });
@@ -22184,10 +22184,10 @@ var extendStatics, __assign;
 var init_tslib_es62 = __esm({
   "node_modules/tslib/tslib.es6.js"() {
     extendStatics = function(d, b) {
-      extendStatics = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(d2, b2) {
-        d2.__proto__ = b2;
-      } || function(d2, b2) {
-        for (var p in b2) if (b2.hasOwnProperty(p)) d2[p] = b2[p];
+      extendStatics = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(d2, b3) {
+        d2.__proto__ = b3;
+      } || function(d2, b3) {
+        for (var p in b3) if (b3.hasOwnProperty(p)) d2[p] = b3[p];
       };
       return extendStatics(d, b);
     };
@@ -22353,7 +22353,7 @@ var require_strings = __commonJS({
     exports2.charSplit = function(text2) {
       var chars = [];
       for (var idx = 0, len = text2.length; idx < len; ) {
-        var _a5 = exports2.charAtIndex(text2, idx), c = _a5[0], cLen = _a5[1];
+        var _a6 = exports2.charAtIndex(text2, idx), c = _a6[0], cLen = _a6[1];
         chars.push(c);
         idx += cLen;
       }
@@ -22404,13 +22404,13 @@ var require_strings = __commonJS({
       var match = dateStr.match(dateRegex);
       if (!match)
         return void 0;
-      var year = match[1], _a5 = match[2], month = _a5 === void 0 ? "01" : _a5, _b2 = match[3], day = _b2 === void 0 ? "01" : _b2, _c2 = match[4], hours = _c2 === void 0 ? "00" : _c2, _d2 = match[5], mins = _d2 === void 0 ? "00" : _d2, _e2 = match[6], secs2 = _e2 === void 0 ? "00" : _e2, _f2 = match[7], offsetSign = _f2 === void 0 ? "Z" : _f2, _g2 = match[8], offsetHours = _g2 === void 0 ? "00" : _g2, _h2 = match[9], offsetMins = _h2 === void 0 ? "00" : _h2;
+      var year = match[1], _a6 = match[2], month = _a6 === void 0 ? "01" : _a6, _b3 = match[3], day = _b3 === void 0 ? "01" : _b3, _c2 = match[4], hours = _c2 === void 0 ? "00" : _c2, _d2 = match[5], mins = _d2 === void 0 ? "00" : _d2, _e2 = match[6], secs2 = _e2 === void 0 ? "00" : _e2, _f2 = match[7], offsetSign = _f2 === void 0 ? "Z" : _f2, _g2 = match[8], offsetHours = _g2 === void 0 ? "00" : _g2, _h2 = match[9], offsetMins = _h2 === void 0 ? "00" : _h2;
       var tzOffset = offsetSign === "Z" ? "Z" : "" + offsetSign + offsetHours + ":" + offsetMins;
       var date = /* @__PURE__ */ new Date(year + "-" + month + "-" + day + "T" + hours + ":" + mins + ":" + secs2 + tzOffset);
       return date;
     };
     exports2.findLastMatch = function(value, regex) {
-      var _a5;
+      var _a6;
       var position = 0;
       var lastMatch;
       while (position < value.length) {
@@ -22418,7 +22418,7 @@ var require_strings = __commonJS({
         if (!match)
           return { match: lastMatch, pos: position };
         lastMatch = match;
-        position += ((_a5 = match.index) !== null && _a5 !== void 0 ? _a5 : 0) + match[0].length;
+        position += ((_a6 = match.index) !== null && _a6 !== void 0 ? _a6 : 0) + match[0].length;
       }
       return { match: lastMatch, pos: position };
     };
@@ -22989,32 +22989,32 @@ var require_trees = __commonJS({
       var max_length = desc.stat_desc.max_length;
       var h;
       var n, m;
-      var bits;
+      var bits2;
       var xbits;
       var f;
       var overflow = 0;
-      for (bits = 0; bits <= MAX_BITS; bits++) {
-        s.bl_count[bits] = 0;
+      for (bits2 = 0; bits2 <= MAX_BITS; bits2++) {
+        s.bl_count[bits2] = 0;
       }
       tree[s.heap[s.heap_max] * 2 + 1] = 0;
       for (h = s.heap_max + 1; h < HEAP_SIZE; h++) {
         n = s.heap[h];
-        bits = tree[tree[n * 2 + 1] * 2 + 1] + 1;
-        if (bits > max_length) {
-          bits = max_length;
+        bits2 = tree[tree[n * 2 + 1] * 2 + 1] + 1;
+        if (bits2 > max_length) {
+          bits2 = max_length;
           overflow++;
         }
-        tree[n * 2 + 1] = bits;
+        tree[n * 2 + 1] = bits2;
         if (n > max_code) {
           continue;
         }
-        s.bl_count[bits]++;
+        s.bl_count[bits2]++;
         xbits = 0;
         if (n >= base) {
           xbits = extra[n - base];
         }
         f = tree[n * 2];
-        s.opt_len += f * (bits + xbits);
+        s.opt_len += f * (bits2 + xbits);
         if (has_stree) {
           s.static_len += f * (stree[n * 2 + 1] + xbits);
         }
@@ -23023,25 +23023,25 @@ var require_trees = __commonJS({
         return;
       }
       do {
-        bits = max_length - 1;
-        while (s.bl_count[bits] === 0) {
-          bits--;
+        bits2 = max_length - 1;
+        while (s.bl_count[bits2] === 0) {
+          bits2--;
         }
-        s.bl_count[bits]--;
-        s.bl_count[bits + 1] += 2;
+        s.bl_count[bits2]--;
+        s.bl_count[bits2 + 1] += 2;
         s.bl_count[max_length]--;
         overflow -= 2;
       } while (overflow > 0);
-      for (bits = max_length; bits !== 0; bits--) {
-        n = s.bl_count[bits];
+      for (bits2 = max_length; bits2 !== 0; bits2--) {
+        n = s.bl_count[bits2];
         while (n !== 0) {
           m = s.heap[--h];
           if (m > max_code) {
             continue;
           }
-          if (tree[m * 2 + 1] !== bits) {
-            s.opt_len += (bits - tree[m * 2 + 1]) * tree[m * 2];
-            tree[m * 2 + 1] = bits;
+          if (tree[m * 2 + 1] !== bits2) {
+            s.opt_len += (bits2 - tree[m * 2 + 1]) * tree[m * 2];
+            tree[m * 2 + 1] = bits2;
           }
           n--;
         }
@@ -23050,10 +23050,10 @@ var require_trees = __commonJS({
     function gen_codes(tree, max_code, bl_count) {
       var next_code = new Array(MAX_BITS + 1);
       var code = 0;
-      var bits;
+      var bits2;
       var n;
-      for (bits = 1; bits <= MAX_BITS; bits++) {
-        next_code[bits] = code = code + bl_count[bits - 1] << 1;
+      for (bits2 = 1; bits2 <= MAX_BITS; bits2++) {
+        next_code[bits2] = code = code + bl_count[bits2 - 1] << 1;
       }
       for (n = 0; n <= max_code; n++) {
         var len = tree[n * 2 + 1];
@@ -23065,7 +23065,7 @@ var require_trees = __commonJS({
     }
     function tr_static_init() {
       var n;
-      var bits;
+      var bits2;
       var length;
       var code;
       var dist;
@@ -23092,8 +23092,8 @@ var require_trees = __commonJS({
           _dist_code[256 + dist++] = code;
         }
       }
-      for (bits = 0; bits <= MAX_BITS; bits++) {
-        bl_count[bits] = 0;
+      for (bits2 = 0; bits2 <= MAX_BITS; bits2++) {
+        bl_count[bits2] = 0;
       }
       n = 0;
       while (n <= 143) {
@@ -23630,7 +23630,7 @@ var require_deflate = __commonJS({
     var BS_FINISH_STARTED = 3;
     var BS_FINISH_DONE = 4;
     var OS_CODE = 3;
-    function err(strm, errorCode) {
+    function err2(strm, errorCode) {
       strm.msg = msg[errorCode];
       return errorCode;
     }
@@ -24203,7 +24203,7 @@ var require_deflate = __commonJS({
     function deflateResetKeep(strm) {
       var s;
       if (!strm || !strm.state) {
-        return err(strm, Z_STREAM_ERROR);
+        return err2(strm, Z_STREAM_ERROR);
       }
       strm.total_in = strm.total_out = 0;
       strm.data_type = Z_UNKNOWN;
@@ -24252,7 +24252,7 @@ var require_deflate = __commonJS({
         windowBits -= 16;
       }
       if (memLevel < 1 || memLevel > MAX_MEM_LEVEL || method !== Z_DEFLATED || windowBits < 8 || windowBits > 15 || level < 0 || level > 9 || strategy < 0 || strategy > Z_FIXED) {
-        return err(strm, Z_STREAM_ERROR);
+        return err2(strm, Z_STREAM_ERROR);
       }
       if (windowBits === 8) {
         windowBits = 9;
@@ -24289,11 +24289,11 @@ var require_deflate = __commonJS({
       var old_flush, s;
       var beg, val;
       if (!strm || !strm.state || flush > Z_BLOCK || flush < 0) {
-        return strm ? err(strm, Z_STREAM_ERROR) : Z_STREAM_ERROR;
+        return strm ? err2(strm, Z_STREAM_ERROR) : Z_STREAM_ERROR;
       }
       s = strm.state;
       if (!strm.output || !strm.input && strm.avail_in !== 0 || s.status === FINISH_STATE && flush !== Z_FINISH) {
-        return err(strm, strm.avail_out === 0 ? Z_BUF_ERROR : Z_STREAM_ERROR);
+        return err2(strm, strm.avail_out === 0 ? Z_BUF_ERROR : Z_STREAM_ERROR);
       }
       s.strm = strm;
       old_flush = s.last_flush;
@@ -24475,10 +24475,10 @@ var require_deflate = __commonJS({
           return Z_OK;
         }
       } else if (strm.avail_in === 0 && rank(flush) <= rank(old_flush) && flush !== Z_FINISH) {
-        return err(strm, Z_BUF_ERROR);
+        return err2(strm, Z_BUF_ERROR);
       }
       if (s.status === FINISH_STATE && strm.avail_in !== 0) {
-        return err(strm, Z_BUF_ERROR);
+        return err2(strm, Z_BUF_ERROR);
       }
       if (strm.avail_in !== 0 || s.lookahead !== 0 || flush !== Z_NO_FLUSH && s.status !== FINISH_STATE) {
         var bstate = s.strategy === Z_HUFFMAN_ONLY ? deflate_huff(s, flush) : s.strategy === Z_RLE ? deflate_rle(s, flush) : configuration_table[s.level].func(s, flush);
@@ -24544,10 +24544,10 @@ var require_deflate = __commonJS({
       }
       status = strm.state.status;
       if (status !== INIT_STATE && status !== EXTRA_STATE && status !== NAME_STATE && status !== COMMENT_STATE && status !== HCRC_STATE && status !== BUSY_STATE && status !== FINISH_STATE) {
-        return err(strm, Z_STREAM_ERROR);
+        return err2(strm, Z_STREAM_ERROR);
       }
       strm.state = null;
-      return status === BUSY_STATE ? err(strm, Z_DATA_ERROR) : Z_OK;
+      return status === BUSY_STATE ? err2(strm, Z_DATA_ERROR) : Z_OK;
     }
     function deflateSetDictionary(strm, dictionary) {
       var dictLength = dictionary.length;
@@ -24712,9 +24712,9 @@ var require_strings2 = __commonJS({
       }
       return buf;
     };
-    exports2.buf2string = function(buf, max) {
+    exports2.buf2string = function(buf, max2) {
       var i, out, c, c_len;
-      var len = max || buf.length;
+      var len = max2 || buf.length;
       var utf16buf = new Array(len * 2);
       for (out = 0, i = 0; i < len; ) {
         c = buf[i++];
@@ -24747,23 +24747,23 @@ var require_strings2 = __commonJS({
       }
       return buf2binstring(utf16buf, out);
     };
-    exports2.utf8border = function(buf, max) {
+    exports2.utf8border = function(buf, max2) {
       var pos;
-      max = max || buf.length;
-      if (max > buf.length) {
-        max = buf.length;
+      max2 = max2 || buf.length;
+      if (max2 > buf.length) {
+        max2 = buf.length;
       }
-      pos = max - 1;
+      pos = max2 - 1;
       while (pos >= 0 && (buf[pos] & 192) === 128) {
         pos--;
       }
       if (pos < 0) {
-        return max;
+        return max2;
       }
       if (pos === 0) {
-        return max;
+        return max2;
       }
-      return pos + _utf8len[buf[pos]] > max ? pos : max;
+      return pos + _utf8len[buf[pos]] > max2 ? pos : max2;
     };
   }
 });
@@ -24970,7 +24970,7 @@ var require_inffast = __commonJS({
       var wnext;
       var s_window;
       var hold;
-      var bits;
+      var bits2;
       var lcode;
       var dcode;
       var lmask;
@@ -24996,25 +24996,25 @@ var require_inffast = __commonJS({
       wnext = state3.wnext;
       s_window = state3.window;
       hold = state3.hold;
-      bits = state3.bits;
+      bits2 = state3.bits;
       lcode = state3.lencode;
       dcode = state3.distcode;
       lmask = (1 << state3.lenbits) - 1;
       dmask = (1 << state3.distbits) - 1;
       top:
         do {
-          if (bits < 15) {
-            hold += input[_in++] << bits;
-            bits += 8;
-            hold += input[_in++] << bits;
-            bits += 8;
+          if (bits2 < 15) {
+            hold += input[_in++] << bits2;
+            bits2 += 8;
+            hold += input[_in++] << bits2;
+            bits2 += 8;
           }
           here = lcode[hold & lmask];
           dolen:
             for (; ; ) {
               op = here >>> 24;
               hold >>>= op;
-              bits -= op;
+              bits2 -= op;
               op = here >>> 16 & 255;
               if (op === 0) {
                 output[_out++] = here & 65535;
@@ -25022,36 +25022,36 @@ var require_inffast = __commonJS({
                 len = here & 65535;
                 op &= 15;
                 if (op) {
-                  if (bits < op) {
-                    hold += input[_in++] << bits;
-                    bits += 8;
+                  if (bits2 < op) {
+                    hold += input[_in++] << bits2;
+                    bits2 += 8;
                   }
                   len += hold & (1 << op) - 1;
                   hold >>>= op;
-                  bits -= op;
+                  bits2 -= op;
                 }
-                if (bits < 15) {
-                  hold += input[_in++] << bits;
-                  bits += 8;
-                  hold += input[_in++] << bits;
-                  bits += 8;
+                if (bits2 < 15) {
+                  hold += input[_in++] << bits2;
+                  bits2 += 8;
+                  hold += input[_in++] << bits2;
+                  bits2 += 8;
                 }
                 here = dcode[hold & dmask];
                 dodist:
                   for (; ; ) {
                     op = here >>> 24;
                     hold >>>= op;
-                    bits -= op;
+                    bits2 -= op;
                     op = here >>> 16 & 255;
                     if (op & 16) {
                       dist = here & 65535;
                       op &= 15;
-                      if (bits < op) {
-                        hold += input[_in++] << bits;
-                        bits += 8;
-                        if (bits < op) {
-                          hold += input[_in++] << bits;
-                          bits += 8;
+                      if (bits2 < op) {
+                        hold += input[_in++] << bits2;
+                        bits2 += 8;
+                        if (bits2 < op) {
+                          hold += input[_in++] << bits2;
+                          bits2 += 8;
                         }
                       }
                       dist += hold & (1 << op) - 1;
@@ -25061,7 +25061,7 @@ var require_inffast = __commonJS({
                         break top;
                       }
                       hold >>>= op;
-                      bits -= op;
+                      bits2 -= op;
                       op = _out - beg;
                       if (dist > op) {
                         op = dist - op;
@@ -25165,16 +25165,16 @@ var require_inffast = __commonJS({
               break;
             }
         } while (_in < last && _out < end);
-      len = bits >> 3;
+      len = bits2 >> 3;
       _in -= len;
-      bits -= len << 3;
-      hold &= (1 << bits) - 1;
+      bits2 -= len << 3;
+      hold &= (1 << bits2) - 1;
       strm.next_in = _in;
       strm.next_out = _out;
       strm.avail_in = _in < last ? 5 + (last - _in) : 5 - (_in - last);
       strm.avail_out = _out < end ? 257 + (end - _out) : 257 - (_out - end);
       state3.hold = hold;
-      state3.bits = bits;
+      state3.bits = bits2;
       return;
     };
   }
@@ -25330,10 +25330,10 @@ var require_inftrees = __commonJS({
       64
     ];
     module2.exports = function inflate_table(type, lens, lens_index, codes, table2, table_index, work, opts) {
-      var bits = opts.bits;
+      var bits2 = opts.bits;
       var len = 0;
       var sym = 0;
-      var min = 0, max = 0;
+      var min = 0, max2 = 0;
       var root = 0;
       var curr = 0;
       var drop = 0;
@@ -25359,22 +25359,22 @@ var require_inftrees = __commonJS({
       for (sym = 0; sym < codes; sym++) {
         count[lens[lens_index + sym]]++;
       }
-      root = bits;
-      for (max = MAXBITS; max >= 1; max--) {
-        if (count[max] !== 0) {
+      root = bits2;
+      for (max2 = MAXBITS; max2 >= 1; max2--) {
+        if (count[max2] !== 0) {
           break;
         }
       }
-      if (root > max) {
-        root = max;
+      if (root > max2) {
+        root = max2;
       }
-      if (max === 0) {
+      if (max2 === 0) {
         table2[table_index++] = 1 << 24 | 64 << 16 | 0;
         table2[table_index++] = 1 << 24 | 64 << 16 | 0;
         opts.bits = 1;
         return 0;
       }
-      for (min = 1; min < max; min++) {
+      for (min = 1; min < max2; min++) {
         if (count[min] !== 0) {
           break;
         }
@@ -25390,7 +25390,7 @@ var require_inftrees = __commonJS({
           return -1;
         }
       }
-      if (left > 0 && (type === CODES || max !== 1)) {
+      if (left > 0 && (type === CODES || max2 !== 1)) {
         return -1;
       }
       offs[1] = 0;
@@ -25459,7 +25459,7 @@ var require_inftrees = __commonJS({
         }
         sym++;
         if (--count[len] === 0) {
-          if (len === max) {
+          if (len === max2) {
             break;
           }
           len = lens[lens_index + work[sym]];
@@ -25471,7 +25471,7 @@ var require_inftrees = __commonJS({
           next += min;
           curr = len - drop;
           left = 1 << curr;
-          while (curr + drop < max) {
+          while (curr + drop < max2) {
             left -= count[curr + drop];
             if (left <= 0) {
               break;
@@ -25751,7 +25751,7 @@ var require_inflate = __commonJS({
       var put;
       var have, left;
       var hold;
-      var bits;
+      var bits2;
       var _in, _out;
       var copy;
       var from;
@@ -25782,7 +25782,7 @@ var require_inflate = __commonJS({
       input = strm.input;
       have = strm.avail_in;
       hold = state3.hold;
-      bits = state3.bits;
+      bits2 = state3.bits;
       _in = have;
       _out = left;
       ret = Z_OK;
@@ -25794,13 +25794,13 @@ var require_inflate = __commonJS({
                 state3.mode = TYPEDO;
                 break;
               }
-              while (bits < 16) {
+              while (bits2 < 16) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               if (state3.wrap & 2 && hold === 35615) {
                 state3.check = 0;
@@ -25808,7 +25808,7 @@ var require_inflate = __commonJS({
                 hbuf[1] = hold >>> 8 & 255;
                 state3.check = crc32(state3.check, hbuf, 2, 0);
                 hold = 0;
-                bits = 0;
+                bits2 = 0;
                 state3.mode = FLAGS;
                 break;
               }
@@ -25828,7 +25828,7 @@ var require_inflate = __commonJS({
                 break;
               }
               hold >>>= 4;
-              bits -= 4;
+              bits2 -= 4;
               len = (hold & 15) + 8;
               if (state3.wbits === 0) {
                 state3.wbits = len;
@@ -25841,16 +25841,16 @@ var require_inflate = __commonJS({
               strm.adler = state3.check = 1;
               state3.mode = hold & 512 ? DICTID : TYPE;
               hold = 0;
-              bits = 0;
+              bits2 = 0;
               break;
             case FLAGS:
-              while (bits < 16) {
+              while (bits2 < 16) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               state3.flags = hold;
               if ((state3.flags & 255) !== Z_DEFLATED) {
@@ -25872,17 +25872,17 @@ var require_inflate = __commonJS({
                 state3.check = crc32(state3.check, hbuf, 2, 0);
               }
               hold = 0;
-              bits = 0;
+              bits2 = 0;
               state3.mode = TIME;
             /* falls through */
             case TIME:
-              while (bits < 32) {
+              while (bits2 < 32) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               if (state3.head) {
                 state3.head.time = hold;
@@ -25895,17 +25895,17 @@ var require_inflate = __commonJS({
                 state3.check = crc32(state3.check, hbuf, 4, 0);
               }
               hold = 0;
-              bits = 0;
+              bits2 = 0;
               state3.mode = OS;
             /* falls through */
             case OS:
-              while (bits < 16) {
+              while (bits2 < 16) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               if (state3.head) {
                 state3.head.xflags = hold & 255;
@@ -25917,18 +25917,18 @@ var require_inflate = __commonJS({
                 state3.check = crc32(state3.check, hbuf, 2, 0);
               }
               hold = 0;
-              bits = 0;
+              bits2 = 0;
               state3.mode = EXLEN;
             /* falls through */
             case EXLEN:
               if (state3.flags & 1024) {
-                while (bits < 16) {
+                while (bits2 < 16) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 state3.length = hold;
                 if (state3.head) {
@@ -25940,7 +25940,7 @@ var require_inflate = __commonJS({
                   state3.check = crc32(state3.check, hbuf, 2, 0);
                 }
                 hold = 0;
-                bits = 0;
+                bits2 = 0;
               } else if (state3.head) {
                 state3.head.extra = null;
               }
@@ -26036,13 +26036,13 @@ var require_inflate = __commonJS({
             /* falls through */
             case HCRC:
               if (state3.flags & 512) {
-                while (bits < 16) {
+                while (bits2 < 16) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 if (hold !== (state3.check & 65535)) {
                   strm.msg = "header crc mismatch";
@@ -26050,7 +26050,7 @@ var require_inflate = __commonJS({
                   break;
                 }
                 hold = 0;
-                bits = 0;
+                bits2 = 0;
               }
               if (state3.head) {
                 state3.head.hcrc = state3.flags >> 9 & 1;
@@ -26060,17 +26060,17 @@ var require_inflate = __commonJS({
               state3.mode = TYPE;
               break;
             case DICTID:
-              while (bits < 32) {
+              while (bits2 < 32) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               strm.adler = state3.check = zswap32(hold);
               hold = 0;
-              bits = 0;
+              bits2 = 0;
               state3.mode = DICT;
             /* falls through */
             case DICT:
@@ -26080,7 +26080,7 @@ var require_inflate = __commonJS({
                 strm.next_in = next;
                 strm.avail_in = have;
                 state3.hold = hold;
-                state3.bits = bits;
+                state3.bits = bits2;
                 return Z_NEED_DICT;
               }
               strm.adler = state3.check = 1;
@@ -26093,22 +26093,22 @@ var require_inflate = __commonJS({
             /* falls through */
             case TYPEDO:
               if (state3.last) {
-                hold >>>= bits & 7;
-                bits -= bits & 7;
+                hold >>>= bits2 & 7;
+                bits2 -= bits2 & 7;
                 state3.mode = CHECK;
                 break;
               }
-              while (bits < 3) {
+              while (bits2 < 3) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               state3.last = hold & 1;
               hold >>>= 1;
-              bits -= 1;
+              bits2 -= 1;
               switch (hold & 3) {
                 case 0:
                   state3.mode = STORED;
@@ -26118,7 +26118,7 @@ var require_inflate = __commonJS({
                   state3.mode = LEN_;
                   if (flush === Z_TREES) {
                     hold >>>= 2;
-                    bits -= 2;
+                    bits2 -= 2;
                     break inf_leave;
                   }
                   break;
@@ -26130,18 +26130,18 @@ var require_inflate = __commonJS({
                   state3.mode = BAD;
               }
               hold >>>= 2;
-              bits -= 2;
+              bits2 -= 2;
               break;
             case STORED:
-              hold >>>= bits & 7;
-              bits -= bits & 7;
-              while (bits < 32) {
+              hold >>>= bits2 & 7;
+              bits2 -= bits2 & 7;
+              while (bits2 < 32) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               if ((hold & 65535) !== (hold >>> 16 ^ 65535)) {
                 strm.msg = "invalid stored block lengths";
@@ -26150,7 +26150,7 @@ var require_inflate = __commonJS({
               }
               state3.length = hold & 65535;
               hold = 0;
-              bits = 0;
+              bits2 = 0;
               state3.mode = COPY_;
               if (flush === Z_TREES) {
                 break inf_leave;
@@ -26182,23 +26182,23 @@ var require_inflate = __commonJS({
               state3.mode = TYPE;
               break;
             case TABLE2:
-              while (bits < 14) {
+              while (bits2 < 14) {
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               state3.nlen = (hold & 31) + 257;
               hold >>>= 5;
-              bits -= 5;
+              bits2 -= 5;
               state3.ndist = (hold & 31) + 1;
               hold >>>= 5;
-              bits -= 5;
+              bits2 -= 5;
               state3.ncode = (hold & 15) + 4;
               hold >>>= 4;
-              bits -= 4;
+              bits2 -= 4;
               if (state3.nlen > 286 || state3.ndist > 30) {
                 strm.msg = "too many length or distance symbols";
                 state3.mode = BAD;
@@ -26209,17 +26209,17 @@ var require_inflate = __commonJS({
             /* falls through */
             case LENLENS:
               while (state3.have < state3.ncode) {
-                while (bits < 3) {
+                while (bits2 < 3) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 state3.lens[order[state3.have++]] = hold & 7;
                 hold >>>= 3;
-                bits -= 3;
+                bits2 -= 3;
               }
               while (state3.have < 19) {
                 state3.lens[order[state3.have++]] = 0;
@@ -26244,33 +26244,33 @@ var require_inflate = __commonJS({
                   here_bits = here >>> 24;
                   here_op = here >>> 16 & 255;
                   here_val = here & 65535;
-                  if (here_bits <= bits) {
+                  if (here_bits <= bits2) {
                     break;
                   }
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 if (here_val < 16) {
                   hold >>>= here_bits;
-                  bits -= here_bits;
+                  bits2 -= here_bits;
                   state3.lens[state3.have++] = here_val;
                 } else {
                   if (here_val === 16) {
                     n = here_bits + 2;
-                    while (bits < n) {
+                    while (bits2 < n) {
                       if (have === 0) {
                         break inf_leave;
                       }
                       have--;
-                      hold += input[next++] << bits;
-                      bits += 8;
+                      hold += input[next++] << bits2;
+                      bits2 += 8;
                     }
                     hold >>>= here_bits;
-                    bits -= here_bits;
+                    bits2 -= here_bits;
                     if (state3.have === 0) {
                       strm.msg = "invalid bit length repeat";
                       state3.mode = BAD;
@@ -26279,39 +26279,39 @@ var require_inflate = __commonJS({
                     len = state3.lens[state3.have - 1];
                     copy = 3 + (hold & 3);
                     hold >>>= 2;
-                    bits -= 2;
+                    bits2 -= 2;
                   } else if (here_val === 17) {
                     n = here_bits + 3;
-                    while (bits < n) {
+                    while (bits2 < n) {
                       if (have === 0) {
                         break inf_leave;
                       }
                       have--;
-                      hold += input[next++] << bits;
-                      bits += 8;
+                      hold += input[next++] << bits2;
+                      bits2 += 8;
                     }
                     hold >>>= here_bits;
-                    bits -= here_bits;
+                    bits2 -= here_bits;
                     len = 0;
                     copy = 3 + (hold & 7);
                     hold >>>= 3;
-                    bits -= 3;
+                    bits2 -= 3;
                   } else {
                     n = here_bits + 7;
-                    while (bits < n) {
+                    while (bits2 < n) {
                       if (have === 0) {
                         break inf_leave;
                       }
                       have--;
-                      hold += input[next++] << bits;
-                      bits += 8;
+                      hold += input[next++] << bits2;
+                      bits2 += 8;
                     }
                     hold >>>= here_bits;
-                    bits -= here_bits;
+                    bits2 -= here_bits;
                     len = 0;
                     copy = 11 + (hold & 127);
                     hold >>>= 7;
-                    bits -= 7;
+                    bits2 -= 7;
                   }
                   if (state3.have + copy > state3.nlen + state3.ndist) {
                     strm.msg = "invalid bit length repeat";
@@ -26365,7 +26365,7 @@ var require_inflate = __commonJS({
                 strm.next_in = next;
                 strm.avail_in = have;
                 state3.hold = hold;
-                state3.bits = bits;
+                state3.bits = bits2;
                 inflate_fast(strm, _out);
                 put = strm.next_out;
                 output = strm.output;
@@ -26374,7 +26374,7 @@ var require_inflate = __commonJS({
                 input = strm.input;
                 have = strm.avail_in;
                 hold = state3.hold;
-                bits = state3.bits;
+                bits2 = state3.bits;
                 if (state3.mode === TYPE) {
                   state3.back = -1;
                 }
@@ -26386,15 +26386,15 @@ var require_inflate = __commonJS({
                 here_bits = here >>> 24;
                 here_op = here >>> 16 & 255;
                 here_val = here & 65535;
-                if (here_bits <= bits) {
+                if (here_bits <= bits2) {
                   break;
                 }
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               if (here_op && (here_op & 240) === 0) {
                 last_bits = here_bits;
@@ -26405,22 +26405,22 @@ var require_inflate = __commonJS({
                   here_bits = here >>> 24;
                   here_op = here >>> 16 & 255;
                   here_val = here & 65535;
-                  if (last_bits + here_bits <= bits) {
+                  if (last_bits + here_bits <= bits2) {
                     break;
                   }
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 hold >>>= last_bits;
-                bits -= last_bits;
+                bits2 -= last_bits;
                 state3.back += last_bits;
               }
               hold >>>= here_bits;
-              bits -= here_bits;
+              bits2 -= here_bits;
               state3.back += here_bits;
               state3.length = here_val;
               if (here_op === 0) {
@@ -26443,17 +26443,17 @@ var require_inflate = __commonJS({
             case LENEXT:
               if (state3.extra) {
                 n = state3.extra;
-                while (bits < n) {
+                while (bits2 < n) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 state3.length += hold & (1 << state3.extra) - 1;
                 hold >>>= state3.extra;
-                bits -= state3.extra;
+                bits2 -= state3.extra;
                 state3.back += state3.extra;
               }
               state3.was = state3.length;
@@ -26465,15 +26465,15 @@ var require_inflate = __commonJS({
                 here_bits = here >>> 24;
                 here_op = here >>> 16 & 255;
                 here_val = here & 65535;
-                if (here_bits <= bits) {
+                if (here_bits <= bits2) {
                   break;
                 }
                 if (have === 0) {
                   break inf_leave;
                 }
                 have--;
-                hold += input[next++] << bits;
-                bits += 8;
+                hold += input[next++] << bits2;
+                bits2 += 8;
               }
               if ((here_op & 240) === 0) {
                 last_bits = here_bits;
@@ -26484,22 +26484,22 @@ var require_inflate = __commonJS({
                   here_bits = here >>> 24;
                   here_op = here >>> 16 & 255;
                   here_val = here & 65535;
-                  if (last_bits + here_bits <= bits) {
+                  if (last_bits + here_bits <= bits2) {
                     break;
                   }
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 hold >>>= last_bits;
-                bits -= last_bits;
+                bits2 -= last_bits;
                 state3.back += last_bits;
               }
               hold >>>= here_bits;
-              bits -= here_bits;
+              bits2 -= here_bits;
               state3.back += here_bits;
               if (here_op & 64) {
                 strm.msg = "invalid distance code";
@@ -26513,17 +26513,17 @@ var require_inflate = __commonJS({
             case DISTEXT:
               if (state3.extra) {
                 n = state3.extra;
-                while (bits < n) {
+                while (bits2 < n) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 state3.offset += hold & (1 << state3.extra) - 1;
                 hold >>>= state3.extra;
-                bits -= state3.extra;
+                bits2 -= state3.extra;
                 state3.back += state3.extra;
               }
               if (state3.offset > state3.dmax) {
@@ -26584,13 +26584,13 @@ var require_inflate = __commonJS({
               break;
             case CHECK:
               if (state3.wrap) {
-                while (bits < 32) {
+                while (bits2 < 32) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold |= input[next++] << bits;
-                  bits += 8;
+                  hold |= input[next++] << bits2;
+                  bits2 += 8;
                 }
                 _out -= left;
                 strm.total_out += _out;
@@ -26606,19 +26606,19 @@ var require_inflate = __commonJS({
                   break;
                 }
                 hold = 0;
-                bits = 0;
+                bits2 = 0;
               }
               state3.mode = LENGTH;
             /* falls through */
             case LENGTH:
               if (state3.wrap && state3.flags) {
-                while (bits < 32) {
+                while (bits2 < 32) {
                   if (have === 0) {
                     break inf_leave;
                   }
                   have--;
-                  hold += input[next++] << bits;
-                  bits += 8;
+                  hold += input[next++] << bits2;
+                  bits2 += 8;
                 }
                 if (hold !== (state3.total & 4294967295)) {
                   strm.msg = "incorrect length check";
@@ -26626,7 +26626,7 @@ var require_inflate = __commonJS({
                   break;
                 }
                 hold = 0;
-                bits = 0;
+                bits2 = 0;
               }
               state3.mode = DONE;
             /* falls through */
@@ -26649,7 +26649,7 @@ var require_inflate = __commonJS({
       strm.next_in = next;
       strm.avail_in = have;
       state3.hold = hold;
-      state3.bits = bits;
+      state3.bits = bits2;
       if (state3.wsize || _out !== strm.avail_out && state3.mode < BAD && (state3.mode < CHECK || flush !== Z_FINISH)) {
         if (updatewindow(strm, strm.output, strm.next_out, _out - strm.avail_out)) {
           state3.mode = MEM;
@@ -27229,8 +27229,8 @@ var require_Font = __commonJS({
             acc[metric.N] = metric.WX;
             return acc;
           }, {});
-          font.KernPairXAmounts = font.KernPairs.reduce(function(acc, _a5) {
-            var name1 = _a5[0], name2 = _a5[1], width = _a5[2];
+          font.KernPairXAmounts = font.KernPairs.reduce(function(acc, _a6) {
+            var name1 = _a6[0], name2 = _a6[1], width = _a6[2];
             if (!acc[name1])
               acc[name1] = {};
             acc[name1][name2] = width;
@@ -27487,19 +27487,19 @@ var require_validators = __commonJS({
         exports2.assertIs(values[idx], valueName, types3);
       }
     };
-    exports2.assertRange = function(value, valueName, min, max) {
+    exports2.assertRange = function(value, valueName, min, max2) {
       exports2.assertIs(value, valueName, ["number"]);
       exports2.assertIs(min, "min", ["number"]);
-      exports2.assertIs(max, "max", ["number"]);
-      max = Math.max(min, max);
-      if (value < min || value > max) {
-        throw new Error(exports2.backtick(valueName) + " must be at least " + min + " and at most " + max + ", but was actually " + value);
+      exports2.assertIs(max2, "max", ["number"]);
+      max2 = Math.max(min, max2);
+      if (value < min || value > max2) {
+        throw new Error(exports2.backtick(valueName) + " must be at least " + min + " and at most " + max2 + ", but was actually " + value);
       }
     };
-    exports2.assertRangeOrUndefined = function(value, valueName, min, max) {
+    exports2.assertRangeOrUndefined = function(value, valueName, min, max2) {
       exports2.assertIs(value, valueName, ["number", "undefined"]);
       if (typeof value === "number")
-        exports2.assertRange(value, valueName, min, max);
+        exports2.assertRange(value, valueName, min, max2);
     };
     exports2.assertMultiple = function(value, valueName, multiplier) {
       exports2.assertIs(value, valueName, ["number"]);
@@ -27685,8 +27685,8 @@ var require_errors2 = __commonJS({
         function UnexpectedObjectTypeError2(expected, actual) {
           var _this = this;
           var name = function(t) {
-            var _a5, _b2;
-            return (_a5 = t === null || t === void 0 ? void 0 : t.name) !== null && _a5 !== void 0 ? _a5 : (_b2 = t === null || t === void 0 ? void 0 : t.constructor) === null || _b2 === void 0 ? void 0 : _b2.name;
+            var _a6, _b3;
+            return (_a6 = t === null || t === void 0 ? void 0 : t.name) !== null && _a6 !== void 0 ? _a6 : (_b3 = t === null || t === void 0 ? void 0 : t.constructor) === null || _b3 === void 0 ? void 0 : _b3.name;
           };
           var expectedTypes = Array.isArray(expected) ? expected.map(name) : [name(expected)];
           var msg = "Expected instance of " + expectedTypes.join(" or ") + ", " + ("but got instance of " + (actual ? name(actual) : actual));
@@ -27758,9 +27758,9 @@ var require_errors2 = __commonJS({
       (function(_super) {
         tslib_1.__extends(UnrecognizedStreamTypeError2, _super);
         function UnrecognizedStreamTypeError2(stream) {
-          var _a5, _b2, _c2;
+          var _a6, _b3, _c2;
           var _this = this;
-          var streamType = (_c2 = (_b2 = (_a5 = stream === null || stream === void 0 ? void 0 : stream.contructor) === null || _a5 === void 0 ? void 0 : _a5.name) !== null && _b2 !== void 0 ? _b2 : stream === null || stream === void 0 ? void 0 : stream.name) !== null && _c2 !== void 0 ? _c2 : stream;
+          var streamType = (_c2 = (_b3 = (_a6 = stream === null || stream === void 0 ? void 0 : stream.contructor) === null || _a6 === void 0 ? void 0 : _a6.name) !== null && _b3 !== void 0 ? _b3 : stream === null || stream === void 0 ? void 0 : stream.name) !== null && _c2 !== void 0 ? _c2 : stream;
           var msg = "Unrecognized stream type: " + streamType;
           _this = _super.call(this, msg) || this;
           return _this;
@@ -27843,9 +27843,9 @@ var require_errors2 = __commonJS({
       /** @class */
       (function(_super) {
         tslib_1.__extends(IndexOutOfBoundsError2, _super);
-        function IndexOutOfBoundsError2(index, min, max) {
+        function IndexOutOfBoundsError2(index, min, max2) {
           var _this = this;
-          var msg = "index should be at least " + min + " and at most " + max + ", but was actually " + index;
+          var msg = "index should be at least " + min + " and at most " + max2 + ", but was actually " + index;
           _this = _super.call(this, msg) || this;
           return _this;
         }
@@ -28292,20 +28292,20 @@ var require_PDFArray = __commonJS({
           return this.array[index];
         };
         PDFArray2.prototype.lookupMaybe = function(index) {
-          var _a5;
+          var _a6;
           var types3 = [];
           for (var _i = 1; _i < arguments.length; _i++) {
             types3[_i - 1] = arguments[_i];
           }
-          return (_a5 = this.context).lookupMaybe.apply(_a5, tslib_1.__spreadArrays([this.get(index)], types3));
+          return (_a6 = this.context).lookupMaybe.apply(_a6, tslib_1.__spreadArrays([this.get(index)], types3));
         };
         PDFArray2.prototype.lookup = function(index) {
-          var _a5;
+          var _a6;
           var types3 = [];
           for (var _i = 1; _i < arguments.length; _i++) {
             types3[_i - 1] = arguments[_i];
           }
-          return (_a5 = this.context).lookup.apply(_a5, tslib_1.__spreadArrays([this.get(index)], types3));
+          return (_a6 = this.context).lookup.apply(_a6, tslib_1.__spreadArrays([this.get(index)], types3));
         };
         PDFArray2.prototype.asRectangle = function() {
           if (this.size() !== 4)
@@ -28717,25 +28717,25 @@ var require_PDFDict = __commonJS({
           return value !== void 0 && value !== PDFNull_1.default;
         };
         PDFDict2.prototype.lookupMaybe = function(key) {
-          var _a5;
+          var _a6;
           var types3 = [];
           for (var _i = 1; _i < arguments.length; _i++) {
             types3[_i - 1] = arguments[_i];
           }
           var preservePDFNull = types3.includes(PDFNull_1.default);
-          var value = (_a5 = this.context).lookupMaybe.apply(_a5, tslib_1.__spreadArrays([this.get(key, preservePDFNull)], types3));
+          var value = (_a6 = this.context).lookupMaybe.apply(_a6, tslib_1.__spreadArrays([this.get(key, preservePDFNull)], types3));
           if (value === PDFNull_1.default && !preservePDFNull)
             return void 0;
           return value;
         };
         PDFDict2.prototype.lookup = function(key) {
-          var _a5;
+          var _a6;
           var types3 = [];
           for (var _i = 1; _i < arguments.length; _i++) {
             types3[_i - 1] = arguments[_i];
           }
           var preservePDFNull = types3.includes(PDFNull_1.default);
-          var value = (_a5 = this.context).lookup.apply(_a5, tslib_1.__spreadArrays([this.get(key, preservePDFNull)], types3));
+          var value = (_a6 = this.context).lookup.apply(_a6, tslib_1.__spreadArrays([this.get(key, preservePDFNull)], types3));
           if (value === PDFNull_1.default && !preservePDFNull)
             return void 0;
           return value;
@@ -28761,7 +28761,7 @@ var require_PDFDict = __commonJS({
           var clone = PDFDict2.withContext(context3 || this.context);
           var entries = this.entries();
           for (var idx = 0, len = entries.length; idx < len; idx++) {
-            var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+            var _a6 = entries[idx], key = _a6[0], value = _a6[1];
             clone.set(key, value);
           }
           return clone;
@@ -28770,7 +28770,7 @@ var require_PDFDict = __commonJS({
           var dictString = "<<\n";
           var entries = this.entries();
           for (var idx = 0, len = entries.length; idx < len; idx++) {
-            var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+            var _a6 = entries[idx], key = _a6[0], value = _a6[1];
             dictString += key.toString() + " " + value.toString() + "\n";
           }
           dictString += ">>";
@@ -28780,7 +28780,7 @@ var require_PDFDict = __commonJS({
           var size = 5;
           var entries = this.entries();
           for (var idx = 0, len = entries.length; idx < len; idx++) {
-            var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+            var _a6 = entries[idx], key = _a6[0], value = _a6[1];
             size += key.sizeInBytes() + value.sizeInBytes() + 2;
           }
           return size;
@@ -28792,7 +28792,7 @@ var require_PDFDict = __commonJS({
           buffer2[offset++] = CharCodes_1.default.Newline;
           var entries = this.entries();
           for (var idx = 0, len = entries.length; idx < len; idx++) {
-            var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+            var _a6 = entries[idx], key = _a6[0], value = _a6[1];
             offset += key.copyBytesInto(buffer2, offset);
             buffer2[offset++] = CharCodes_1.default.Space;
             offset += value.copyBytesInto(buffer2, offset);
@@ -29211,19 +29211,19 @@ var require_PDFContentStream = __commonJS({
           return _this;
         }
         PDFContentStream2.prototype.push = function() {
-          var _a5;
+          var _a6;
           var operators = [];
           for (var _i = 0; _i < arguments.length; _i++) {
             operators[_i] = arguments[_i];
           }
-          (_a5 = this.operators).push.apply(_a5, operators);
+          (_a6 = this.operators).push.apply(_a6, operators);
         };
         PDFContentStream2.prototype.clone = function(context3) {
           var operators = new Array(this.operators.length);
           for (var idx = 0, len = this.operators.length; idx < len; idx++) {
             operators[idx] = this.operators[idx].clone(context3);
           }
-          var _a5 = this, dict = _a5.dict, encode2 = _a5.encode;
+          var _a6 = this, dict = _a6.dict, encode2 = _a6.encode;
           return PDFContentStream2.of(dict.clone(context3), operators, encode2);
         };
         PDFContentStream2.prototype.getContentsString = function() {
@@ -29311,9 +29311,9 @@ var require_PDFContext = __commonJS({
     var PDFContentStream_1 = tslib_1.__importDefault(require_PDFContentStream());
     var utils_1 = require_utils5();
     var rng_1 = require_rng();
-    var byAscendingObjectNumber = function(_a5, _b2) {
-      var a = _a5[0];
-      var b = _b2[0];
+    var byAscendingObjectNumber = function(_a6, _b3) {
+      var a = _a6[0];
+      var b = _b3[0];
       return a.objectNumber - b.objectNumber;
     };
     var PDFContext = (
@@ -29388,7 +29388,7 @@ var require_PDFContext = __commonJS({
         PDFContext2.prototype.getObjectRef = function(pdfObject) {
           var entries = Array.from(this.indirectObjects.entries());
           for (var idx = 0, len = entries.length; idx < len; idx++) {
-            var _a5 = entries[idx], ref = _a5[0], object = _a5[1];
+            var _a6 = entries[idx], ref = _a6[0], object = _a6[1];
             if (object === pdfObject) {
               return ref;
             }
@@ -29515,7 +29515,7 @@ var require_PDFPageLeaf = __commonJS({
           var clone = PDFPageLeaf2.fromMapWithContext(/* @__PURE__ */ new Map(), context3 || this.context, this.autoNormalizeCTM);
           var entries = this.entries();
           for (var idx = 0, len = entries.length; idx < len; idx++) {
-            var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+            var _a6 = entries[idx], key = _a6[0], value = _a6[1];
             clone.set(key, value);
           }
           return clone;
@@ -29742,7 +29742,7 @@ var require_PDFObjectCopier = __commonJS({
             _this.traversedObjects.set(originalDict, clonedDict);
             var entries = originalDict.entries();
             for (var idx = 0, len = entries.length; idx < len; idx++) {
-              var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+              var _a6 = entries[idx], key = _a6[0], value = _a6[1];
               clonedDict.set(key, _this.copy(value));
             }
             return clonedDict;
@@ -29767,7 +29767,7 @@ var require_PDFObjectCopier = __commonJS({
             _this.traversedObjects.set(originalStream, clonedStream);
             var entries = originalStream.dict.entries();
             for (var idx = 0, len = entries.length; idx < len; idx++) {
-              var _a5 = entries[idx], key = _a5[0], value = _a5[1];
+              var _a6 = entries[idx], key = _a6[0], value = _a6[1];
               clonedStream.dict.set(key, _this.copy(value));
             }
             return clonedStream;
@@ -30057,7 +30057,7 @@ var require_PDFObjectStream = __commonJS({
         PDFObjectStream2.prototype.getContentsString = function() {
           var value = this.offsetsString;
           for (var idx = 0, len = this.objects.length; idx < len; idx++) {
-            var _a5 = this.objects[idx], object = _a5[1];
+            var _a6 = this.objects[idx], object = _a6[1];
             value += object + "\n";
           }
           return value;
@@ -30066,7 +30066,7 @@ var require_PDFObjectStream = __commonJS({
           var buffer2 = new Uint8Array(this.getUnencodedContentsSize());
           var offset = utils_1.copyStringIntoBuffer(this.offsetsString, buffer2, 0);
           for (var idx = 0, len = this.objects.length; idx < len; idx++) {
-            var _a5 = this.objects[idx], object = _a5[1];
+            var _a6 = this.objects[idx], object = _a6[1];
             offset += object.copyBytesInto(buffer2, offset);
             buffer2[offset++] = CharCodes_1.default.Newline;
           }
@@ -30078,7 +30078,7 @@ var require_PDFObjectStream = __commonJS({
         PDFObjectStream2.prototype.computeOffsetsString = function() {
           var offsetsString = "";
           for (var idx = 0, len = this.offsets.length; idx < len; idx++) {
-            var _a5 = this.offsets[idx], objectNumber = _a5[0], offset = _a5[1];
+            var _a6 = this.offsets[idx], objectNumber = _a6[0], offset = _a6[1];
             offsetsString += objectNumber + " " + offset + " ";
           }
           return offsetsString;
@@ -30087,7 +30087,7 @@ var require_PDFObjectStream = __commonJS({
           var offset = 0;
           var offsets = new Array(this.objects.length);
           for (var idx = 0, len = this.objects.length; idx < len; idx++) {
-            var _a5 = this.objects[idx], ref = _a5[0], object = _a5[1];
+            var _a6 = this.objects[idx], ref = _a6[0], object = _a6[1];
             offsets[idx] = [ref.objectNumber, offset];
             offset += object.sizeInBytes() + 1;
           }
@@ -30134,13 +30134,13 @@ var require_PDFWriter = __commonJS({
         }
         PDFWriter2.prototype.serializeToBuffer = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, size, header, indirectObjects, xref, trailerDict, trailer, offset, buffer2, idx, len, _b2, ref, object, objectNumber, generationNumber, n;
+            var _a6, size, header, indirectObjects, xref, trailerDict, trailer, offset, buffer2, idx, len, _b3, ref, object, objectNumber, generationNumber, n;
             return tslib_1.__generator(this, function(_c2) {
               switch (_c2.label) {
                 case 0:
                   return [4, this.computeBufferSize()];
                 case 1:
-                  _a5 = _c2.sent(), size = _a5.size, header = _a5.header, indirectObjects = _a5.indirectObjects, xref = _a5.xref, trailerDict = _a5.trailerDict, trailer = _a5.trailer;
+                  _a6 = _c2.sent(), size = _a6.size, header = _a6.header, indirectObjects = _a6.indirectObjects, xref = _a6.xref, trailerDict = _a6.trailerDict, trailer = _a6.trailer;
                   offset = 0;
                   buffer2 = new Uint8Array(size);
                   offset += header.copyBytesInto(buffer2, offset);
@@ -30150,7 +30150,7 @@ var require_PDFWriter = __commonJS({
                   _c2.label = 2;
                 case 2:
                   if (!(idx < len)) return [3, 5];
-                  _b2 = indirectObjects[idx], ref = _b2[0], object = _b2[1];
+                  _b3 = indirectObjects[idx], ref = _b3[0], object = _b3[1];
                   objectNumber = String(ref.objectNumber);
                   offset += utils_1.copyStringIntoBuffer(objectNumber, buffer2, offset);
                   buffer2[offset++] = CharCodes_1.default.Space;
@@ -30196,8 +30196,8 @@ var require_PDFWriter = __commonJS({
             });
           });
         };
-        PDFWriter2.prototype.computeIndirectObjectSize = function(_a5) {
-          var ref = _a5[0], object = _a5[1];
+        PDFWriter2.prototype.computeIndirectObjectSize = function(_a6) {
+          var ref = _a6[0], object = _a6[1];
           var refSize = ref.sizeInBytes() + 3;
           var objectSize = object.sizeInBytes() + 9;
           return refSize + objectSize;
@@ -30214,15 +30214,15 @@ var require_PDFWriter = __commonJS({
         PDFWriter2.prototype.computeBufferSize = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var header, size, xref, indirectObjects, idx, len, indirectObject, ref, xrefOffset, trailerDict, trailer;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   header = PDFHeader_1.default.forVersion(1, 7);
                   size = header.sizeInBytes() + 2;
                   xref = PDFCrossRefSection_1.default.create();
                   indirectObjects = this.context.enumerateIndirectObjects();
                   idx = 0, len = indirectObjects.length;
-                  _a5.label = 1;
+                  _a6.label = 1;
                 case 1:
                   if (!(idx < len)) return [3, 4];
                   indirectObject = indirectObjects[idx];
@@ -30232,8 +30232,8 @@ var require_PDFWriter = __commonJS({
                   if (!this.shouldWaitForTick(1)) return [3, 3];
                   return [4, utils_1.waitForTick()];
                 case 2:
-                  _a5.sent();
-                  _a5.label = 3;
+                  _a6.sent();
+                  _a6.label = 3;
                 case 3:
                   idx++;
                   return [3, 1];
@@ -30368,7 +30368,7 @@ var require_PDFCrossRefStream = __commonJS({
             var entryTuples = _this.entryTuplesCache.access();
             var widths = [0, 0, 0];
             for (var idx = 0, len = entryTuples.length; idx < len; idx++) {
-              var _a5 = entryTuples[idx], first = _a5[0], second = _a5[1], third = _a5[2];
+              var _a6 = entryTuples[idx], first = _a6[0], second = _a6[1], third = _a6[2];
               var firstSize = utils_1.sizeInBytes(first);
               var secondSize = utils_1.sizeInBytes(second);
               var thirdSize = utils_1.sizeInBytes(third);
@@ -30413,7 +30413,7 @@ var require_PDFCrossRefStream = __commonJS({
           this.contentsCache.invalidate();
         };
         PDFCrossRefStream2.prototype.clone = function(context3) {
-          var _a5 = this, dict = _a5.dict, entries = _a5.entries, encode2 = _a5.encode;
+          var _a6 = this, dict = _a6.dict, entries = _a6.entries, encode2 = _a6.encode;
           return PDFCrossRefStream2.of(dict.clone(context3), entries.slice(), encode2);
         };
         PDFCrossRefStream2.prototype.getContentsString = function() {
@@ -30421,7 +30421,7 @@ var require_PDFCrossRefStream = __commonJS({
           var byteWidths = this.maxByteWidthsCache.access();
           var value = "";
           for (var entryIdx = 0, entriesLen = entryTuples.length; entryIdx < entriesLen; entryIdx++) {
-            var _a5 = entryTuples[entryIdx], first = _a5[0], second = _a5[1], third = _a5[2];
+            var _a6 = entryTuples[entryIdx], first = _a6[0], second = _a6[1], third = _a6[2];
             var firstBytes = utils_1.reverseArray(utils_1.bytesFor(first));
             var secondBytes = utils_1.reverseArray(utils_1.bytesFor(second));
             var thirdBytes = utils_1.reverseArray(utils_1.bytesFor(third));
@@ -30443,7 +30443,7 @@ var require_PDFCrossRefStream = __commonJS({
           var buffer2 = new Uint8Array(this.getUnencodedContentsSize());
           var offset = 0;
           for (var entryIdx = 0, entriesLen = entryTuples.length; entryIdx < entriesLen; entryIdx++) {
-            var _a5 = entryTuples[entryIdx], first = _a5[0], second = _a5[1], third = _a5[2];
+            var _a6 = entryTuples[entryIdx], first = _a6[0], second = _a6[1], third = _a6[2];
             var firstBytes = utils_1.reverseArray(utils_1.bytesFor(first));
             var secondBytes = utils_1.reverseArray(utils_1.bytesFor(second));
             var thirdBytes = utils_1.reverseArray(utils_1.bytesFor(third));
@@ -30523,8 +30523,8 @@ var require_PDFStreamWriter = __commonJS({
         PDFStreamWriter2.prototype.computeBufferSize = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var objectNumber, header, size, xrefStream, uncompressedObjects, compressedObjects, objectStreamRefs, indirectObjects, idx, len, indirectObject, ref, object, shouldNotCompress, chunk, objectStreamRef, idx, len, chunk, ref, objectStream, xrefStreamRef, xrefOffset, trailer;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   objectNumber = this.context.largestObjectNumber + 1;
                   header = PDFHeader_1.default.forVersion(1, 7);
@@ -30535,7 +30535,7 @@ var require_PDFStreamWriter = __commonJS({
                   objectStreamRefs = [];
                   indirectObjects = this.context.enumerateIndirectObjects();
                   idx = 0, len = indirectObjects.length;
-                  _a5.label = 1;
+                  _a6.label = 1;
                 case 1:
                   if (!(idx < len)) return [3, 6];
                   indirectObject = indirectObjects[idx];
@@ -30548,8 +30548,8 @@ var require_PDFStreamWriter = __commonJS({
                   if (!this.shouldWaitForTick(1)) return [3, 3];
                   return [4, utils_1.waitForTick()];
                 case 2:
-                  _a5.sent();
-                  _a5.label = 3;
+                  _a6.sent();
+                  _a6.label = 3;
                 case 3:
                   return [3, 5];
                 case 4:
@@ -30563,13 +30563,13 @@ var require_PDFStreamWriter = __commonJS({
                   }
                   xrefStream.addCompressedEntry(ref, objectStreamRef, chunk.length);
                   chunk.push(indirectObject);
-                  _a5.label = 5;
+                  _a6.label = 5;
                 case 5:
                   idx++;
                   return [3, 1];
                 case 6:
                   idx = 0, len = compressedObjects.length;
-                  _a5.label = 7;
+                  _a6.label = 7;
                 case 7:
                   if (!(idx < len)) return [3, 10];
                   chunk = compressedObjects[idx];
@@ -30581,8 +30581,8 @@ var require_PDFStreamWriter = __commonJS({
                   if (!this.shouldWaitForTick(chunk.length)) return [3, 9];
                   return [4, utils_1.waitForTick()];
                 case 8:
-                  _a5.sent();
-                  _a5.label = 9;
+                  _a6.sent();
+                  _a6.label = 9;
                 case 9:
                   idx++;
                   return [3, 7];
@@ -30740,8 +30740,8 @@ var require_StandardFontEmbedder = __commonJS({
           if (options === void 0) {
             options = {};
           }
-          var _a5 = options.descender, descender = _a5 === void 0 ? true : _a5;
-          var _b2 = this.font, Ascender = _b2.Ascender, Descender = _b2.Descender, FontBBox = _b2.FontBBox;
+          var _a6 = options.descender, descender = _a6 === void 0 ? true : _a6;
+          var _b3 = this.font, Ascender = _b3.Ascender, Descender = _b3.Descender, FontBBox = _b3.FontBBox;
           var yTop = Ascender || FontBBox[3];
           var yBottom = Descender || FontBBox[1];
           var height = yTop - yBottom;
@@ -30750,7 +30750,7 @@ var require_StandardFontEmbedder = __commonJS({
           return height / 1e3 * size;
         };
         StandardFontEmbedder2.prototype.sizeOfFontAtHeight = function(height) {
-          var _a5 = this.font, Ascender = _a5.Ascender, Descender = _a5.Descender, FontBBox = _a5.FontBBox;
+          var _a6 = this.font, Ascender = _a6.Ascender, Descender = _a6.Descender, FontBBox = _a6.FontBBox;
           var yTop = Ascender || FontBBox[3];
           var yBottom = Descender || FontBBox[1];
           return 1e3 * height / (yTop - yBottom);
@@ -30810,8 +30810,8 @@ var require_CMap = __commonJS({
       return fillCmapTemplate(bfChars);
     };
     var fillCmapTemplate = function(bfChars) {
-      return "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo <<\n  /Registry (Adobe)\n  /Ordering (UCS)\n  /Supplement 0\n>> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000><ffff>\nendcodespacerange\n" + bfChars.length + " beginbfchar\n" + bfChars.map(function(_a5) {
-        var glyphId = _a5[0], codePoint = _a5[1];
+      return "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo <<\n  /Registry (Adobe)\n  /Ordering (UCS)\n  /Supplement 0\n>> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000><ffff>\nendcodespacerange\n" + bfChars.length + " beginbfchar\n" + bfChars.map(function(_a6) {
+        var glyphId = _a6[0], codePoint = _a6[1];
         return glyphId + " " + codePoint;
       }).join("\n") + "\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
     };
@@ -31044,12 +31044,12 @@ var require_CustomFontEmbedder = __commonJS({
         CustomFontEmbedder2.for = function(fontkit, fontData, customName, fontFeatures) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var font;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, fontkit.create(fontData)];
                 case 1:
-                  font = _a5.sent();
+                  font = _a6.sent();
                   return [2, new CustomFontEmbedder2(font, fontData, customName, fontFeatures)];
               }
             });
@@ -31076,8 +31076,8 @@ var require_CustomFontEmbedder = __commonJS({
           if (options === void 0) {
             options = {};
           }
-          var _a5 = options.descender, descender = _a5 === void 0 ? true : _a5;
-          var _b2 = this.font, ascent = _b2.ascent, descent = _b2.descent, bbox = _b2.bbox;
+          var _a6 = options.descender, descender = _a6 === void 0 ? true : _a6;
+          var _b3 = this.font, ascent = _b3.ascent, descent = _b3.descent, bbox = _b3.bbox;
           var yTop = (ascent || bbox.maxY) * this.scale;
           var yBottom = (descent || bbox.minY) * this.scale;
           var height = yTop - yBottom;
@@ -31086,7 +31086,7 @@ var require_CustomFontEmbedder = __commonJS({
           return height / 1e3 * size;
         };
         CustomFontEmbedder2.prototype.sizeOfFontAtHeight = function(height) {
-          var _a5 = this.font, ascent = _a5.ascent, descent = _a5.descent, bbox = _a5.bbox;
+          var _a6 = this.font, ascent = _a6.ascent, descent = _a6.descent, bbox = _a6.bbox;
           var yTop = (ascent || bbox.maxY) * this.scale;
           var yBottom = (descent || bbox.minY) * this.scale;
           return 1e3 * height / (yTop - yBottom);
@@ -31098,12 +31098,12 @@ var require_CustomFontEmbedder = __commonJS({
         CustomFontEmbedder2.prototype.embedFontDict = function(context3, ref) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var cidFontDictRef, unicodeCMapRef, fontDict;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, this.embedCIDFontDict(context3)];
                 case 1:
-                  cidFontDictRef = _a5.sent();
+                  cidFontDictRef = _a6.sent();
                   unicodeCMapRef = this.embedUnicodeCmap(context3);
                   fontDict = context3.obj({
                     Type: "Font",
@@ -31133,12 +31133,12 @@ var require_CustomFontEmbedder = __commonJS({
         CustomFontEmbedder2.prototype.embedCIDFontDict = function(context3) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var fontDescriptorRef, cidFontDict;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, this.embedFontDescriptor(context3)];
                 case 1:
-                  fontDescriptorRef = _a5.sent();
+                  fontDescriptorRef = _a6.sent();
                   cidFontDict = context3.obj({
                     Type: "Font",
                     Subtype: this.isCFF() ? "CIDFontType0" : "CIDFontType2",
@@ -31159,7 +31159,7 @@ var require_CustomFontEmbedder = __commonJS({
         };
         CustomFontEmbedder2.prototype.embedFontDescriptor = function(context3) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var fontStreamRef, scale, _a5, italicAngle, ascent, descent, capHeight, xHeight, _b2, minX, minY, maxX, maxY, fontDescriptor;
+            var fontStreamRef, scale, _a6, italicAngle, ascent, descent, capHeight, xHeight, _b3, minX, minY, maxX, maxY, fontDescriptor;
             var _c2;
             return tslib_1.__generator(this, function(_d2) {
               switch (_d2.label) {
@@ -31168,8 +31168,8 @@ var require_CustomFontEmbedder = __commonJS({
                 case 1:
                   fontStreamRef = _d2.sent();
                   scale = this.scale;
-                  _a5 = this.font, italicAngle = _a5.italicAngle, ascent = _a5.ascent, descent = _a5.descent, capHeight = _a5.capHeight, xHeight = _a5.xHeight;
-                  _b2 = this.font.bbox, minX = _b2.minX, minY = _b2.minY, maxX = _b2.maxX, maxY = _b2.maxY;
+                  _a6 = this.font, italicAngle = _a6.italicAngle, ascent = _a6.ascent, descent = _a6.descent, capHeight = _a6.capHeight, xHeight = _a6.xHeight;
+                  _b3 = this.font.bbox, minX = _b3.minX, minY = _b3.minY, maxX = _b3.maxX, maxY = _b3.maxY;
                   fontDescriptor = context3.obj((_c2 = {
                     Type: "FontDescriptor",
                     FontName: this.baseFontName,
@@ -31191,21 +31191,21 @@ var require_CustomFontEmbedder = __commonJS({
         };
         CustomFontEmbedder2.prototype.serializeFont = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               return [2, this.fontData];
             });
           });
         };
         CustomFontEmbedder2.prototype.embedFontStream = function(context3) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var fontStream, _a5, _b2;
+            var fontStream, _a6, _b3;
             return tslib_1.__generator(this, function(_c2) {
               switch (_c2.label) {
                 case 0:
-                  _b2 = (_a5 = context3).flateStream;
+                  _b3 = (_a6 = context3).flateStream;
                   return [4, this.serializeFont()];
                 case 1:
-                  fontStream = _b2.apply(_a5, [_c2.sent(), {
+                  fontStream = _b3.apply(_a6, [_c2.sent(), {
                     Subtype: this.isCFF() ? "CIDFontType0C" : void 0
                   }]);
                   return [2, context3.register(fontStream)];
@@ -31275,12 +31275,12 @@ var require_CustomFontSubsetEmbedder = __commonJS({
         CustomFontSubsetEmbedder2.for = function(fontkit, fontData, customFontName, fontFeatures) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var font;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, fontkit.create(fontData)];
                 case 1:
-                  font = _a5.sent();
+                  font = _a6.sent();
                   return [2, new CustomFontSubsetEmbedder2(font, fontData, customFontName, fontFeatures)];
               }
             });
@@ -31313,8 +31313,8 @@ var require_CustomFontSubsetEmbedder = __commonJS({
               return parts.push(bytes);
             }).on("end", function() {
               return resolve(utils_1.mergeUint8Arrays(parts));
-            }).on("error", function(err) {
-              return reject(err);
+            }).on("error", function(err2) {
+              return reject(err2);
             });
           });
         };
@@ -31364,9 +31364,9 @@ var require_FileEmbedder = __commonJS({
         };
         FileEmbedder2.prototype.embedIntoContext = function(context3, ref) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, mimeType, description, creationDate, modificationDate, afRelationship, embeddedFileStream, embeddedFileStreamRef, fileSpecDict;
-            return tslib_1.__generator(this, function(_b2) {
-              _a5 = this.options, mimeType = _a5.mimeType, description = _a5.description, creationDate = _a5.creationDate, modificationDate = _a5.modificationDate, afRelationship = _a5.afRelationship;
+            var _a6, mimeType, description, creationDate, modificationDate, afRelationship, embeddedFileStream, embeddedFileStreamRef, fileSpecDict;
+            return tslib_1.__generator(this, function(_b3) {
+              _a6 = this.options, mimeType = _a6.mimeType, description = _a6.description, creationDate = _a6.creationDate, modificationDate = _a6.modificationDate, afRelationship = _a6.afRelationship;
               embeddedFileStream = context3.flateStream(this.fileData, {
                 Type: "EmbeddedFile",
                 Subtype: mimeType !== null && mimeType !== void 0 ? mimeType : void 0,
@@ -31452,7 +31452,7 @@ var require_JpegEmbedder = __commonJS({
         JpegEmbedder2.for = function(imageData) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var dataView, soi, pos, marker2, bitsPerComponent, height, width, channelByte, channelName, colorSpace;
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               dataView = new DataView(imageData.buffer);
               soi = dataView.getUint16(0);
               if (soi !== 65496)
@@ -31485,7 +31485,7 @@ var require_JpegEmbedder = __commonJS({
         JpegEmbedder2.prototype.embedIntoContext = function(context3, ref) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var xObject;
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               xObject = context3.stream(this.imageData, {
                 Type: "XObject",
                 Subtype: "Image",
@@ -31688,7 +31688,7 @@ var require_UPNG = __commonJS({
         frames: []
       };
       var dd = new Uint8Array(data.length), doff = 0;
-      var fd, foff = 0;
+      var fd2, foff = 0;
       var mgck = [137, 80, 78, 71, 13, 10, 26, 10];
       for (var i = 0; i < 8; i++) if (data[i] != mgck[i]) throw "The input is not a PNG file!";
       while (offset < data.length) {
@@ -31706,11 +31706,11 @@ var require_UPNG = __commonJS({
             num_frames: rUi(data, offset),
             num_plays: rUi(data, offset + 4)
           };
-          fd = new Uint8Array(data.length);
+          fd2 = new Uint8Array(data.length);
         } else if (type == "fcTL") {
           if (foff != 0) {
             var fr = out.frames[out.frames.length - 1];
-            fr.data = UPNG.decode._decompress(out, fd.slice(0, foff), fr.rect.width, fr.rect.height);
+            fr.data = UPNG.decode._decompress(out, fd2.slice(0, foff), fr.rect.width, fr.rect.height);
             foff = 0;
           }
           var rct = {
@@ -31729,7 +31729,7 @@ var require_UPNG = __commonJS({
           };
           out.frames.push(frm);
         } else if (type == "fdAT") {
-          for (var i = 0; i < len - 4; i++) fd[foff + i] = data[offset + i + 4];
+          for (var i = 0; i < len - 4; i++) fd2[foff + i] = data[offset + i + 4];
           foff += len - 4;
         } else if (type == "pHYs") {
           out.tabs[type] = [bin.readUint(data, offset), bin.readUint(data, offset + 4), data[offset + 8]];
@@ -31783,7 +31783,7 @@ var require_UPNG = __commonJS({
       }
       if (foff != 0) {
         var fr = out.frames[out.frames.length - 1];
-        fr.data = UPNG.decode._decompress(out, fd.slice(0, foff), fr.rect.width, fr.rect.height);
+        fr.data = UPNG.decode._decompress(out, fd2.slice(0, foff), fr.rect.width, fr.rect.height);
         foff = 0;
       }
       out.data = UPNG.decode._decompress(out, dd, out.width, out.height);
@@ -32589,28 +32589,28 @@ var require_UPNG = __commonJS({
           var tlim = forbidPrev || alwaysBlend || j == 1 || frms[j - 2].dispose != 0 ? 1 : 2, tstp = 0, tarea = 1e9;
           for (var it = 0; it < tlim; it++) {
             var pimg = new Uint8Array(bufs[j - 1 - it]), p32 = new Uint32Array(bufs[j - 1 - it]);
-            var mix = w, miy = h, max = -1, may = -1;
+            var mix = w, miy = h, max2 = -1, may = -1;
             for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
               var i = y * w + x;
               if (cimg32[i] != p32[i]) {
                 if (x < mix) mix = x;
-                if (x > max) max = x;
+                if (x > max2) max2 = x;
                 if (y < miy) miy = y;
                 if (y > may) may = y;
               }
             }
-            if (max == -1) mix = miy = max = may = 0;
+            if (max2 == -1) mix = miy = max2 = may = 0;
             if (evenCrd) {
               if ((mix & 1) == 1) mix--;
               if ((miy & 1) == 1) miy--;
             }
-            var sarea = (max - mix + 1) * (may - miy + 1);
+            var sarea = (max2 - mix + 1) * (may - miy + 1);
             if (sarea < tarea) {
               tarea = sarea;
               tstp = it;
               nx = mix;
               ny = miy;
-              nw = max - mix + 1;
+              nw = max2 - mix + 1;
               nh = may - miy + 1;
             }
           }
@@ -32666,19 +32666,19 @@ var require_UPNG = __commonJS({
       var U8 = Uint8Array, U32 = Uint32Array;
       var pimg = new U8(bufs[i - 1]), pimg32 = new U32(bufs[i - 1]), nimg = i + 1 < bufs.length ? new U8(bufs[i + 1]) : null;
       var cimg = new U8(bufs[i]), cimg32 = new U32(cimg.buffer);
-      var mix = w, miy = h, max = -1, may = -1;
+      var mix = w, miy = h, max2 = -1, may = -1;
       for (var y = 0; y < r.height; y++) for (var x = 0; x < r.width; x++) {
         var cx = r.x + x, cy = r.y + y;
         var j = cy * w + cx, cc = cimg32[j];
         if (cc == 0 || frms[i - 1].dispose == 0 && pimg32[j] == cc && (nimg == null || nimg[j * 4 + 3] != 0)) {
         } else {
           if (cx < mix) mix = cx;
-          if (cx > max) max = cx;
+          if (cx > max2) max2 = cx;
           if (cy < miy) miy = cy;
           if (cy > may) may = cy;
         }
       }
-      if (max == -1) mix = miy = max = may = 0;
+      if (max2 == -1) mix = miy = max2 = may = 0;
       if (evenCrd) {
         if ((mix & 1) == 1) mix--;
         if ((miy & 1) == 1) miy--;
@@ -32686,7 +32686,7 @@ var require_UPNG = __commonJS({
       r = {
         x: mix,
         y: miy,
-        width: max - mix + 1,
+        width: max2 - mix + 1,
         height: may - miy + 1
       };
       var fr = frms[i];
@@ -32790,8 +32790,8 @@ var require_UPNG = __commonJS({
         plte: leafs
       };
     };
-    UPNG.quantize.getKDtree = function(nimg, ps, err) {
-      if (err == null) err = 1e-4;
+    UPNG.quantize.getKDtree = function(nimg, ps, err2) {
+      if (err2 == null) err2 = 1e-4;
       var nimg32 = new Uint32Array(nimg.buffer);
       var root = {
         i0: 0,
@@ -32811,7 +32811,7 @@ var require_UPNG = __commonJS({
           maxL = leafs[i].est.L;
           mi = i;
         }
-        if (maxL < err) break;
+        if (maxL < err2) break;
         var node = leafs[mi];
         var s0 = UPNG.quantize.splitPixels(nimg, nimg32, node.i0, node.i1, node.est.e, node.est.eMq255);
         var s0wrong = node.i0 >= s0 || node.i1 <= s0;
@@ -33047,7 +33047,7 @@ var require_png = __commonJS({
           if (frames.length > 1)
             throw new Error("Animated PNGs are not supported");
           var frame = new Uint8Array(frames[0]);
-          var _a5 = splitAlphaChannel(frame), rgbChannel = _a5.rgbChannel, alphaChannel = _a5.alphaChannel;
+          var _a6 = splitAlphaChannel(frame), rgbChannel = _a6.rgbChannel, alphaChannel = _a6.alphaChannel;
           this.rgbChannel = rgbChannel;
           var hasAlphaValues = alphaChannel.some(function(a) {
             return a < 255;
@@ -33089,7 +33089,7 @@ var require_PngEmbedder = __commonJS({
         PngEmbedder2.for = function(imageData) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var png;
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               png = png_1.PNG.load(imageData);
               return [2, new PngEmbedder2(png)];
             });
@@ -33098,7 +33098,7 @@ var require_PngEmbedder = __commonJS({
         PngEmbedder2.prototype.embedIntoContext = function(context3, ref) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var SMask, xObject;
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               SMask = this.embedAlphaChannel(context3);
               xObject = context3.flateStream(this.image.rgbChannel, {
                 Type: "XObject",
@@ -33188,9 +33188,9 @@ var require_Stream = __commonJS({
         Stream3.prototype.getInt32 = function() {
           var b0 = this.getByte();
           var b1 = this.getByte();
-          var b2 = this.getByte();
+          var b22 = this.getByte();
           var b3 = this.getByte();
-          return (b0 << 24) + (b1 << 16) + (b2 << 8) + b3;
+          return (b0 << 24) + (b1 << 16) + (b22 << 8) + b3;
         };
         Stream3.prototype.getBytes = function(length, forceClamped) {
           if (forceClamped === void 0) {
@@ -33305,9 +33305,9 @@ var require_DecodeStream = __commonJS({
         DecodeStream2.prototype.getInt32 = function() {
           var b0 = this.getByte();
           var b1 = this.getByte();
-          var b2 = this.getByte();
+          var b22 = this.getByte();
           var b3 = this.getByte();
-          return (b0 << 24) + (b1 << 16) + (b2 << 8) + b3;
+          return (b0 << 24) + (b1 << 16) + (b22 << 8) + b3;
         };
         DecodeStream2.prototype.getBytes = function(length, forceClamped) {
           if (forceClamped === void 0) {
@@ -34352,21 +34352,21 @@ var require_FlateStream = __commonJS({
             }
           }
         };
-        FlateStream2.prototype.getBits = function(bits) {
+        FlateStream2.prototype.getBits = function(bits2) {
           var str = this.stream;
           var codeSize = this.codeSize;
           var codeBuf = this.codeBuf;
           var b;
-          while (codeSize < bits) {
+          while (codeSize < bits2) {
             if ((b = str.getByte()) === -1) {
               throw new Error("Bad encoding in flate stream");
             }
             codeBuf |= b << codeSize;
             codeSize += 8;
           }
-          b = codeBuf & (1 << bits) - 1;
-          this.codeBuf = codeBuf >> bits;
-          this.codeSize = codeSize -= bits;
+          b = codeBuf & (1 << bits2) - 1;
+          this.codeBuf = codeBuf >> bits2;
+          this.codeSize = codeSize -= bits2;
           return b;
         };
         FlateStream2.prototype.getCode = function(table2) {
@@ -34656,8 +34656,8 @@ var require_decode = __commonJS({
       }
       throw new errors_1.UnsupportedEncodingError(encoding.asString());
     };
-    exports2.decodePDFRawStream = function(_a5) {
-      var dict = _a5.dict, contents = _a5.contents;
+    exports2.decodePDFRawStream = function(_a6) {
+      var dict = _a6.dict, contents = _a6.contents;
       var stream = new Stream_1.default(contents);
       var Filter = dict.lookup(PDFName_1.default.of("Filter"));
       var DecodeParms = dict.lookup(PDFName_1.default.of("DecodeParms"));
@@ -34711,20 +34711,20 @@ var require_PDFPageEmbedder = __commonJS({
         }
         PDFPageEmbedder2.for = function(page, boundingBox, transformationMatrix) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               return [2, new PDFPageEmbedder2(page, boundingBox, transformationMatrix)];
             });
           });
         };
         PDFPageEmbedder2.prototype.embedIntoContext = function(context3, ref) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, Contents, Resources, decodedContents, _b2, left, bottom, right, top, xObject;
+            var _a6, Contents, Resources, decodedContents, _b3, left, bottom, right, top, xObject;
             return tslib_1.__generator(this, function(_c2) {
-              _a5 = this.page.normalizedEntries(), Contents = _a5.Contents, Resources = _a5.Resources;
+              _a6 = this.page.normalizedEntries(), Contents = _a6.Contents, Resources = _a6.Resources;
               if (!Contents)
                 throw new errors_1.MissingPageContentsEmbeddingError();
               decodedContents = this.decodeContents(Contents);
-              _b2 = this.boundingBox, left = _b2.left, bottom = _b2.bottom, right = _b2.right, top = _b2.top;
+              _b3 = this.boundingBox, left = _b3.left, bottom = _b3.bottom, right = _b3.right, top = _b3.top;
               xObject = context3.flateStream(decodedContents, {
                 Type: "XObject",
                 Subtype: "Form",
@@ -34874,52 +34874,52 @@ var require_ViewerPreferences = __commonJS({
           return void 0;
         };
         ViewerPreferences2.prototype.getHideToolbar = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.HideToolbar()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean()) !== null && _b2 !== void 0 ? _b2 : false;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.HideToolbar()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean()) !== null && _b3 !== void 0 ? _b3 : false;
         };
         ViewerPreferences2.prototype.getHideMenubar = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.HideMenubar()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean()) !== null && _b2 !== void 0 ? _b2 : false;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.HideMenubar()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean()) !== null && _b3 !== void 0 ? _b3 : false;
         };
         ViewerPreferences2.prototype.getHideWindowUI = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.HideWindowUI()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean()) !== null && _b2 !== void 0 ? _b2 : false;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.HideWindowUI()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean()) !== null && _b3 !== void 0 ? _b3 : false;
         };
         ViewerPreferences2.prototype.getFitWindow = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.FitWindow()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean()) !== null && _b2 !== void 0 ? _b2 : false;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.FitWindow()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean()) !== null && _b3 !== void 0 ? _b3 : false;
         };
         ViewerPreferences2.prototype.getCenterWindow = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.CenterWindow()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean()) !== null && _b2 !== void 0 ? _b2 : false;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.CenterWindow()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean()) !== null && _b3 !== void 0 ? _b3 : false;
         };
         ViewerPreferences2.prototype.getDisplayDocTitle = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.DisplayDocTitle()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean()) !== null && _b2 !== void 0 ? _b2 : false;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.DisplayDocTitle()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean()) !== null && _b3 !== void 0 ? _b3 : false;
         };
         ViewerPreferences2.prototype.getNonFullScreenPageMode = function() {
-          var _a5, _b2;
-          var mode = (_a5 = this.NonFullScreenPageMode()) === null || _a5 === void 0 ? void 0 : _a5.decodeText();
-          return (_b2 = asEnum(mode, NonFullScreenPageMode)) !== null && _b2 !== void 0 ? _b2 : NonFullScreenPageMode.UseNone;
+          var _a6, _b3;
+          var mode = (_a6 = this.NonFullScreenPageMode()) === null || _a6 === void 0 ? void 0 : _a6.decodeText();
+          return (_b3 = asEnum(mode, NonFullScreenPageMode)) !== null && _b3 !== void 0 ? _b3 : NonFullScreenPageMode.UseNone;
         };
         ViewerPreferences2.prototype.getReadingDirection = function() {
-          var _a5, _b2;
-          var direction = (_a5 = this.Direction()) === null || _a5 === void 0 ? void 0 : _a5.decodeText();
-          return (_b2 = asEnum(direction, ReadingDirection)) !== null && _b2 !== void 0 ? _b2 : ReadingDirection.L2R;
+          var _a6, _b3;
+          var direction = (_a6 = this.Direction()) === null || _a6 === void 0 ? void 0 : _a6.decodeText();
+          return (_b3 = asEnum(direction, ReadingDirection)) !== null && _b3 !== void 0 ? _b3 : ReadingDirection.L2R;
         };
         ViewerPreferences2.prototype.getPrintScaling = function() {
-          var _a5, _b2;
-          var scaling = (_a5 = this.PrintScaling()) === null || _a5 === void 0 ? void 0 : _a5.decodeText();
-          return (_b2 = asEnum(scaling, PrintScaling)) !== null && _b2 !== void 0 ? _b2 : PrintScaling.AppDefault;
+          var _a6, _b3;
+          var scaling = (_a6 = this.PrintScaling()) === null || _a6 === void 0 ? void 0 : _a6.decodeText();
+          return (_b3 = asEnum(scaling, PrintScaling)) !== null && _b3 !== void 0 ? _b3 : PrintScaling.AppDefault;
         };
         ViewerPreferences2.prototype.getDuplex = function() {
-          var _a5;
-          var duplex = (_a5 = this.Duplex()) === null || _a5 === void 0 ? void 0 : _a5.decodeText();
+          var _a6;
+          var duplex = (_a6 = this.Duplex()) === null || _a6 === void 0 ? void 0 : _a6.decodeText();
           return asEnum(duplex, Duplex4);
         };
         ViewerPreferences2.prototype.getPickTrayByPDFSize = function() {
-          var _a5;
-          return (_a5 = this.PickTrayByPDFSize()) === null || _a5 === void 0 ? void 0 : _a5.asBoolean();
+          var _a6;
+          return (_a6 = this.PickTrayByPDFSize()) === null || _a6 === void 0 ? void 0 : _a6.asBoolean();
         };
         ViewerPreferences2.prototype.getPrintPageRange = function() {
           var rng = this.PrintPageRange();
@@ -34934,8 +34934,8 @@ var require_ViewerPreferences = __commonJS({
           return pageRanges;
         };
         ViewerPreferences2.prototype.getNumCopies = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.NumCopies()) === null || _a5 === void 0 ? void 0 : _a5.asNumber()) !== null && _b2 !== void 0 ? _b2 : 1;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.NumCopies()) === null || _a6 === void 0 ? void 0 : _a6.asNumber()) !== null && _b3 !== void 0 ? _b3 : 1;
         };
         ViewerPreferences2.prototype.setHideToolbar = function(hideToolbar) {
           var HideToolbar = this.dict.context.obj(hideToolbar);
@@ -35084,8 +35084,8 @@ var require_PDFAcroField = __commonJS({
           return parent.getFullyQualifiedName() + "." + this.getPartialName();
         };
         PDFAcroField2.prototype.getPartialName = function() {
-          var _a5;
-          return (_a5 = this.T()) === null || _a5 === void 0 ? void 0 : _a5.decodeText();
+          var _a6;
+          return (_a6 = this.T()) === null || _a6 === void 0 ? void 0 : _a6.decodeText();
         };
         PDFAcroField2.prototype.setPartialName = function(partialName) {
           if (!partialName)
@@ -35104,8 +35104,8 @@ var require_PDFAcroField = __commonJS({
           return DA === null || DA === void 0 ? void 0 : DA.asString();
         };
         PDFAcroField2.prototype.setFontSize = function(fontSize) {
-          var _a5;
-          var name = (_a5 = this.getFullyQualifiedName()) !== null && _a5 !== void 0 ? _a5 : "";
+          var _a6;
+          var name = (_a6 = this.getFullyQualifiedName()) !== null && _a6 !== void 0 ? _a6 : "";
           var da = this.getDefaultAppearance();
           if (!da)
             throw new errors_1.MissingDAEntryError(name);
@@ -35119,8 +35119,8 @@ var require_PDFAcroField = __commonJS({
           this.setDefaultAppearance(modifiedDa);
         };
         PDFAcroField2.prototype.getFlags = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.Ff()) === null || _a5 === void 0 ? void 0 : _a5.asNumber()) !== null && _b2 !== void 0 ? _b2 : 0;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.Ff()) === null || _a6 === void 0 ? void 0 : _a6.asNumber()) !== null && _b3 !== void 0 ? _b3 : 0;
         };
         PDFAcroField2.prototype.setFlags = function(flags) {
           this.dict.set(PDFName_1.default.of("Ff"), PDFNumber_1.default.of(flags));
@@ -35185,8 +35185,8 @@ var require_BorderStyle = __commonJS({
           return void 0;
         };
         BorderStyle2.prototype.getWidth = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.W()) === null || _a5 === void 0 ? void 0 : _a5.asNumber()) !== null && _b2 !== void 0 ? _b2 : 1;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.W()) === null || _a6 === void 0 ? void 0 : _a6.asNumber()) !== null && _b3 !== void 0 ? _b3 : 1;
         };
         BorderStyle2.prototype.setWidth = function(width) {
           var W = this.dict.context.obj(width);
@@ -35231,9 +35231,9 @@ var require_PDFAnnotation = __commonJS({
           return this.dict.context.lookupMaybe(numberOrRef, PDFNumber_1.default);
         };
         PDFAnnotation2.prototype.getRectangle = function() {
-          var _a5;
+          var _a6;
           var Rect = this.Rect();
-          return (_a5 = Rect === null || Rect === void 0 ? void 0 : Rect.asRectangle()) !== null && _a5 !== void 0 ? _a5 : { x: 0, y: 0, width: 0, height: 0 };
+          return (_a6 = Rect === null || Rect === void 0 ? void 0 : Rect.asRectangle()) !== null && _a6 !== void 0 ? _a6 : { x: 0, y: 0, width: 0, height: 0 };
         };
         PDFAnnotation2.prototype.setRectangle = function(rect) {
           var x = rect.x, y = rect.y, width = rect.width, height = rect.height;
@@ -35297,8 +35297,8 @@ var require_PDFAnnotation = __commonJS({
           return { normal: N, rollover: R, down: D };
         };
         PDFAnnotation2.prototype.getFlags = function() {
-          var _a5, _b2;
-          return (_b2 = (_a5 = this.F()) === null || _a5 === void 0 ? void 0 : _a5.asNumber()) !== null && _b2 !== void 0 ? _b2 : 0;
+          var _a6, _b3;
+          return (_b3 = (_a6 = this.F()) === null || _a6 === void 0 ? void 0 : _a6.asNumber()) !== null && _b3 !== void 0 ? _b3 : 0;
         };
         PDFAnnotation2.prototype.setFlags = function(flags) {
           this.dict.set(PDFName_1.default.of("F"), PDFNumber_1.default.of(flags));
@@ -35385,8 +35385,8 @@ var require_AppearanceCharacteristics = __commonJS({
           return void 0;
         };
         AppearanceCharacteristics2.prototype.getRotation = function() {
-          var _a5;
-          return (_a5 = this.R()) === null || _a5 === void 0 ? void 0 : _a5.asNumber();
+          var _a6;
+          return (_a6 = this.R()) === null || _a6 === void 0 ? void 0 : _a6.asNumber();
         };
         AppearanceCharacteristics2.prototype.getBorderColor = function() {
           var BC = this.BC();
@@ -35547,8 +35547,8 @@ var require_PDFWidgetAnnotation = __commonJS({
           return bs;
         };
         PDFWidgetAnnotation2.prototype.getOnValue = function() {
-          var _a5;
-          var normal = (_a5 = this.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal;
+          var _a6;
+          var normal = (_a6 = this.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal;
           if (normal instanceof PDFDict_1.default) {
             var keys = normal.keys();
             for (var idx = 0, len = keys.length; idx < len; idx++) {
@@ -35703,24 +35703,24 @@ var require_PDFAcroButton = __commonJS({
           }
         };
         PDFAcroButton2.prototype.normalizeExportValues = function() {
-          var _a5, _b2, _c2, _d2;
-          var exportValues = (_a5 = this.getExportValues()) !== null && _a5 !== void 0 ? _a5 : [];
+          var _a6, _b3, _c2, _d2;
+          var exportValues = (_a6 = this.getExportValues()) !== null && _a6 !== void 0 ? _a6 : [];
           var Opt = [];
           var widgets = this.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
-            var exportVal = (_b2 = exportValues[idx]) !== null && _b2 !== void 0 ? _b2 : PDFHexString_1.default.fromText((_d2 = (_c2 = widget.getOnValue()) === null || _c2 === void 0 ? void 0 : _c2.decodeText()) !== null && _d2 !== void 0 ? _d2 : "");
+            var exportVal = (_b3 = exportValues[idx]) !== null && _b3 !== void 0 ? _b3 : PDFHexString_1.default.fromText((_d2 = (_c2 = widget.getOnValue()) === null || _c2 === void 0 ? void 0 : _c2.decodeText()) !== null && _d2 !== void 0 ? _d2 : "");
             Opt.push(exportVal);
           }
           this.setOpt(Opt);
         };
         PDFAcroButton2.prototype.addOpt = function(opt, useExistingOptIdx) {
-          var _a5;
+          var _a6;
           this.normalizeExportValues();
           var optText = opt.decodeText();
           var existingIdx;
           if (useExistingOptIdx) {
-            var exportValues = (_a5 = this.getExportValues()) !== null && _a5 !== void 0 ? _a5 : [];
+            var exportValues = (_a6 = this.getExportValues()) !== null && _a6 !== void 0 ? _a6 : [];
             for (var idx = 0, len = exportValues.length; idx < len; idx++) {
               var exportVal = exportValues[idx];
               if (exportVal.decodeText() === optText)
@@ -35761,8 +35761,8 @@ var require_PDFAcroCheckBox = __commonJS({
           return _super !== null && _super.apply(this, arguments) || this;
         }
         PDFAcroCheckBox2.prototype.setValue = function(value) {
-          var _a5;
-          var onValue = (_a5 = this.getOnValue()) !== null && _a5 !== void 0 ? _a5 : PDFName_1.default.of("Yes");
+          var _a6;
+          var onValue = (_a6 = this.getOnValue()) !== null && _a6 !== void 0 ? _a6 : PDFName_1.default.of("Yes");
           if (value !== onValue && value !== PDFName_1.default.of("Off")) {
             throw new errors_1.InvalidAcroFieldValueError();
           }
@@ -35941,7 +35941,7 @@ var require_PDFAcroChoice = __commonJS({
         PDFAcroChoice2.prototype.setOptions = function(options) {
           var newOpt = new Array(options.length);
           for (var idx = 0, len = options.length; idx < len; idx++) {
-            var _a5 = options[idx], value = _a5.value, display = _a5.display;
+            var _a6 = options[idx], value = _a6.value, display = _a6.display;
             newOpt[idx] = this.dict.context.obj([value, display || value]);
           }
           this.dict.set(PDFName_1.default.of("Opt"), this.dict.context.obj(newOpt));
@@ -36114,15 +36114,15 @@ var require_PDFAcroText = __commonJS({
           this.dict.delete(PDFName_1.default.of("MaxLen"));
         };
         PDFAcroText2.prototype.getMaxLength = function() {
-          var _a5;
-          return (_a5 = this.MaxLen()) === null || _a5 === void 0 ? void 0 : _a5.asNumber();
+          var _a6;
+          return (_a6 = this.MaxLen()) === null || _a6 === void 0 ? void 0 : _a6.asNumber();
         };
         PDFAcroText2.prototype.setQuadding = function(quadding) {
           this.dict.set(PDFName_1.default.of("Q"), PDFNumber_1.default.of(quadding));
         };
         PDFAcroText2.prototype.getQuadding = function() {
-          var _a5;
-          return (_a5 = this.Q()) === null || _a5 === void 0 ? void 0 : _a5.asNumber();
+          var _a6;
+          return (_a6 = this.Q()) === null || _a6 === void 0 ? void 0 : _a6.asNumber();
         };
         PDFAcroText2.prototype.setValue = function(value) {
           this.dict.set(PDFName_1.default.of("V"), value);
@@ -36352,10 +36352,10 @@ var require_utils6 = __commonJS({
       return PDFAcroTerminal_1.default.fromDict(dict, ref);
     };
     var createPDFAcroButton = function(dict, ref) {
-      var _a5;
+      var _a6;
       var ffNumberOrRef = getInheritableAttribute(dict, PDFName_1.default.of("Ff"));
       var ffNumber = dict.context.lookupMaybe(ffNumberOrRef, PDFNumber_1.default);
-      var flags = (_a5 = ffNumber === null || ffNumber === void 0 ? void 0 : ffNumber.asNumber()) !== null && _a5 !== void 0 ? _a5 : 0;
+      var flags = (_a6 = ffNumber === null || ffNumber === void 0 ? void 0 : ffNumber.asNumber()) !== null && _a6 !== void 0 ? _a6 : 0;
       if (flagIsSet(flags, flags_1.AcroButtonFlags.PushButton)) {
         return PDFAcroPushButton_1.default.fromDict(dict, ref);
       } else if (flagIsSet(flags, flags_1.AcroButtonFlags.Radio)) {
@@ -36365,10 +36365,10 @@ var require_utils6 = __commonJS({
       }
     };
     var createPDFAcroChoice = function(dict, ref) {
-      var _a5;
+      var _a6;
       var ffNumberOrRef = getInheritableAttribute(dict, PDFName_1.default.of("Ff"));
       var ffNumber = dict.context.lookupMaybe(ffNumberOrRef, PDFNumber_1.default);
-      var flags = (_a5 = ffNumber === null || ffNumber === void 0 ? void 0 : ffNumber.asNumber()) !== null && _a5 !== void 0 ? _a5 : 0;
+      var flags = (_a6 = ffNumber === null || ffNumber === void 0 ? void 0 : ffNumber.asNumber()) !== null && _a6 !== void 0 ? _a6 : 0;
       if (flagIsSet(flags, flags_1.AcroChoiceFlags.Combo)) {
         return PDFAcroComboBox_1.default.fromDict(dict, ref);
       } else {
@@ -37341,9 +37341,9 @@ var require_PDFObjectStreamParser = __commonJS({
         }
         PDFObjectStreamParser2.prototype.parseIntoContext = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var offsetsAndObjectNumbers, idx, len, _a5, objectNumber, offset, object, ref;
-            return tslib_1.__generator(this, function(_b2) {
-              switch (_b2.label) {
+            var offsetsAndObjectNumbers, idx, len, _a6, objectNumber, offset, object, ref;
+            return tslib_1.__generator(this, function(_b3) {
+              switch (_b3.label) {
                 case 0:
                   if (this.alreadyParsed) {
                     throw new errors_1.ReparseError("PDFObjectStreamParser", "parseIntoContext");
@@ -37351,10 +37351,10 @@ var require_PDFObjectStreamParser = __commonJS({
                   this.alreadyParsed = true;
                   offsetsAndObjectNumbers = this.parseOffsetsAndObjectNumbers();
                   idx = 0, len = offsetsAndObjectNumbers.length;
-                  _b2.label = 1;
+                  _b3.label = 1;
                 case 1:
                   if (!(idx < len)) return [3, 4];
-                  _a5 = offsetsAndObjectNumbers[idx], objectNumber = _a5.objectNumber, offset = _a5.offset;
+                  _a6 = offsetsAndObjectNumbers[idx], objectNumber = _a6.objectNumber, offset = _a6.offset;
                   this.bytes.moveTo(this.firstOffset + offset);
                   object = this.parseObject();
                   ref = PDFRef_1.default.of(objectNumber, 0);
@@ -37362,8 +37362,8 @@ var require_PDFObjectStreamParser = __commonJS({
                   if (!this.shouldWaitForTick()) return [3, 3];
                   return [4, utils_1.waitForTick()];
                 case 2:
-                  _b2.sent();
-                  _b2.label = 3;
+                  _b3.sent();
+                  _b3.label = 3;
                 case 3:
                   idx++;
                   return [3, 1];
@@ -37451,9 +37451,9 @@ var require_PDFXRefStreamParser = __commonJS({
         };
         PDFXRefStreamParser2.prototype.parseEntries = function() {
           var entries = [];
-          var _a5 = this.byteWidths, typeFieldWidth = _a5[0], offsetFieldWidth = _a5[1], genFieldWidth = _a5[2];
+          var _a6 = this.byteWidths, typeFieldWidth = _a6[0], offsetFieldWidth = _a6[1], genFieldWidth = _a6[2];
           for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
-            var _b2 = this.subsections[subsectionIdx], firstObjectNumber = _b2.firstObjectNumber, length_2 = _b2.length;
+            var _b3 = this.subsections[subsectionIdx], firstObjectNumber = _b3.firstObjectNumber, length_2 = _b3.length;
             for (var objIdx = 0; objIdx < length_2; objIdx++) {
               var type = 0;
               for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
@@ -37543,20 +37543,20 @@ var require_PDFParser = __commonJS({
         PDFParser2.prototype.parseDocument = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var prevOffset, offset;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   if (this.alreadyParsed) {
                     throw new errors_1.ReparseError("PDFParser", "parseDocument");
                   }
                   this.alreadyParsed = true;
                   this.context.header = this.parseHeader();
-                  _a5.label = 1;
+                  _a6.label = 1;
                 case 1:
                   if (!!this.bytes.done()) return [3, 3];
                   return [4, this.parseDocumentSection()];
                 case 2:
-                  _a5.sent();
+                  _a6.sent();
                   offset = this.bytes.offset();
                   if (offset === prevOffset) {
                     throw new errors_1.StalledParserError(this.bytes.position());
@@ -37578,11 +37578,11 @@ var require_PDFParser = __commonJS({
           var isValidCatalog = function(obj) {
             return obj instanceof PDFDict_1.default && obj.lookup(PDFName_1.default.of("Type")) === PDFName_1.default.of("Catalog");
           };
-          var catalog = this.context.lookup(this.context.trailerInfo.Root);
-          if (!isValidCatalog(catalog)) {
+          var catalog2 = this.context.lookup(this.context.trailerInfo.Root);
+          if (!isValidCatalog(catalog2)) {
             var indirectObjects = this.context.enumerateIndirectObjects();
             for (var idx = 0, len = indirectObjects.length; idx < len; idx++) {
-              var _a5 = indirectObjects[idx], ref = _a5[0], object = _a5[1];
+              var _a6 = indirectObjects[idx], ref = _a6[0], object = _a6[1];
               if (isValidCatalog(object)) {
                 this.context.trailerInfo.Root = ref;
               }
@@ -37627,8 +37627,8 @@ var require_PDFParser = __commonJS({
         PDFParser2.prototype.parseIndirectObject = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var ref, object;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   ref = this.parseIndirectObjectHeader();
                   this.skipWhitespaceAndComments();
@@ -37638,7 +37638,7 @@ var require_PDFParser = __commonJS({
                   if (!(object instanceof PDFRawStream_1.default && object.dict.lookup(PDFName_1.default.of("Type")) === PDFName_1.default.of("ObjStm"))) return [3, 2];
                   return [4, PDFObjectStreamParser_1.default.forStream(object, this.shouldWaitForTick).parseIntoContext()];
                 case 1:
-                  _a5.sent();
+                  _a6.sent();
                   return [3, 3];
                 case 2:
                   if (object instanceof PDFRawStream_1.default && object.dict.lookup(PDFName_1.default.of("Type")) === PDFName_1.default.of("XRef")) {
@@ -37646,7 +37646,7 @@ var require_PDFParser = __commonJS({
                   } else {
                     this.context.assign(ref, object);
                   }
-                  _a5.label = 3;
+                  _a6.label = 3;
                 case 3:
                   return [2, ref];
               }
@@ -37682,23 +37682,23 @@ var require_PDFParser = __commonJS({
         PDFParser2.prototype.parseIndirectObjects = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var initialOffset, e_1;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   this.skipWhitespaceAndComments();
-                  _a5.label = 1;
+                  _a6.label = 1;
                 case 1:
                   if (!(!this.bytes.done() && Numeric_1.IsDigit[this.bytes.peek()])) return [3, 8];
                   initialOffset = this.bytes.offset();
-                  _a5.label = 2;
+                  _a6.label = 2;
                 case 2:
-                  _a5.trys.push([2, 4, , 5]);
+                  _a6.trys.push([2, 4, , 5]);
                   return [4, this.parseIndirectObject()];
                 case 3:
-                  _a5.sent();
+                  _a6.sent();
                   return [3, 5];
                 case 4:
-                  e_1 = _a5.sent();
+                  e_1 = _a6.sent();
                   this.bytes.moveTo(initialOffset);
                   this.tryToParseInvalidIndirectObject();
                   return [3, 5];
@@ -37708,8 +37708,8 @@ var require_PDFParser = __commonJS({
                   if (!this.shouldWaitForTick()) return [3, 7];
                   return [4, utils_1.waitForTick()];
                 case 6:
-                  _a5.sent();
-                  _a5.label = 7;
+                  _a6.sent();
+                  _a6.label = 7;
                 case 7:
                   return [3, 1];
                 case 8:
@@ -37778,12 +37778,12 @@ var require_PDFParser = __commonJS({
         };
         PDFParser2.prototype.parseDocumentSection = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, this.parseIndirectObjects()];
                 case 1:
-                  _a5.sent();
+                  _a6.sent();
                   this.maybeParseCrossRefSection();
                   this.maybeParseTrailerDict();
                   this.maybeParseTrailer();
@@ -38907,13 +38907,13 @@ var require_operations = __commonJS({
       ].filter(Boolean);
     };
     exports2.drawLine = function(options) {
-      var _a5, _b2;
+      var _a6, _b3;
       return [
         operators_1.pushGraphicsState(),
         options.graphicsState && operators_1.setGraphicsState(options.graphicsState),
         options.color && colors_1.setStrokingColor(options.color),
         operators_1.setLineWidth(options.thickness),
-        operators_1.setDashPattern((_a5 = options.dashArray) !== null && _a5 !== void 0 ? _a5 : [], (_b2 = options.dashPhase) !== null && _b2 !== void 0 ? _b2 : 0),
+        operators_1.setDashPattern((_a6 = options.dashArray) !== null && _a6 !== void 0 ? _a6 : [], (_b3 = options.dashPhase) !== null && _b3 !== void 0 ? _b3 : 0),
         operators_1.moveTo(options.start.x, options.start.y),
         options.lineCap && operators_1.setLineCap(options.lineCap),
         operators_1.moveTo(options.start.x, options.start.y),
@@ -38923,7 +38923,7 @@ var require_operations = __commonJS({
       ].filter(Boolean);
     };
     exports2.drawRectangle = function(options) {
-      var _a5, _b2;
+      var _a6, _b3;
       return [
         operators_1.pushGraphicsState(),
         options.graphicsState && operators_1.setGraphicsState(options.graphicsState),
@@ -38931,7 +38931,7 @@ var require_operations = __commonJS({
         options.borderColor && colors_1.setStrokingColor(options.borderColor),
         operators_1.setLineWidth(options.borderWidth),
         options.borderLineCap && operators_1.setLineCap(options.borderLineCap),
-        operators_1.setDashPattern((_a5 = options.borderDashArray) !== null && _a5 !== void 0 ? _a5 : [], (_b2 = options.borderDashPhase) !== null && _b2 !== void 0 ? _b2 : 0),
+        operators_1.setDashPattern((_a6 = options.borderDashArray) !== null && _a6 !== void 0 ? _a6 : [], (_b3 = options.borderDashPhase) !== null && _b3 !== void 0 ? _b3 : 0),
         operators_1.translate(options.x, options.y),
         operators_1.rotateRadians(rotations_1.toRadians(options.rotate)),
         operators_1.skewRadians(rotations_1.toRadians(options.xSkew), rotations_1.toRadians(options.ySkew)),
@@ -38946,11 +38946,11 @@ var require_operations = __commonJS({
       ].filter(Boolean);
     };
     var KAPPA = 4 * ((Math.sqrt(2) - 1) / 3);
-    exports2.drawEllipsePath = function(config) {
-      var x = objects_1.asNumber(config.x);
-      var y = objects_1.asNumber(config.y);
-      var xScale = objects_1.asNumber(config.xScale);
-      var yScale = objects_1.asNumber(config.yScale);
+    exports2.drawEllipsePath = function(config2) {
+      var x = objects_1.asNumber(config2.x);
+      var y = objects_1.asNumber(config2.y);
+      var xScale = objects_1.asNumber(config2.xScale);
+      var yScale = objects_1.asNumber(config2.yScale);
       x -= xScale;
       y -= yScale;
       var ox = xScale * KAPPA;
@@ -38969,11 +38969,11 @@ var require_operations = __commonJS({
         operators_1.popGraphicsState()
       ];
     };
-    var drawEllipseCurves = function(config) {
-      var centerX = objects_1.asNumber(config.x);
-      var centerY = objects_1.asNumber(config.y);
-      var xScale = objects_1.asNumber(config.xScale);
-      var yScale = objects_1.asNumber(config.yScale);
+    var drawEllipseCurves = function(config2) {
+      var centerX = objects_1.asNumber(config2.x);
+      var centerY = objects_1.asNumber(config2.y);
+      var xScale = objects_1.asNumber(config2.xScale);
+      var yScale = objects_1.asNumber(config2.yScale);
       var x = -xScale;
       var y = -yScale;
       var ox = xScale * KAPPA;
@@ -38984,7 +38984,7 @@ var require_operations = __commonJS({
       var ym = y + yScale;
       return [
         operators_1.translate(centerX, centerY),
-        operators_1.rotateRadians(rotations_1.toRadians(config.rotate)),
+        operators_1.rotateRadians(rotations_1.toRadians(config2.rotate)),
         operators_1.moveTo(x, ym),
         operators_1.appendBezierCurve(x, ym - oy, xm - ox, y, xm, y),
         operators_1.appendBezierCurve(xm + ox, y, xe, ym - oy, xe, ym),
@@ -38993,7 +38993,7 @@ var require_operations = __commonJS({
       ];
     };
     exports2.drawEllipse = function(options) {
-      var _a5, _b2, _c2;
+      var _a6, _b3, _c2;
       return tslib_1.__spreadArrays([
         operators_1.pushGraphicsState(),
         options.graphicsState && operators_1.setGraphicsState(options.graphicsState),
@@ -39001,7 +39001,7 @@ var require_operations = __commonJS({
         options.borderColor && colors_1.setStrokingColor(options.borderColor),
         operators_1.setLineWidth(options.borderWidth),
         options.borderLineCap && operators_1.setLineCap(options.borderLineCap),
-        operators_1.setDashPattern((_a5 = options.borderDashArray) !== null && _a5 !== void 0 ? _a5 : [], (_b2 = options.borderDashPhase) !== null && _b2 !== void 0 ? _b2 : 0)
+        operators_1.setDashPattern((_a6 = options.borderDashArray) !== null && _a6 !== void 0 ? _a6 : [], (_b3 = options.borderDashPhase) !== null && _b3 !== void 0 ? _b3 : 0)
       ], options.rotate === void 0 ? exports2.drawEllipsePath({
         x: options.x,
         y: options.y,
@@ -39020,19 +39020,19 @@ var require_operations = __commonJS({
       ]).filter(Boolean);
     };
     exports2.drawSvgPath = function(path, options) {
-      var _a5, _b2, _c2;
+      var _a6, _b3, _c2;
       return tslib_1.__spreadArrays([
         operators_1.pushGraphicsState(),
         options.graphicsState && operators_1.setGraphicsState(options.graphicsState),
         operators_1.translate(options.x, options.y),
-        operators_1.rotateRadians(rotations_1.toRadians((_a5 = options.rotate) !== null && _a5 !== void 0 ? _a5 : rotations_1.degrees(0))),
+        operators_1.rotateRadians(rotations_1.toRadians((_a6 = options.rotate) !== null && _a6 !== void 0 ? _a6 : rotations_1.degrees(0))),
         // SVG path Y axis is opposite pdf-lib's
         options.scale ? operators_1.scale(options.scale, -options.scale) : operators_1.scale(1, -1),
         options.color && colors_1.setFillingColor(options.color),
         options.borderColor && colors_1.setStrokingColor(options.borderColor),
         options.borderWidth && operators_1.setLineWidth(options.borderWidth),
         options.borderLineCap && operators_1.setLineCap(options.borderLineCap),
-        operators_1.setDashPattern((_b2 = options.borderDashArray) !== null && _b2 !== void 0 ? _b2 : [], (_c2 = options.borderDashPhase) !== null && _c2 !== void 0 ? _c2 : 0)
+        operators_1.setDashPattern((_b3 = options.borderDashArray) !== null && _b3 !== void 0 ? _b3 : [], (_c2 = options.borderDashPhase) !== null && _c2 !== void 0 ? _c2 : 0)
       ], svgPath_1.svgPathToOperators(path), [
         // prettier-ignore
         options.color && options.borderWidth ? operators_1.fillAndStroke() : options.color ? operators_1.fill() : options.borderColor ? operators_1.stroke() : operators_1.closePath(),
@@ -39161,7 +39161,7 @@ var require_operations = __commonJS({
         operators_1.setFontAndSize(options.font, options.size)
       ];
       for (var idx = 0, len = lines.length; idx < len; idx++) {
-        var _a5 = lines[idx], encoded = _a5.encoded, x = _a5.x, y = _a5.y;
+        var _a6 = lines[idx], encoded = _a6.encoded, x = _a6.x, y = _a6.y;
         operators.push(operators_1.rotateAndSkewTextRadiansAndTranslate(rotations_1.toRadians(options.rotate), rotations_1.toRadians(options.xSkew), rotations_1.toRadians(options.ySkew), x, y), operators_1.showText(encoded));
       }
       operators.push(operators_1.endText());
@@ -39375,10 +39375,10 @@ var require_errors3 = __commonJS({
       (function(_super) {
         tslib_1.__extends(UnexpectedFieldTypeError2, _super);
         function UnexpectedFieldTypeError2(name, expected, actual) {
-          var _a5, _b2;
+          var _a6, _b3;
           var _this = this;
           var expectedType = expected === null || expected === void 0 ? void 0 : expected.name;
-          var actualType = (_b2 = (_a5 = actual === null || actual === void 0 ? void 0 : actual.constructor) === null || _a5 === void 0 ? void 0 : _a5.name) !== null && _b2 !== void 0 ? _b2 : actual;
+          var actualType = (_b3 = (_a6 = actual === null || actual === void 0 ? void 0 : actual.constructor) === null || _a6 === void 0 ? void 0 : _a6.name) !== null && _b3 !== void 0 ? _b3 : actual;
           var msg = 'Expected field "' + name + '" to be of type ' + expectedType + ", " + ("but it is actually of type " + actualType);
           _this = _super.call(this, msg) || this;
           return _this;
@@ -39589,7 +39589,7 @@ var require_layout = __commonJS({
       return void 0;
     };
     var splitOutLines = function(input, maxWidth, font, fontSize) {
-      var _a5;
+      var _a6;
       var lastWhitespaceIdx = input.length;
       while (lastWhitespaceIdx > 0) {
         var line = input.substring(0, lastWhitespaceIdx);
@@ -39599,7 +39599,7 @@ var require_layout = __commonJS({
           var remainder = input.substring(lastWhitespaceIdx) || void 0;
           return { line, encoded, width, remainder };
         }
-        lastWhitespaceIdx = (_a5 = lastIndexOfWhitespace(line)) !== null && _a5 !== void 0 ? _a5 : 0;
+        lastWhitespaceIdx = (_a6 = lastIndexOfWhitespace(line)) !== null && _a6 !== void 0 ? _a6 : 0;
       }
       return {
         line: input,
@@ -39608,8 +39608,8 @@ var require_layout = __commonJS({
         remainder: void 0
       };
     };
-    exports2.layoutMultilineText = function(text2, _a5) {
-      var alignment = _a5.alignment, fontSize = _a5.fontSize, font = _a5.font, bounds = _a5.bounds;
+    exports2.layoutMultilineText = function(text2, _a6) {
+      var alignment = _a6.alignment, fontSize = _a6.fontSize, font = _a6.font, bounds = _a6.bounds;
       var lines = utils_1.lineSplit(utils_1.cleanText(text2));
       if (fontSize === void 0 || fontSize === 0) {
         fontSize = computeFontSize(lines, font, bounds, true);
@@ -39625,7 +39625,7 @@ var require_layout = __commonJS({
       for (var idx = 0, len = lines.length; idx < len; idx++) {
         var prevRemainder = lines[idx];
         while (prevRemainder !== void 0) {
-          var _b2 = splitOutLines(prevRemainder, bounds.width, font, fontSize), line = _b2.line, encoded = _b2.encoded, width = _b2.width, remainder = _b2.remainder;
+          var _b3 = splitOutLines(prevRemainder, bounds.width, font, fontSize), line = _b3.line, encoded = _b3.encoded, width = _b3.width, remainder = _b3.remainder;
           var x = alignment === alignment_1.TextAlignment.Left ? bounds.x : alignment === alignment_1.TextAlignment.Center ? bounds.x + bounds.width / 2 - width / 2 : alignment === alignment_1.TextAlignment.Right ? bounds.x + bounds.width - width : bounds.x;
           y -= lineHeight;
           if (x < minX)
@@ -39652,8 +39652,8 @@ var require_layout = __commonJS({
         }
       };
     };
-    exports2.layoutCombedText = function(text2, _a5) {
-      var fontSize = _a5.fontSize, font = _a5.font, bounds = _a5.bounds, cellCount = _a5.cellCount;
+    exports2.layoutCombedText = function(text2, _a6) {
+      var fontSize = _a6.fontSize, font = _a6.font, bounds = _a6.bounds, cellCount = _a6.cellCount;
       var line = utils_1.mergeLines(utils_1.cleanText(text2));
       if (line.length > cellCount) {
         throw new errors_1.CombedTextLayoutError(line.length, cellCount);
@@ -39672,7 +39672,7 @@ var require_layout = __commonJS({
       var cellOffset = 0;
       var charOffset = 0;
       while (cellOffset < cellCount) {
-        var _b2 = utils_1.charAtIndex(line, charOffset), char = _b2[0], charLength = _b2[1];
+        var _b3 = utils_1.charAtIndex(line, charOffset), char = _b3[0], charLength = _b3[1];
         var encoded = font.encodeText(char);
         var width = font.widthOfTextAtSize(char, fontSize);
         var cellCenter = bounds.x + (cellWidth * cellOffset + cellWidth / 2);
@@ -39700,8 +39700,8 @@ var require_layout = __commonJS({
         }
       };
     };
-    exports2.layoutSinglelineText = function(text2, _a5) {
-      var alignment = _a5.alignment, fontSize = _a5.fontSize, font = _a5.font, bounds = _a5.bounds;
+    exports2.layoutSinglelineText = function(text2, _a6) {
+      var alignment = _a6.alignment, fontSize = _a6.fontSize, font = _a6.font, bounds = _a6.bounds;
       var line = utils_1.mergeLines(utils_1.cleanText(text2));
       if (fontSize === void 0 || fontSize === 0) {
         fontSize = computeFontSize([line], font, bounds);
@@ -39741,18 +39741,18 @@ var require_appearances = __commonJS({
     };
     var tfRegex = /\/([^\0\t\n\f\r\ ]+)[\0\t\n\f\r\ ]+(\d*\.\d+|\d+)[\0\t\n\f\r\ ]+Tf/;
     var getDefaultFontSize = function(field) {
-      var _a5, _b2;
-      var da = (_a5 = field.getDefaultAppearance()) !== null && _a5 !== void 0 ? _a5 : "";
-      var daMatch = (_b2 = utils_1.findLastMatch(da, tfRegex).match) !== null && _b2 !== void 0 ? _b2 : [];
+      var _a6, _b3;
+      var da = (_a6 = field.getDefaultAppearance()) !== null && _a6 !== void 0 ? _a6 : "";
+      var daMatch = (_b3 = utils_1.findLastMatch(da, tfRegex).match) !== null && _b3 !== void 0 ? _b3 : [];
       var defaultFontSize = Number(daMatch[2]);
       return isFinite(defaultFontSize) ? defaultFontSize : void 0;
     };
     var colorRegex = /(\d*\.\d+|\d+)[\0\t\n\f\r\ ]*(\d*\.\d+|\d+)?[\0\t\n\f\r\ ]*(\d*\.\d+|\d+)?[\0\t\n\f\r\ ]*(\d*\.\d+|\d+)?[\0\t\n\f\r\ ]+(g|rg|k)/;
     var getDefaultColor = function(field) {
-      var _a5;
-      var da = (_a5 = field.getDefaultAppearance()) !== null && _a5 !== void 0 ? _a5 : "";
+      var _a6;
+      var da = (_a6 = field.getDefaultAppearance()) !== null && _a6 !== void 0 ? _a6 : "";
       var daMatch = utils_1.findLastMatch(da, colorRegex).match;
-      var _b2 = daMatch !== null && daMatch !== void 0 ? daMatch : [], c1 = _b2[1], c2 = _b2[2], c3 = _b2[3], c4 = _b2[4], colorSpace = _b2[5];
+      var _b3 = daMatch !== null && daMatch !== void 0 ? daMatch : [], c1 = _b3[1], c2 = _b3[2], c3 = _b3[3], c4 = _b3[4], colorSpace = _b3[5];
       if (colorSpace === "g" && c1) {
         return colors_1.grayscale(Number(c1));
       }
@@ -39765,29 +39765,29 @@ var require_appearances = __commonJS({
       return void 0;
     };
     var updateDefaultAppearance = function(field, color, font, fontSize) {
-      var _a5;
+      var _a6;
       if (fontSize === void 0) {
         fontSize = 0;
       }
       var da = [
         colors_1.setFillingColor(color).toString(),
-        operators_1.setFontAndSize((_a5 = font === null || font === void 0 ? void 0 : font.name) !== null && _a5 !== void 0 ? _a5 : "dummy__noop", fontSize).toString()
+        operators_1.setFontAndSize((_a6 = font === null || font === void 0 ? void 0 : font.name) !== null && _a6 !== void 0 ? _a6 : "dummy__noop", fontSize).toString()
       ].join("\n");
       field.setDefaultAppearance(da);
     };
     exports2.defaultCheckBoxAppearanceProvider = function(checkBox, widget) {
-      var _a5, _b2, _c2;
+      var _a6, _b3, _c2;
       var widgetColor = getDefaultColor(widget);
       var fieldColor = getDefaultColor(checkBox.acroField);
       var rectangle = widget.getRectangle();
       var ap = widget.getAppearanceCharacteristics();
       var bs = widget.getBorderStyle();
-      var borderWidth = (_a5 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _a5 !== void 0 ? _a5 : 0;
+      var borderWidth = (_a6 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _a6 !== void 0 ? _a6 : 0;
       var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
       var _d2 = rotations_1.adjustDimsForRotation(rectangle, rotation), width = _d2.width, height = _d2.height;
       var rotate = operations_1.rotateInPlace(tslib_1.__assign(tslib_1.__assign({}, rectangle), { rotation }));
       var black = colors_1.rgb(0, 0, 0);
-      var borderColor = (_b2 = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBorderColor())) !== null && _b2 !== void 0 ? _b2 : black;
+      var borderColor = (_b3 = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBorderColor())) !== null && _b3 !== void 0 ? _b3 : black;
       var normalBackgroundColor = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBackgroundColor());
       var downBackgroundColor = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBackgroundColor(), 0.8);
       var textColor = (_c2 = widgetColor !== null && widgetColor !== void 0 ? widgetColor : fieldColor) !== null && _c2 !== void 0 ? _c2 : black;
@@ -39818,18 +39818,18 @@ var require_appearances = __commonJS({
       };
     };
     exports2.defaultRadioGroupAppearanceProvider = function(radioGroup, widget) {
-      var _a5, _b2, _c2;
+      var _a6, _b3, _c2;
       var widgetColor = getDefaultColor(widget);
       var fieldColor = getDefaultColor(radioGroup.acroField);
       var rectangle = widget.getRectangle();
       var ap = widget.getAppearanceCharacteristics();
       var bs = widget.getBorderStyle();
-      var borderWidth = (_a5 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _a5 !== void 0 ? _a5 : 0;
+      var borderWidth = (_a6 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _a6 !== void 0 ? _a6 : 0;
       var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
       var _d2 = rotations_1.adjustDimsForRotation(rectangle, rotation), width = _d2.width, height = _d2.height;
       var rotate = operations_1.rotateInPlace(tslib_1.__assign(tslib_1.__assign({}, rectangle), { rotation }));
       var black = colors_1.rgb(0, 0, 0);
-      var borderColor = (_b2 = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBorderColor())) !== null && _b2 !== void 0 ? _b2 : black;
+      var borderColor = (_b3 = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBorderColor())) !== null && _b3 !== void 0 ? _b3 : black;
       var normalBackgroundColor = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBackgroundColor());
       var downBackgroundColor = colors_1.componentsToColor(ap === null || ap === void 0 ? void 0 : ap.getBackgroundColor(), 0.8);
       var textColor = (_c2 = widgetColor !== null && widgetColor !== void 0 ? widgetColor : fieldColor) !== null && _c2 !== void 0 ? _c2 : black;
@@ -39859,7 +39859,7 @@ var require_appearances = __commonJS({
       };
     };
     exports2.defaultButtonAppearanceProvider = function(button, widget, font) {
-      var _a5, _b2, _c2, _d2, _e2;
+      var _a6, _b3, _c2, _d2, _e2;
       var widgetColor = getDefaultColor(widget);
       var fieldColor = getDefaultColor(button.acroField);
       var widgetFontSize = getDefaultFontSize(widget);
@@ -39868,8 +39868,8 @@ var require_appearances = __commonJS({
       var ap = widget.getAppearanceCharacteristics();
       var bs = widget.getBorderStyle();
       var captions = ap === null || ap === void 0 ? void 0 : ap.getCaptions();
-      var normalText = (_a5 = captions === null || captions === void 0 ? void 0 : captions.normal) !== null && _a5 !== void 0 ? _a5 : "";
-      var downText = (_c2 = (_b2 = captions === null || captions === void 0 ? void 0 : captions.down) !== null && _b2 !== void 0 ? _b2 : normalText) !== null && _c2 !== void 0 ? _c2 : "";
+      var normalText = (_a6 = captions === null || captions === void 0 ? void 0 : captions.normal) !== null && _a6 !== void 0 ? _a6 : "";
+      var downText = (_c2 = (_b3 = captions === null || captions === void 0 ? void 0 : captions.down) !== null && _b3 !== void 0 ? _b3 : normalText) !== null && _c2 !== void 0 ? _c2 : "";
       var borderWidth = (_d2 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _d2 !== void 0 ? _d2 : 0;
       var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
       var _f2 = rotations_1.adjustDimsForRotation(rectangle, rotation), width = _f2.width, height = _f2.height;
@@ -39920,7 +39920,7 @@ var require_appearances = __commonJS({
       };
     };
     exports2.defaultTextFieldAppearanceProvider = function(textField, widget, font) {
-      var _a5, _b2, _c2, _d2;
+      var _a6, _b3, _c2, _d2;
       var widgetColor = getDefaultColor(widget);
       var fieldColor = getDefaultColor(textField.acroField);
       var widgetFontSize = getDefaultFontSize(widget);
@@ -39928,8 +39928,8 @@ var require_appearances = __commonJS({
       var rectangle = widget.getRectangle();
       var ap = widget.getAppearanceCharacteristics();
       var bs = widget.getBorderStyle();
-      var text2 = (_a5 = textField.getText()) !== null && _a5 !== void 0 ? _a5 : "";
-      var borderWidth = (_b2 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _b2 !== void 0 ? _b2 : 0;
+      var text2 = (_a6 = textField.getText()) !== null && _a6 !== void 0 ? _a6 : "";
+      var borderWidth = (_b3 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _b3 !== void 0 ? _b3 : 0;
       var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
       var _e2 = rotations_1.adjustDimsForRotation(rectangle, rotation), width = _e2.width, height = _e2.height;
       var rotate = operations_1.rotateInPlace(tslib_1.__assign(tslib_1.__assign({}, rectangle), { rotation }));
@@ -39996,7 +39996,7 @@ var require_appearances = __commonJS({
       return tslib_1.__spreadArrays(rotate, operations_1.drawTextField(options));
     };
     exports2.defaultDropdownAppearanceProvider = function(dropdown, widget, font) {
-      var _a5, _b2, _c2;
+      var _a6, _b3, _c2;
       var widgetColor = getDefaultColor(widget);
       var fieldColor = getDefaultColor(dropdown.acroField);
       var widgetFontSize = getDefaultFontSize(widget);
@@ -40004,8 +40004,8 @@ var require_appearances = __commonJS({
       var rectangle = widget.getRectangle();
       var ap = widget.getAppearanceCharacteristics();
       var bs = widget.getBorderStyle();
-      var text2 = (_a5 = dropdown.getSelected()[0]) !== null && _a5 !== void 0 ? _a5 : "";
-      var borderWidth = (_b2 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _b2 !== void 0 ? _b2 : 0;
+      var text2 = (_a6 = dropdown.getSelected()[0]) !== null && _a6 !== void 0 ? _a6 : "";
+      var borderWidth = (_b3 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _b3 !== void 0 ? _b3 : 0;
       var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
       var _d2 = rotations_1.adjustDimsForRotation(rectangle, rotation), width = _d2.width, height = _d2.height;
       var rotate = operations_1.rotateInPlace(tslib_1.__assign(tslib_1.__assign({}, rectangle), { rotation }));
@@ -40048,7 +40048,7 @@ var require_appearances = __commonJS({
       return tslib_1.__spreadArrays(rotate, operations_1.drawTextField(options));
     };
     exports2.defaultOptionListAppearanceProvider = function(optionList, widget, font) {
-      var _a5, _b2;
+      var _a6, _b3;
       var widgetColor = getDefaultColor(widget);
       var fieldColor = getDefaultColor(optionList.acroField);
       var widgetFontSize = getDefaultFontSize(widget);
@@ -40056,7 +40056,7 @@ var require_appearances = __commonJS({
       var rectangle = widget.getRectangle();
       var ap = widget.getAppearanceCharacteristics();
       var bs = widget.getBorderStyle();
-      var borderWidth = (_a5 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _a5 !== void 0 ? _a5 : 0;
+      var borderWidth = (_a6 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _a6 !== void 0 ? _a6 : 0;
       var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
       var _c2 = rotations_1.adjustDimsForRotation(rectangle, rotation), width = _c2.width, height = _c2.height;
       var rotate = operations_1.rotateInPlace(tslib_1.__assign(tslib_1.__assign({}, rectangle), { rotation }));
@@ -40093,7 +40093,7 @@ var require_appearances = __commonJS({
           selectedLines.push(idx);
       }
       var blue = colors_1.rgb(153 / 255, 193 / 255, 218 / 255);
-      var textColor = (_b2 = widgetColor !== null && widgetColor !== void 0 ? widgetColor : fieldColor) !== null && _b2 !== void 0 ? _b2 : black;
+      var textColor = (_b3 = widgetColor !== null && widgetColor !== void 0 ? widgetColor : fieldColor) !== null && _b3 !== void 0 ? _b3 : black;
       if (widgetColor || widgetFontSize !== void 0) {
         updateDefaultAppearance(widget, textColor, font, fontSize);
       } else {
@@ -40152,15 +40152,15 @@ var require_PDFEmbeddedPage = __commonJS({
         };
         PDFEmbeddedPage2.prototype.embed = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   if (!!this.alreadyEmbedded) return [3, 2];
                   return [4, this.embedder.embedIntoContext(this.doc.context, this.ref)];
                 case 1:
-                  _a5.sent();
+                  _a6.sent();
                   this.alreadyEmbedded = true;
-                  _a5.label = 2;
+                  _a6.label = 2;
                 case 2:
                   return [
                     2
@@ -40216,11 +40216,11 @@ var require_PDFFont = __commonJS({
           return this.embedder.widthOfTextAtSize(text2, size);
         };
         PDFFont2.prototype.heightAtSize = function(size, options) {
-          var _a5;
+          var _a6;
           utils_1.assertIs(size, "size", ["number"]);
           utils_1.assertOrUndefined(options === null || options === void 0 ? void 0 : options.descender, "options.descender", ["boolean"]);
           return this.embedder.heightOfFontAtSize(size, {
-            descender: (_a5 = options === null || options === void 0 ? void 0 : options.descender) !== null && _a5 !== void 0 ? _a5 : true
+            descender: (_a6 = options === null || options === void 0 ? void 0 : options.descender) !== null && _a6 !== void 0 ? _a6 : true
           });
         };
         PDFFont2.prototype.sizeAtHeight = function(height) {
@@ -40236,15 +40236,15 @@ var require_PDFFont = __commonJS({
         };
         PDFFont2.prototype.embed = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   if (!this.modified) return [3, 2];
                   return [4, this.embedder.embedIntoContext(this.doc.context, this.ref)];
                 case 1:
-                  _a5.sent();
+                  _a6.sent();
                   this.modified = false;
-                  _a5.label = 2;
+                  _a6.label = 2;
                 case 2:
                   return [
                     2
@@ -40306,9 +40306,9 @@ var require_PDFImage = __commonJS({
         };
         PDFImage2.prototype.embed = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, doc, ref;
-            return tslib_1.__generator(this, function(_b2) {
-              switch (_b2.label) {
+            var _a6, doc, ref;
+            return tslib_1.__generator(this, function(_b3) {
+              switch (_b3.label) {
                 case 0:
                   if (!this.embedder)
                     return [
@@ -40316,12 +40316,12 @@ var require_PDFImage = __commonJS({
                       /*return*/
                     ];
                   if (!this.embedTask) {
-                    _a5 = this, doc = _a5.doc, ref = _a5.ref;
+                    _a6 = this, doc = _a6.doc, ref = _a6.ref;
                     this.embedTask = this.embedder.embedIntoContext(doc.context, ref);
                   }
                   return [4, this.embedTask];
                 case 1:
-                  _b2.sent();
+                  _b3.sent();
                   this.embedder = void 0;
                   return [
                     2
@@ -40409,8 +40409,8 @@ var require_PDFField = __commonJS({
           this.doc = doc;
         }
         PDFField2.prototype.getName = function() {
-          var _a5;
-          return (_a5 = this.acroField.getFullyQualifiedName()) !== null && _a5 !== void 0 ? _a5 : "";
+          var _a6;
+          return (_a6 = this.acroField.getFullyQualifiedName()) !== null && _a6 !== void 0 ? _a6 : "";
         };
         PDFField2.prototype.isReadOnly = function() {
           return this.acroField.hasFlag(core_1.AcroFieldFlags.ReadOnly);
@@ -40455,7 +40455,7 @@ var require_PDFField = __commonJS({
           return this.doc.getForm().fieldIsDirty(this.ref);
         };
         PDFField2.prototype.createWidget = function(options) {
-          var _a5;
+          var _a6;
           var textColor = options.textColor;
           var backgroundColor = options.backgroundColor;
           var borderColor = options.borderColor;
@@ -40490,30 +40490,30 @@ var require_PDFField = __commonJS({
           widget.setFlagTo(core_1.AnnotationFlags.Hidden, hidden);
           widget.setFlagTo(core_1.AnnotationFlags.Invisible, false);
           if (textColor) {
-            var da = (_a5 = this.acroField.getDefaultAppearance()) !== null && _a5 !== void 0 ? _a5 : "";
+            var da = (_a6 = this.acroField.getDefaultAppearance()) !== null && _a6 !== void 0 ? _a6 : "";
             var newDa = da + "\n" + colors_1.setFillingColor(textColor).toString();
             this.acroField.setDefaultAppearance(newDa);
           }
           return widget;
         };
-        PDFField2.prototype.updateWidgetAppearanceWithFont = function(widget, font, _a5) {
-          var normal = _a5.normal, rollover = _a5.rollover, down = _a5.down;
+        PDFField2.prototype.updateWidgetAppearanceWithFont = function(widget, font, _a6) {
+          var normal = _a6.normal, rollover = _a6.rollover, down = _a6.down;
           this.updateWidgetAppearances(widget, {
             normal: this.createAppearanceStream(widget, normal, font),
             rollover: rollover && this.createAppearanceStream(widget, rollover, font),
             down: down && this.createAppearanceStream(widget, down, font)
           });
         };
-        PDFField2.prototype.updateOnOffWidgetAppearance = function(widget, onValue, _a5) {
-          var normal = _a5.normal, rollover = _a5.rollover, down = _a5.down;
+        PDFField2.prototype.updateOnOffWidgetAppearance = function(widget, onValue, _a6) {
+          var normal = _a6.normal, rollover = _a6.rollover, down = _a6.down;
           this.updateWidgetAppearances(widget, {
             normal: this.createAppearanceDict(widget, normal, onValue),
             rollover: rollover && this.createAppearanceDict(widget, rollover, onValue),
             down: down && this.createAppearanceDict(widget, down, onValue)
           });
         };
-        PDFField2.prototype.updateWidgetAppearances = function(widget, _a5) {
-          var normal = _a5.normal, rollover = _a5.rollover, down = _a5.down;
+        PDFField2.prototype.updateWidgetAppearances = function(widget, _a6) {
+          var normal = _a6.normal, rollover = _a6.rollover, down = _a6.down;
           widget.setNormalAppearance(normal);
           if (rollover) {
             widget.setRolloverAppearance(rollover);
@@ -40527,10 +40527,10 @@ var require_PDFField = __commonJS({
           }
         };
         PDFField2.prototype.createAppearanceStream = function(widget, appearance, font) {
-          var _a5;
+          var _a6;
           var context3 = this.acroField.dict.context;
-          var _b2 = widget.getRectangle(), width = _b2.width, height = _b2.height;
-          var Resources = font && { Font: (_a5 = {}, _a5[font.name] = font.ref, _a5) };
+          var _b3 = widget.getRectangle(), width = _b3.width, height = _b3.height;
+          var Resources = font && { Font: (_a6 = {}, _a6[font.name] = font.ref, _a6) };
           var stream = context3.formXObject(appearance, {
             Resources,
             BBox: context3.obj([0, 0, width, height]),
@@ -40540,13 +40540,13 @@ var require_PDFField = __commonJS({
           return streamRef;
         };
         PDFField2.prototype.createImageAppearanceStream = function(widget, image, alignment) {
-          var _a5;
-          var _b2;
+          var _a6;
+          var _b3;
           var context3 = this.acroField.dict.context;
           var rectangle = widget.getRectangle();
           var ap = widget.getAppearanceCharacteristics();
           var bs = widget.getBorderStyle();
-          var borderWidth = (_b2 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _b2 !== void 0 ? _b2 : 0;
+          var borderWidth = (_b3 = bs === null || bs === void 0 ? void 0 : bs.getWidth()) !== null && _b3 !== void 0 ? _b3 : 0;
           var rotation = rotations_1.reduceRotation(ap === null || ap === void 0 ? void 0 : ap.getRotation());
           var rotate = operations_1.rotateInPlace(tslib_1.__assign(tslib_1.__assign({}, rectangle), { rotation }));
           var adj = rotations_1.adjustDimsForRotation(rectangle, rotation);
@@ -40570,7 +40570,7 @@ var require_PDFField = __commonJS({
           }
           var imageName = this.doc.context.addRandomSuffix("Image", 10);
           var appearance = tslib_1.__spreadArrays(rotate, operations_1.drawImage(imageName, options));
-          var Resources = { XObject: (_a5 = {}, _a5[imageName] = image.ref, _a5) };
+          var Resources = { XObject: (_a6 = {}, _a6[imageName] = image.ref, _a6) };
           var stream = context3.formXObject(appearance, {
             Resources,
             BBox: context3.obj([0, 0, rectangle.width, rectangle.height]),
@@ -40620,8 +40620,8 @@ var require_PDFCheckBox = __commonJS({
           return _this;
         }
         PDFCheckBox2.prototype.check = function() {
-          var _a5;
-          var onValue = (_a5 = this.acroField.getOnValue()) !== null && _a5 !== void 0 ? _a5 : core_1.PDFName.of("Yes");
+          var _a6;
+          var onValue = (_a6 = this.acroField.getOnValue()) !== null && _a6 !== void 0 ? _a6 : core_1.PDFName.of("Yes");
           this.markAsDirty();
           this.acroField.setValue(onValue);
         };
@@ -40634,7 +40634,7 @@ var require_PDFCheckBox = __commonJS({
           return !!onValue && onValue === this.acroField.getValue();
         };
         PDFCheckBox2.prototype.addToPage = function(page, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2;
+          var _a6, _b3, _c2, _d2, _e2, _f2;
           utils_1.assertIs(page, "page", [[PDFPage_1.default, "PDFPage"]]);
           PDFField_1.assertFieldAppearanceOptions(options);
           if (!options)
@@ -40648,8 +40648,8 @@ var require_PDFCheckBox = __commonJS({
           if (!("borderWidth" in options))
             options.borderWidth = 1;
           var widget = this.createWidget({
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : 0,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : 0,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : 0,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : 0,
             width: (_c2 = options.width) !== null && _c2 !== void 0 ? _c2 : 50,
             height: (_d2 = options.height) !== null && _d2 !== void 0 ? _d2 : 50,
             textColor: options.textColor,
@@ -40667,12 +40667,12 @@ var require_PDFCheckBox = __commonJS({
           page.node.addAnnot(widgetRef);
         };
         PDFCheckBox2.prototype.needsAppearancesUpdate = function() {
-          var _a5;
+          var _a6;
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
             var state3 = widget.getAppearanceState();
-            var normal = (_a5 = widget.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal;
+            var normal = (_a6 = widget.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal;
             if (!(normal instanceof core_1.PDFDict))
               return true;
             if (state3 && !normal.has(state3))
@@ -40684,12 +40684,12 @@ var require_PDFCheckBox = __commonJS({
           this.updateAppearances();
         };
         PDFCheckBox2.prototype.updateAppearances = function(provider) {
-          var _a5;
+          var _a6;
           utils_1.assertOrUndefined(provider, "provider", [Function]);
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
-            var onValue = (_a5 = widget.getOnValue()) !== null && _a5 !== void 0 ? _a5 : core_1.PDFName.of("Yes");
+            var onValue = (_a6 = widget.getOnValue()) !== null && _a6 !== void 0 ? _a6 : core_1.PDFName.of("Yes");
             if (!onValue)
               continue;
             this.updateWidgetAppearance(widget, onValue, provider);
@@ -40741,7 +40741,7 @@ var require_PDFDropdown = __commonJS({
           var rawOptions = this.acroField.getOptions();
           var options = new Array(rawOptions.length);
           for (var idx = 0, len = options.length; idx < len; idx++) {
-            var _a5 = rawOptions[idx], display = _a5.display, value = _a5.value;
+            var _a6 = rawOptions[idx], display = _a6.display, value = _a6.value;
             options[idx] = (display !== null && display !== void 0 ? display : value).decodeText();
           }
           return options;
@@ -40855,7 +40855,7 @@ var require_PDFDropdown = __commonJS({
           this.acroField.setFlagTo(core_1.AcroChoiceFlags.CommitOnSelChange, false);
         };
         PDFDropdown2.prototype.addToPage = function(page, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2;
           utils_1.assertIs(page, "page", [[PDFPage_1.default, "PDFPage"]]);
           PDFField_1.assertFieldAppearanceOptions(options);
           if (!options)
@@ -40869,8 +40869,8 @@ var require_PDFDropdown = __commonJS({
           if (!("borderWidth" in options))
             options.borderWidth = 1;
           var widget = this.createWidget({
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : 0,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : 0,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : 0,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : 0,
             width: (_c2 = options.width) !== null && _c2 !== void 0 ? _c2 : 200,
             height: (_d2 = options.height) !== null && _d2 !== void 0 ? _d2 : 50,
             textColor: options.textColor,
@@ -40888,13 +40888,13 @@ var require_PDFDropdown = __commonJS({
           page.node.addAnnot(widgetRef);
         };
         PDFDropdown2.prototype.needsAppearancesUpdate = function() {
-          var _a5;
+          var _a6;
           if (this.isDirty())
             return true;
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
-            var hasAppearances = ((_a5 = widget.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal) instanceof core_1.PDFStream;
+            var hasAppearances = ((_a6 = widget.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal) instanceof core_1.PDFStream;
             if (!hasAppearances)
               return true;
           }
@@ -40957,7 +40957,7 @@ var require_PDFOptionList = __commonJS({
           var rawOptions = this.acroField.getOptions();
           var options = new Array(rawOptions.length);
           for (var idx = 0, len = options.length; idx < len; idx++) {
-            var _a5 = rawOptions[idx], display = _a5.display, value = _a5.value;
+            var _a6 = rawOptions[idx], display = _a6.display, value = _a6.value;
             options[idx] = (display !== null && display !== void 0 ? display : value).decodeText();
           }
           return options;
@@ -41051,7 +41051,7 @@ var require_PDFOptionList = __commonJS({
           this.acroField.setFlagTo(core_1.AcroChoiceFlags.CommitOnSelChange, false);
         };
         PDFOptionList2.prototype.addToPage = function(page, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2;
           utils_1.assertIs(page, "page", [[PDFPage_1.default, "PDFPage"]]);
           PDFField_1.assertFieldAppearanceOptions(options);
           if (!options)
@@ -41065,8 +41065,8 @@ var require_PDFOptionList = __commonJS({
           if (!("borderWidth" in options))
             options.borderWidth = 1;
           var widget = this.createWidget({
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : 0,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : 0,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : 0,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : 0,
             width: (_c2 = options.width) !== null && _c2 !== void 0 ? _c2 : 200,
             height: (_d2 = options.height) !== null && _d2 !== void 0 ? _d2 : 100,
             textColor: options.textColor,
@@ -41084,13 +41084,13 @@ var require_PDFOptionList = __commonJS({
           page.node.addAnnot(widgetRef);
         };
         PDFOptionList2.prototype.needsAppearancesUpdate = function() {
-          var _a5;
+          var _a6;
           if (this.isDirty())
             return true;
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
-            var hasAppearances = ((_a5 = widget.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal) instanceof core_1.PDFStream;
+            var hasAppearances = ((_a6 = widget.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal) instanceof core_1.PDFStream;
             if (!hasAppearances)
               return true;
           }
@@ -41224,13 +41224,13 @@ var require_PDFRadioGroup = __commonJS({
           this.acroField.setFlagTo(core_1.AcroButtonFlags.RadiosInUnison, true);
         };
         PDFRadioGroup2.prototype.addOptionToPage = function(option, page, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _j2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2, _h2, _j2;
           utils_1.assertIs(option, "option", ["string"]);
           utils_1.assertIs(page, "page", [[PDFPage_1.default, "PDFPage"]]);
           PDFField_1.assertFieldAppearanceOptions(options);
           var widget = this.createWidget({
-            x: (_a5 = options === null || options === void 0 ? void 0 : options.x) !== null && _a5 !== void 0 ? _a5 : 0,
-            y: (_b2 = options === null || options === void 0 ? void 0 : options.y) !== null && _b2 !== void 0 ? _b2 : 0,
+            x: (_a6 = options === null || options === void 0 ? void 0 : options.x) !== null && _a6 !== void 0 ? _a6 : 0,
+            y: (_b3 = options === null || options === void 0 ? void 0 : options.y) !== null && _b3 !== void 0 ? _b3 : 0,
             width: (_c2 = options === null || options === void 0 ? void 0 : options.width) !== null && _c2 !== void 0 ? _c2 : 50,
             height: (_d2 = options === null || options === void 0 ? void 0 : options.height) !== null && _d2 !== void 0 ? _d2 : 50,
             textColor: (_e2 = options === null || options === void 0 ? void 0 : options.textColor) !== null && _e2 !== void 0 ? _e2 : colors_1.rgb(0, 0, 0),
@@ -41248,12 +41248,12 @@ var require_PDFRadioGroup = __commonJS({
           page.node.addAnnot(widgetRef);
         };
         PDFRadioGroup2.prototype.needsAppearancesUpdate = function() {
-          var _a5;
+          var _a6;
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
             var state3 = widget.getAppearanceState();
-            var normal = (_a5 = widget.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal;
+            var normal = (_a6 = widget.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal;
             if (!(normal instanceof core_1.PDFDict))
               return true;
             if (state3 && !normal.has(state3))
@@ -41492,7 +41492,7 @@ var require_PDFTextField = __commonJS({
           this.acroField.setFlagTo(core_1.AcroTextFlags.RichText, false);
         };
         PDFTextField2.prototype.addToPage = function(page, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2;
           utils_1.assertIs(page, "page", [[PDFPage_1.default, "PDFPage"]]);
           PDFField_1.assertFieldAppearanceOptions(options);
           if (!options)
@@ -41506,8 +41506,8 @@ var require_PDFTextField = __commonJS({
           if (!("borderWidth" in options))
             options.borderWidth = 1;
           var widget = this.createWidget({
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : 0,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : 0,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : 0,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : 0,
             width: (_c2 = options.width) !== null && _c2 !== void 0 ? _c2 : 200,
             height: (_d2 = options.height) !== null && _d2 !== void 0 ? _d2 : 50,
             textColor: options.textColor,
@@ -41525,13 +41525,13 @@ var require_PDFTextField = __commonJS({
           page.node.addAnnot(widgetRef);
         };
         PDFTextField2.prototype.needsAppearancesUpdate = function() {
-          var _a5;
+          var _a6;
           if (this.isDirty())
             return true;
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
-            var hasAppearances = ((_a5 = widget.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal) instanceof core_1.PDFStream;
+            var hasAppearances = ((_a6 = widget.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal) instanceof core_1.PDFStream;
             if (!hasAppearances)
               return true;
           }
@@ -41638,7 +41638,7 @@ var require_PDFForm = __commonJS({
           var allFields = this.acroForm.getAllFields();
           var fields = [];
           for (var idx = 0, len = allFields.length; idx < len; idx++) {
-            var _a5 = allFields[idx], acroField = _a5[0], ref = _a5[1];
+            var _a6 = allFields[idx], acroField = _a6[0], ref = _a6[1];
             var field = convertToPDFField(acroField, ref, this.doc);
             if (field)
               fields.push(field);
@@ -41862,11 +41862,11 @@ var require_PDFForm = __commonJS({
           return page;
         };
         PDFForm2.prototype.findWidgetAppearanceRef = function(field, widget) {
-          var _a5;
+          var _a6;
           var refOrDict = widget.getNormalAppearance();
           if (refOrDict instanceof core_1.PDFDict && (field instanceof PDFCheckBox_1.default || field instanceof PDFRadioGroup_1.default)) {
             var value = field.acroField.getValue();
-            var ref = (_a5 = refOrDict.get(value)) !== null && _a5 !== void 0 ? _a5 : refOrDict.get(core_1.PDFName.of("Off"));
+            var ref = (_a6 = refOrDict.get(value)) !== null && _a6 !== void 0 ? _a6 : refOrDict.get(core_1.PDFName.of("Off"));
             if (ref instanceof core_1.PDFRef) {
               refOrDict = ref;
             }
@@ -41903,7 +41903,7 @@ var require_PDFForm = __commonJS({
         PDFForm2.prototype.findNonTerminal = function(partialName, parent) {
           var fields = parent instanceof core_1.PDFAcroForm ? this.acroForm.getFields() : core_1.createPDFAcroFields(parent.Kids());
           for (var idx = 0, len = fields.length; idx < len; idx++) {
-            var _a5 = fields[idx], field = _a5[0], ref = _a5[1];
+            var _a6 = fields[idx], field = _a6[0], ref = _a6[1];
             if (field.getPartialName() === partialName) {
               if (field instanceof core_1.PDFAcroNonTerminal)
                 return [field, ref];
@@ -41955,9 +41955,9 @@ var require_PDFForm = __commonJS({
         terminal: parts[parts.length - 1]
       };
     };
-    var addFieldToParent = function(_a5, _b2, partialName) {
-      var parent = _a5[0], parentRef = _a5[1];
-      var field = _b2[0], fieldRef = _b2[1];
+    var addFieldToParent = function(_a6, _b3, partialName) {
+      var parent = _a6[0], parentRef = _a6[1];
+      var field = _b3[0], fieldRef = _b3[1];
       var entries = parent.normalizedEntries();
       var fields = core_1.createPDFAcroFields("Kids" in entries ? entries.Kids : entries.Fields);
       for (var idx = 0, len = fields.length; idx < len; idx++) {
@@ -42067,13 +42067,13 @@ var require_PDFEmbeddedFile = __commonJS({
         PDFEmbeddedFile2.prototype.embed = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var ref, Names, EmbeddedFiles, EFNames, AF;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   if (!!this.alreadyEmbedded) return [3, 2];
                   return [4, this.embedder.embedIntoContext(this.doc.context, this.ref)];
                 case 1:
-                  ref = _a5.sent();
+                  ref = _a6.sent();
                   if (!this.doc.catalog.has(core_1.PDFName.of("Names"))) {
                     this.doc.catalog.set(core_1.PDFName.of("Names"), this.doc.context.obj({}));
                   }
@@ -42094,7 +42094,7 @@ var require_PDFEmbeddedFile = __commonJS({
                   AF = this.doc.catalog.lookup(core_1.PDFName.of("AF"), core_1.PDFArray);
                   AF.push(ref);
                   this.alreadyEmbedded = true;
-                  _a5.label = 2;
+                  _a6.label = 2;
                 case 2:
                   return [
                     2
@@ -42132,19 +42132,19 @@ var require_PDFJavaScript = __commonJS({
         }
         PDFJavaScript2.prototype.embed = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, catalog, context3, ref, Names, Javascript, JSNames;
-            return tslib_1.__generator(this, function(_b2) {
-              switch (_b2.label) {
+            var _a6, catalog2, context3, ref, Names, Javascript, JSNames;
+            return tslib_1.__generator(this, function(_b3) {
+              switch (_b3.label) {
                 case 0:
                   if (!!this.alreadyEmbedded) return [3, 2];
-                  _a5 = this.doc, catalog = _a5.catalog, context3 = _a5.context;
+                  _a6 = this.doc, catalog2 = _a6.catalog, context3 = _a6.context;
                   return [4, this.embedder.embedIntoContext(this.doc.context, this.ref)];
                 case 1:
-                  ref = _b2.sent();
-                  if (!catalog.has(core_1.PDFName.of("Names"))) {
-                    catalog.set(core_1.PDFName.of("Names"), context3.obj({}));
+                  ref = _b3.sent();
+                  if (!catalog2.has(core_1.PDFName.of("Names"))) {
+                    catalog2.set(core_1.PDFName.of("Names"), context3.obj({}));
                   }
-                  Names = catalog.lookup(core_1.PDFName.of("Names"), core_1.PDFDict);
+                  Names = catalog2.lookup(core_1.PDFName.of("Names"), core_1.PDFDict);
                   if (!Names.has(core_1.PDFName.of("JavaScript"))) {
                     Names.set(core_1.PDFName.of("JavaScript"), context3.obj({}));
                   }
@@ -42156,7 +42156,7 @@ var require_PDFJavaScript = __commonJS({
                   JSNames.push(core_1.PDFHexString.fromText(this.embedder.scriptName));
                   JSNames.push(ref);
                   this.alreadyEmbedded = true;
-                  _b2.label = 2;
+                  _b3.label = 2;
                 case 2:
                   return [
                     2
@@ -42196,7 +42196,7 @@ var require_JavaScriptEmbedder = __commonJS({
         JavaScriptEmbedder2.prototype.embedIntoContext = function(context3, ref) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var jsActionDict;
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               jsActionDict = context3.obj({
                 Type: "Action",
                 S: "JavaScript",
@@ -42289,11 +42289,11 @@ var require_PDFDocument = __commonJS({
             options = {};
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, ignoreEncryption, _b2, parseSpeed, _c2, throwOnInvalidObject, _d2, updateMetadata, _e2, capNumbers, bytes, context3;
+            var _a6, ignoreEncryption, _b3, parseSpeed, _c2, throwOnInvalidObject, _d2, updateMetadata, _e2, capNumbers, bytes, context3;
             return tslib_1.__generator(this, function(_f2) {
               switch (_f2.label) {
                 case 0:
-                  _a5 = options.ignoreEncryption, ignoreEncryption = _a5 === void 0 ? false : _a5, _b2 = options.parseSpeed, parseSpeed = _b2 === void 0 ? PDFDocumentOptions_1.ParseSpeeds.Slow : _b2, _c2 = options.throwOnInvalidObject, throwOnInvalidObject = _c2 === void 0 ? false : _c2, _d2 = options.updateMetadata, updateMetadata = _d2 === void 0 ? true : _d2, _e2 = options.capNumbers, capNumbers = _e2 === void 0 ? false : _e2;
+                  _a6 = options.ignoreEncryption, ignoreEncryption = _a6 === void 0 ? false : _a6, _b3 = options.parseSpeed, parseSpeed = _b3 === void 0 ? PDFDocumentOptions_1.ParseSpeeds.Slow : _b3, _c2 = options.throwOnInvalidObject, throwOnInvalidObject = _c2 === void 0 ? false : _c2, _d2 = options.updateMetadata, updateMetadata = _d2 === void 0 ? true : _d2, _e2 = options.capNumbers, capNumbers = _e2 === void 0 ? false : _e2;
                   utils_1.assertIs(pdf, "pdf", ["string", Uint8Array, ArrayBuffer]);
                   utils_1.assertIs(ignoreEncryption, "ignoreEncryption", ["boolean"]);
                   utils_1.assertIs(parseSpeed, "parseSpeed", ["number"]);
@@ -42312,14 +42312,14 @@ var require_PDFDocument = __commonJS({
             options = {};
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, updateMetadata, context3, pageTree, pageTreeRef, catalog;
-            return tslib_1.__generator(this, function(_b2) {
-              _a5 = options.updateMetadata, updateMetadata = _a5 === void 0 ? true : _a5;
+            var _a6, updateMetadata, context3, pageTree, pageTreeRef, catalog2;
+            return tslib_1.__generator(this, function(_b3) {
+              _a6 = options.updateMetadata, updateMetadata = _a6 === void 0 ? true : _a6;
               context3 = core_1.PDFContext.create();
               pageTree = core_1.PDFPageTree.withContext(context3);
               pageTreeRef = context3.register(pageTree);
-              catalog = core_1.PDFCatalog.withContextAndPages(context3, pageTreeRef);
-              context3.trailerInfo.Root = context3.register(catalog);
+              catalog2 = core_1.PDFCatalog.withContextAndPages(context3, pageTreeRef);
+              context3.trailerInfo.Root = context3.register(catalog2);
               return [2, new PDFDocument3(context3, false, updateMetadata)];
             });
           });
@@ -42489,14 +42489,14 @@ var require_PDFDocument = __commonJS({
         PDFDocument3.prototype.copyPages = function(srcDoc, indices) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var copier, srcPages, copiedPages, idx, len, srcPage, copiedPage, ref;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   utils_1.assertIs(srcDoc, "srcDoc", [[PDFDocument3, "PDFDocument"]]);
                   utils_1.assertIs(indices, "indices", [Array]);
                   return [4, srcDoc.flush()];
                 case 1:
-                  _a5.sent();
+                  _a6.sent();
                   copier = core_1.PDFObjectCopier.for(srcDoc.context, this.context);
                   srcPages = srcDoc.getPages();
                   copiedPages = new Array(indices.length);
@@ -42514,15 +42514,15 @@ var require_PDFDocument = __commonJS({
         PDFDocument3.prototype.copy = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var pdfCopy, contentPages, idx, len;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, PDFDocument3.create()];
                 case 1:
-                  pdfCopy = _a5.sent();
+                  pdfCopy = _a6.sent();
                   return [4, pdfCopy.copyPages(this, this.getPageIndices())];
                 case 2:
-                  contentPages = _a5.sent();
+                  contentPages = _a6.sent();
                   for (idx = 0, len = contentPages.length; idx < len; idx++) {
                     pdfCopy.addPage(contentPages[idx]);
                   }
@@ -42567,7 +42567,7 @@ var require_PDFDocument = __commonJS({
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var bytes, embedder, ref, embeddedFile;
-            return tslib_1.__generator(this, function(_a5) {
+            return tslib_1.__generator(this, function(_a6) {
               utils_1.assertIs(attachment, "attachment", ["string", Uint8Array, ArrayBuffer]);
               utils_1.assertIs(name, "name", ["string"]);
               utils_1.assertOrUndefined(options.mimeType, "mimeType", ["string"]);
@@ -42594,11 +42594,11 @@ var require_PDFDocument = __commonJS({
             options = {};
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, subset, customName, features, embedder, bytes, fontkit, _b2, ref, pdfFont;
+            var _a6, subset, customName, features, embedder, bytes, fontkit, _b3, ref, pdfFont;
             return tslib_1.__generator(this, function(_c2) {
               switch (_c2.label) {
                 case 0:
-                  _a5 = options.subset, subset = _a5 === void 0 ? false : _a5, customName = options.customName, features = options.features;
+                  _a6 = options.subset, subset = _a6 === void 0 ? false : _a6, customName = options.customName, features = options.features;
                   utils_1.assertIs(font, "font", ["string", Uint8Array, ArrayBuffer]);
                   utils_1.assertIs(subset, "subset", ["boolean"]);
                   if (!utils_1.isStandardFont(font)) return [3, 1];
@@ -42611,15 +42611,15 @@ var require_PDFDocument = __commonJS({
                   if (!subset) return [3, 3];
                   return [4, core_1.CustomFontSubsetEmbedder.for(fontkit, bytes, customName, features)];
                 case 2:
-                  _b2 = _c2.sent();
+                  _b3 = _c2.sent();
                   return [3, 5];
                 case 3:
                   return [4, core_1.CustomFontEmbedder.for(fontkit, bytes, customName, features)];
                 case 4:
-                  _b2 = _c2.sent();
+                  _b3 = _c2.sent();
                   _c2.label = 5;
                 case 5:
-                  embedder = _b2;
+                  embedder = _b3;
                   return [3, 7];
                 case 6:
                   throw new TypeError("`font` must be one of `StandardFonts | string | Uint8Array | ArrayBuffer`");
@@ -42646,14 +42646,14 @@ var require_PDFDocument = __commonJS({
         PDFDocument3.prototype.embedJpg = function(jpg) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var bytes, embedder, ref, pdfImage;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   utils_1.assertIs(jpg, "jpg", ["string", Uint8Array, ArrayBuffer]);
                   bytes = utils_1.toUint8Array(jpg);
                   return [4, core_1.JpegEmbedder.for(bytes)];
                 case 1:
-                  embedder = _a5.sent();
+                  embedder = _a6.sent();
                   ref = this.context.nextRef();
                   pdfImage = PDFImage_1.default.of(ref, this, embedder);
                   this.images.push(pdfImage);
@@ -42665,14 +42665,14 @@ var require_PDFDocument = __commonJS({
         PDFDocument3.prototype.embedPng = function(png) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var bytes, embedder, ref, pdfImage;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   utils_1.assertIs(png, "png", ["string", Uint8Array, ArrayBuffer]);
                   bytes = utils_1.toUint8Array(png);
                   return [4, core_1.PngEmbedder.for(bytes)];
                 case 1:
-                  embedder = _a5.sent();
+                  embedder = _a6.sent();
                   ref = this.context.nextRef();
                   pdfImage = PDFImage_1.default.of(ref, this, embedder);
                   this.images.push(pdfImage);
@@ -42686,9 +42686,9 @@ var require_PDFDocument = __commonJS({
             indices = [0];
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var srcDoc, _a5, srcPages;
-            return tslib_1.__generator(this, function(_b2) {
-              switch (_b2.label) {
+            var srcDoc, _a6, srcPages;
+            return tslib_1.__generator(this, function(_b3) {
+              switch (_b3.label) {
                 case 0:
                   utils_1.assertIs(pdf, "pdf", [
                     "string",
@@ -42698,15 +42698,15 @@ var require_PDFDocument = __commonJS({
                   ]);
                   utils_1.assertIs(indices, "indices", [Array]);
                   if (!(pdf instanceof PDFDocument3)) return [3, 1];
-                  _a5 = pdf;
+                  _a6 = pdf;
                   return [3, 3];
                 case 1:
                   return [4, PDFDocument3.load(pdf)];
                 case 2:
-                  _a5 = _b2.sent();
-                  _b2.label = 3;
+                  _a6 = _b3.sent();
+                  _b3.label = 3;
                 case 3:
-                  srcDoc = _a5;
+                  srcDoc = _a6;
                   srcPages = utils_1.pluckIndices(srcDoc.getPages(), indices);
                   return [2, this.embedPages(srcPages)];
               }
@@ -42716,13 +42716,13 @@ var require_PDFDocument = __commonJS({
         PDFDocument3.prototype.embedPage = function(page, boundingBox, transformationMatrix) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var embeddedPage;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   utils_1.assertIs(page, "page", [[PDFPage_1.default, "PDFPage"]]);
                   return [4, this.embedPages([page], [boundingBox], [transformationMatrix])];
                 case 1:
-                  embeddedPage = _a5.sent()[0];
+                  embeddedPage = _a6.sent()[0];
                   return [2, embeddedPage];
               }
             });
@@ -42737,9 +42737,9 @@ var require_PDFDocument = __commonJS({
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var idx, len, currPage, nextPage, context3, maybeCopyPage, embeddedPages, idx, len, page, box, matrix, embedder, ref;
-            var _a5;
-            return tslib_1.__generator(this, function(_b2) {
-              switch (_b2.label) {
+            var _a6;
+            return tslib_1.__generator(this, function(_b3) {
+              switch (_b3.label) {
                 case 0:
                   if (pages.length === 0)
                     return [2, []];
@@ -42756,7 +42756,7 @@ var require_PDFDocument = __commonJS({
                   } : core_1.PDFObjectCopier.for(context3, this.context).copy;
                   embeddedPages = new Array(pages.length);
                   idx = 0, len = pages.length;
-                  _b2.label = 1;
+                  _b3.label = 1;
                 case 1:
                   if (!(idx < len)) return [3, 4];
                   page = maybeCopyPage(pages[idx].node);
@@ -42764,15 +42764,15 @@ var require_PDFDocument = __commonJS({
                   matrix = transformationMatrices[idx];
                   return [4, core_1.PDFPageEmbedder.for(page, box, matrix)];
                 case 2:
-                  embedder = _b2.sent();
+                  embedder = _b3.sent();
                   ref = this.context.nextRef();
                   embeddedPages[idx] = PDFEmbeddedPage_1.default.of(ref, this, embedder);
-                  _b2.label = 3;
+                  _b3.label = 3;
                 case 3:
                   idx++;
                   return [3, 1];
                 case 4:
-                  (_a5 = this.embeddedPages).push.apply(_a5, embeddedPages);
+                  (_a6 = this.embeddedPages).push.apply(_a6, embeddedPages);
                   return [2, embeddedPages];
               }
             });
@@ -42780,24 +42780,24 @@ var require_PDFDocument = __commonJS({
         };
         PDFDocument3.prototype.flush = function() {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   return [4, this.embedAll(this.fonts)];
                 case 1:
-                  _a5.sent();
+                  _a6.sent();
                   return [4, this.embedAll(this.images)];
                 case 2:
-                  _a5.sent();
+                  _a6.sent();
                   return [4, this.embedAll(this.embeddedPages)];
                 case 3:
-                  _a5.sent();
+                  _a6.sent();
                   return [4, this.embedAll(this.embeddedFiles)];
                 case 4:
-                  _a5.sent();
+                  _a6.sent();
                   return [4, this.embedAll(this.javaScripts)];
                 case 5:
-                  _a5.sent();
+                  _a6.sent();
                   return [
                     2
                     /*return*/
@@ -42811,11 +42811,11 @@ var require_PDFDocument = __commonJS({
             options = {};
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, useObjectStreams, _b2, addDefaultPage, _c2, objectsPerTick, _d2, updateFieldAppearances, form, Writer;
+            var _a6, useObjectStreams, _b3, addDefaultPage, _c2, objectsPerTick, _d2, updateFieldAppearances, form, Writer;
             return tslib_1.__generator(this, function(_e2) {
               switch (_e2.label) {
                 case 0:
-                  _a5 = options.useObjectStreams, useObjectStreams = _a5 === void 0 ? true : _a5, _b2 = options.addDefaultPage, addDefaultPage = _b2 === void 0 ? true : _b2, _c2 = options.objectsPerTick, objectsPerTick = _c2 === void 0 ? 50 : _c2, _d2 = options.updateFieldAppearances, updateFieldAppearances = _d2 === void 0 ? true : _d2;
+                  _a6 = options.useObjectStreams, useObjectStreams = _a6 === void 0 ? true : _a6, _b3 = options.addDefaultPage, addDefaultPage = _b3 === void 0 ? true : _b3, _c2 = options.objectsPerTick, objectsPerTick = _c2 === void 0 ? 50 : _c2, _d2 = options.updateFieldAppearances, updateFieldAppearances = _d2 === void 0 ? true : _d2;
                   utils_1.assertIs(useObjectStreams, "useObjectStreams", ["boolean"]);
                   utils_1.assertIs(addDefaultPage, "addDefaultPage", ["boolean"]);
                   utils_1.assertIs(objectsPerTick, "objectsPerTick", ["number"]);
@@ -42841,15 +42841,15 @@ var require_PDFDocument = __commonJS({
             options = {};
           }
           return tslib_1.__awaiter(this, void 0, void 0, function() {
-            var _a5, dataUri, otherOptions, bytes, base64;
-            return tslib_1.__generator(this, function(_b2) {
-              switch (_b2.label) {
+            var _a6, dataUri, otherOptions, bytes, base64;
+            return tslib_1.__generator(this, function(_b3) {
+              switch (_b3.label) {
                 case 0:
-                  _a5 = options.dataUri, dataUri = _a5 === void 0 ? false : _a5, otherOptions = tslib_1.__rest(options, ["dataUri"]);
+                  _a6 = options.dataUri, dataUri = _a6 === void 0 ? false : _a6, otherOptions = tslib_1.__rest(options, ["dataUri"]);
                   utils_1.assertIs(dataUri, "dataUri", ["boolean"]);
                   return [4, this.save(otherOptions)];
                 case 1:
-                  bytes = _b2.sent();
+                  bytes = _b3.sent();
                   base64 = utils_1.encodeToBase64(bytes);
                   return [2, dataUri ? "data:application/pdf;base64," + base64 : base64];
               }
@@ -42870,17 +42870,17 @@ var require_PDFDocument = __commonJS({
         PDFDocument3.prototype.embedAll = function(embeddables) {
           return tslib_1.__awaiter(this, void 0, void 0, function() {
             var idx, len;
-            return tslib_1.__generator(this, function(_a5) {
-              switch (_a5.label) {
+            return tslib_1.__generator(this, function(_a6) {
+              switch (_a6.label) {
                 case 0:
                   idx = 0, len = embeddables.length;
-                  _a5.label = 1;
+                  _a6.label = 1;
                 case 1:
                   if (!(idx < len)) return [3, 4];
                   return [4, embeddables[idx].embed()];
                 case 2:
-                  _a5.sent();
-                  _a5.label = 3;
+                  _a6.sent();
+                  _a6.label = 3;
                 case 3:
                   idx++;
                   return [3, 1];
@@ -43071,7 +43071,7 @@ var require_PDFPage = __commonJS({
           this.node.set(core_1.PDFName.ArtBox, artBox);
         };
         PDFPage2.prototype.getSize = function() {
-          var _a5 = this.getMediaBox(), width = _a5.width, height = _a5.height;
+          var _a6 = this.getMediaBox(), width = _a6.width, height = _a6.height;
           return { width, height };
         };
         PDFPage2.prototype.getWidth = function() {
@@ -43085,24 +43085,24 @@ var require_PDFPage = __commonJS({
           return mediaBox.asRectangle();
         };
         PDFPage2.prototype.getCropBox = function() {
-          var _a5;
+          var _a6;
           var cropBox = this.node.CropBox();
-          return (_a5 = cropBox === null || cropBox === void 0 ? void 0 : cropBox.asRectangle()) !== null && _a5 !== void 0 ? _a5 : this.getMediaBox();
+          return (_a6 = cropBox === null || cropBox === void 0 ? void 0 : cropBox.asRectangle()) !== null && _a6 !== void 0 ? _a6 : this.getMediaBox();
         };
         PDFPage2.prototype.getBleedBox = function() {
-          var _a5;
+          var _a6;
           var bleedBox = this.node.BleedBox();
-          return (_a5 = bleedBox === null || bleedBox === void 0 ? void 0 : bleedBox.asRectangle()) !== null && _a5 !== void 0 ? _a5 : this.getCropBox();
+          return (_a6 = bleedBox === null || bleedBox === void 0 ? void 0 : bleedBox.asRectangle()) !== null && _a6 !== void 0 ? _a6 : this.getCropBox();
         };
         PDFPage2.prototype.getTrimBox = function() {
-          var _a5;
+          var _a6;
           var trimBox = this.node.TrimBox();
-          return (_a5 = trimBox === null || trimBox === void 0 ? void 0 : trimBox.asRectangle()) !== null && _a5 !== void 0 ? _a5 : this.getCropBox();
+          return (_a6 = trimBox === null || trimBox === void 0 ? void 0 : trimBox.asRectangle()) !== null && _a6 !== void 0 ? _a6 : this.getCropBox();
         };
         PDFPage2.prototype.getArtBox = function() {
-          var _a5;
+          var _a6;
           var artBox = this.node.ArtBox();
-          return (_a5 = artBox === null || artBox === void 0 ? void 0 : artBox.asRectangle()) !== null && _a5 !== void 0 ? _a5 : this.getCropBox();
+          return (_a6 = artBox === null || artBox === void 0 ? void 0 : artBox.asRectangle()) !== null && _a6 !== void 0 ? _a6 : this.getCropBox();
         };
         PDFPage2.prototype.translateContent = function(x, y) {
           utils_1.assertIs(x, "x", ["number"]);
@@ -43208,7 +43208,7 @@ var require_PDFPage = __commonJS({
           contentStream.push.apply(contentStream, operator);
         };
         PDFPage2.prototype.drawText = function(text2, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2;
           if (options === void 0) {
             options = {};
           }
@@ -43243,10 +43243,10 @@ var require_PDFPage = __commonJS({
           });
           var contentStream = this.getContentStream();
           contentStream.push.apply(contentStream, operations_1.drawLinesOfText(encodedLines, {
-            color: (_a5 = options.color) !== null && _a5 !== void 0 ? _a5 : this.fontColor,
+            color: (_a6 = options.color) !== null && _a6 !== void 0 ? _a6 : this.fontColor,
             font: newFontKey,
             size: fontSize,
-            rotate: (_b2 = options.rotate) !== null && _b2 !== void 0 ? _b2 : rotations_1.degrees(0),
+            rotate: (_b3 = options.rotate) !== null && _b3 !== void 0 ? _b3 : rotations_1.degrees(0),
             xSkew: (_c2 = options.xSkew) !== null && _c2 !== void 0 ? _c2 : rotations_1.degrees(0),
             ySkew: (_d2 = options.ySkew) !== null && _d2 !== void 0 ? _d2 : rotations_1.degrees(0),
             x: (_e2 = options.x) !== null && _e2 !== void 0 ? _e2 : this.x,
@@ -43262,7 +43262,7 @@ var require_PDFPage = __commonJS({
           }
         };
         PDFPage2.prototype.drawImage = function(image, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2;
           if (options === void 0) {
             options = {};
           }
@@ -43283,8 +43283,8 @@ var require_PDFPage = __commonJS({
           });
           var contentStream = this.getContentStream();
           contentStream.push.apply(contentStream, operations_1.drawImage(xObjectKey, {
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : this.x,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : this.y,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : this.x,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : this.y,
             width: (_c2 = options.width) !== null && _c2 !== void 0 ? _c2 : image.size().width,
             height: (_d2 = options.height) !== null && _d2 !== void 0 ? _d2 : image.size().height,
             rotate: (_e2 = options.rotate) !== null && _e2 !== void 0 ? _e2 : rotations_1.degrees(0),
@@ -43294,7 +43294,7 @@ var require_PDFPage = __commonJS({
           }));
         };
         PDFPage2.prototype.drawPage = function(embeddedPage, options) {
-          var _a5, _b2, _c2, _d2, _e2;
+          var _a6, _b3, _c2, _d2, _e2;
           if (options === void 0) {
             options = {};
           }
@@ -43321,8 +43321,8 @@ var require_PDFPage = __commonJS({
           var yScale = options.height !== void 0 ? options.height / embeddedPage.height : options.yScale !== void 0 ? options.yScale : 1;
           var contentStream = this.getContentStream();
           contentStream.push.apply(contentStream, operations_1.drawPage(xObjectKey, {
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : this.x,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : this.y,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : this.x,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : this.y,
             xScale,
             yScale,
             rotate: (_c2 = options.rotate) !== null && _c2 !== void 0 ? _c2 : rotations_1.degrees(0),
@@ -43332,7 +43332,7 @@ var require_PDFPage = __commonJS({
           }));
         };
         PDFPage2.prototype.drawSvgPath = function(path, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _j2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2, _h2, _j2;
           if (options === void 0) {
             options = {};
           }
@@ -43366,8 +43366,8 @@ var require_PDFPage = __commonJS({
           }
           var contentStream = this.getContentStream();
           contentStream.push.apply(contentStream, operations_1.drawSvgPath(path, {
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : this.x,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : this.y,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : this.x,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : this.y,
             scale: options.scale,
             rotate: (_c2 = options.rotate) !== null && _c2 !== void 0 ? _c2 : rotations_1.degrees(0),
             color: (_d2 = options.color) !== null && _d2 !== void 0 ? _d2 : void 0,
@@ -43380,7 +43380,7 @@ var require_PDFPage = __commonJS({
           }));
         };
         PDFPage2.prototype.drawLine = function(options) {
-          var _a5, _b2, _c2, _d2, _e2;
+          var _a6, _b3, _c2, _d2, _e2;
           utils_1.assertIs(options.start, "options.start", [
             [Object, "{ x: number, y: number }"]
           ]);
@@ -43409,8 +43409,8 @@ var require_PDFPage = __commonJS({
           contentStream.push.apply(contentStream, operations_1.drawLine({
             start: options.start,
             end: options.end,
-            thickness: (_a5 = options.thickness) !== null && _a5 !== void 0 ? _a5 : 1,
-            color: (_b2 = options.color) !== null && _b2 !== void 0 ? _b2 : void 0,
+            thickness: (_a6 = options.thickness) !== null && _a6 !== void 0 ? _a6 : 1,
+            color: (_b3 = options.color) !== null && _b3 !== void 0 ? _b3 : void 0,
             dashArray: (_c2 = options.dashArray) !== null && _c2 !== void 0 ? _c2 : void 0,
             dashPhase: (_d2 = options.dashPhase) !== null && _d2 !== void 0 ? _d2 : void 0,
             lineCap: (_e2 = options.lineCap) !== null && _e2 !== void 0 ? _e2 : void 0,
@@ -43418,7 +43418,7 @@ var require_PDFPage = __commonJS({
           }));
         };
         PDFPage2.prototype.drawRectangle = function(options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _j2, _k2, _l2, _m2, _o2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2, _h2, _j2, _k2, _l2, _m2, _o2;
           if (options === void 0) {
             options = {};
           }
@@ -43454,8 +43454,8 @@ var require_PDFPage = __commonJS({
           }
           var contentStream = this.getContentStream();
           contentStream.push.apply(contentStream, operations_1.drawRectangle({
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : this.x,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : this.y,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : this.x,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : this.y,
             width: (_c2 = options.width) !== null && _c2 !== void 0 ? _c2 : 150,
             height: (_d2 = options.height) !== null && _d2 !== void 0 ? _d2 : 100,
             rotate: (_e2 = options.rotate) !== null && _e2 !== void 0 ? _e2 : rotations_1.degrees(0),
@@ -43479,7 +43479,7 @@ var require_PDFPage = __commonJS({
           this.drawRectangle(tslib_1.__assign(tslib_1.__assign({}, options), { width: size, height: size }));
         };
         PDFPage2.prototype.drawEllipse = function(options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _j2, _k2, _l2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2, _h2, _j2, _k2, _l2;
           if (options === void 0) {
             options = {};
           }
@@ -43513,8 +43513,8 @@ var require_PDFPage = __commonJS({
           }
           var contentStream = this.getContentStream();
           contentStream.push.apply(contentStream, operations_1.drawEllipse({
-            x: (_a5 = options.x) !== null && _a5 !== void 0 ? _a5 : this.x,
-            y: (_b2 = options.y) !== null && _b2 !== void 0 ? _b2 : this.y,
+            x: (_a6 = options.x) !== null && _a6 !== void 0 ? _a6 : this.x,
+            y: (_b3 = options.y) !== null && _b3 !== void 0 ? _b3 : this.y,
             xScale: (_c2 = options.xScale) !== null && _c2 !== void 0 ? _c2 : 100,
             yScale: (_d2 = options.yScale) !== null && _d2 !== void 0 ? _d2 : 100,
             rotate: (_e2 = options.rotate) !== null && _e2 !== void 0 ? _e2 : void 0,
@@ -43531,7 +43531,7 @@ var require_PDFPage = __commonJS({
           if (options === void 0) {
             options = {};
           }
-          var _a5 = options.size, size = _a5 === void 0 ? 100 : _a5;
+          var _a6 = options.size, size = _a6 === void 0 ? 100 : _a6;
           utils_1.assertOrUndefined(size, "size", ["number"]);
           this.drawEllipse(tslib_1.__assign(tslib_1.__assign({}, options), { xScale: size, yScale: size }));
         };
@@ -43669,12 +43669,12 @@ var require_PDFButton = __commonJS({
           this.markAsDirty();
         };
         PDFButton2.prototype.addToPage = function(text2, page, options) {
-          var _a5, _b2, _c2, _d2, _e2, _f2, _g2, _h2, _j2, _k2, _l2;
+          var _a6, _b3, _c2, _d2, _e2, _f2, _g2, _h2, _j2, _k2, _l2;
           utils_1.assertOrUndefined(text2, "text", ["string"]);
           utils_1.assertOrUndefined(page, "page", [[PDFPage_1.default, "PDFPage"]]);
           PDFField_1.assertFieldAppearanceOptions(options);
           var widget = this.createWidget({
-            x: ((_a5 = options === null || options === void 0 ? void 0 : options.x) !== null && _a5 !== void 0 ? _a5 : 0) - ((_b2 = options === null || options === void 0 ? void 0 : options.borderWidth) !== null && _b2 !== void 0 ? _b2 : 0) / 2,
+            x: ((_a6 = options === null || options === void 0 ? void 0 : options.x) !== null && _a6 !== void 0 ? _a6 : 0) - ((_b3 = options === null || options === void 0 ? void 0 : options.borderWidth) !== null && _b3 !== void 0 ? _b3 : 0) / 2,
             y: ((_c2 = options === null || options === void 0 ? void 0 : options.y) !== null && _c2 !== void 0 ? _c2 : 0) - ((_d2 = options === null || options === void 0 ? void 0 : options.borderWidth) !== null && _d2 !== void 0 ? _d2 : 0) / 2,
             width: (_e2 = options === null || options === void 0 ? void 0 : options.width) !== null && _e2 !== void 0 ? _e2 : 100,
             height: (_f2 = options === null || options === void 0 ? void 0 : options.height) !== null && _f2 !== void 0 ? _f2 : 50,
@@ -43694,13 +43694,13 @@ var require_PDFButton = __commonJS({
           page.node.addAnnot(widgetRef);
         };
         PDFButton2.prototype.needsAppearancesUpdate = function() {
-          var _a5;
+          var _a6;
           if (this.isDirty())
             return true;
           var widgets = this.acroField.getWidgets();
           for (var idx = 0, len = widgets.length; idx < len; idx++) {
             var widget = widgets[idx];
-            var hasAppearances = ((_a5 = widget.getAppearances()) === null || _a5 === void 0 ? void 0 : _a5.normal) instanceof core_1.PDFStream;
+            var hasAppearances = ((_a6 = widget.getAppearances()) === null || _a6 === void 0 ? void 0 : _a6.normal) instanceof core_1.PDFStream;
             if (!hasAppearances)
               return true;
           }
@@ -45578,17 +45578,17 @@ function getUserAgentHeaderName() {
 var UserAgentHeaderName = getUserAgentHeaderName();
 
 // node_modules/@typespec/ts-http-runtime/dist/esm/util/random.js
-function getRandomIntegerInclusive(min, max) {
+function getRandomIntegerInclusive(min, max2) {
   min = Math.ceil(min);
-  max = Math.floor(max);
-  const offset = Math.floor(Math.random() * (max - min + 1));
+  max2 = Math.floor(max2);
+  const offset = Math.floor(Math.random() * (max2 - min + 1));
   return offset + min;
 }
 
 // node_modules/@typespec/ts-http-runtime/dist/esm/util/delay.js
-function calculateRetryDelay(retryAttempt, config) {
-  const exponentialDelay = config.retryDelayInMs * Math.pow(2, retryAttempt);
-  const clampedDelay = Math.min(config.maxRetryDelayInMs, exponentialDelay);
+function calculateRetryDelay(retryAttempt, config2) {
+  const exponentialDelay = config2.retryDelayInMs * Math.pow(2, retryAttempt);
+  const clampedDelay = Math.min(config2.maxRetryDelayInMs, exponentialDelay);
   const retryAfterInMs = clampedDelay / 2 + getRandomIntegerInclusive(0, clampedDelay / 2);
   return { retryAfterInMs };
 }
@@ -45708,11 +45708,11 @@ function exponentialRetryStrategy(options = {}) {
 function isExponentialRetryResponse(response2) {
   return Boolean(response2 && response2.status !== void 0 && (response2.status >= 500 || response2.status === 408) && response2.status !== 501 && response2.status !== 505);
 }
-function isSystemError(err) {
-  if (!err) {
+function isSystemError(err2) {
+  if (!err2) {
     return false;
   }
-  return err.code === "ETIMEDOUT" || err.code === "ESOCKETTIMEDOUT" || err.code === "ECONNREFUSED" || err.code === "ECONNRESET" || err.code === "ENOENT" || err.code === "ENOTFOUND";
+  return err2.code === "ETIMEDOUT" || err2.code === "ESOCKETTIMEDOUT" || err2.code === "ECONNREFUSED" || err2.code === "ECONNRESET" || err2.code === "ENOENT" || err2.code === "ENOTFOUND";
 }
 
 // node_modules/@typespec/ts-http-runtime/dist/esm/policies/retryPolicy.js
@@ -46454,8 +46454,8 @@ function createAbortablePromise(buildPromise, options) {
         removeListeners();
         reject(x);
       });
-    } catch (err) {
-      reject(err);
+    } catch (err2) {
+      reject(err2);
     }
     abortSignal?.addEventListener("abort", onAbort);
   });
@@ -46487,7 +46487,7 @@ function getErrorMessage(e) {
       } else {
         stringified = String(e);
       }
-    } catch (err) {
+    } catch (err2) {
       stringified = "[unable to stringify input]";
     }
     return `Unknown error ${stringified}`;
@@ -46652,9 +46652,9 @@ function createTracingClient(options) {
       const result = await withContext(updatedOptions.tracingOptions.tracingContext, () => callback(updatedOptions, span));
       span.setStatus({ status: "success" });
       return result;
-    } catch (err) {
-      span.setStatus({ status: "error", error: err });
-      throw err;
+    } catch (err2) {
+      span.setStatus({ status: "error", error: err2 });
+      throw err2;
     } finally {
       span.end();
     }
@@ -46715,9 +46715,9 @@ function tracingPolicy(options = {}) {
         const response2 = await tracingClient2.withContext(tracingContext, next, request);
         tryProcessResponse(span, response2);
         return response2;
-      } catch (err) {
-        tryProcessError(span, err);
-        throw err;
+      } catch (err2) {
+        tryProcessError(span, err2);
+        throw err2;
       }
     }
   };
@@ -48366,9 +48366,9 @@ async function parse(jsonContentTypes, xmlContentTypes, operationResponse, opts,
         operationResponse.parsedBody = body2;
         return operationResponse;
       }
-    } catch (err) {
-      const msg = `Error "${err}" occurred while parsing the response body - ${operationResponse.bodyAsText}.`;
-      const errCode = err.code || RestError2.PARSE_ERROR;
+    } catch (err2) {
+      const msg = `Error "${err2}" occurred while parsing the response body - ${operationResponse.bodyAsText}.`;
+      const errCode = err2.code || RestError2.PARSE_ERROR;
       const e = new RestError2(msg, {
         code: errCode,
         statusCode: operationResponse.status,
@@ -51023,10 +51023,10 @@ function toNumber(str, options = {}) {
   } else {
     const match = numRegex.exec(trimmedStr);
     if (match) {
-      const sign = match[1] || "";
+      const sign2 = match[1] || "";
       const leadingZeros = match[2];
       let numTrimmedByZeros = trimZeros(match[3]);
-      const decimalAdjacentToLeadingZeros = sign ? (
+      const decimalAdjacentToLeadingZeros = sign2 ? (
         // 0., -00., 000.
         trimmedStr[leadingZeros.length + 1] === "."
       ) : trimmedStr[leadingZeros.length] === ".";
@@ -51042,14 +51042,14 @@ function toNumber(str, options = {}) {
         } else if (trimmedStr.indexOf(".") !== -1) {
           if (parsedStr === "0") return num;
           else if (parsedStr === numTrimmedByZeros) return num;
-          else if (parsedStr === `${sign}${numTrimmedByZeros}`) return num;
+          else if (parsedStr === `${sign2}${numTrimmedByZeros}`) return num;
           else return str;
         }
         let n = leadingZeros ? numTrimmedByZeros : trimmedStr;
         if (leadingZeros) {
-          return n === parsedStr || sign + n === parsedStr ? num : str;
+          return n === parsedStr || sign2 + n === parsedStr ? num : str;
         } else {
-          return n === parsedStr || n === sign + parsedStr ? num : str;
+          return n === parsedStr || n === sign2 + parsedStr ? num : str;
         }
       }
     } else {
@@ -51062,10 +51062,10 @@ function resolveEnotation(str, trimmedStr, options) {
   if (!options.eNotation) return str;
   const notation = trimmedStr.match(eNotationRegx);
   if (notation) {
-    let sign = notation[1] || "";
+    let sign2 = notation[1] || "";
     const eChar = notation[3].indexOf("e") === -1 ? "E" : "e";
     const leadingZeros = notation[2];
-    const eAdjacentToLeadingZeros = sign ? (
+    const eAdjacentToLeadingZeros = sign2 ? (
       // 0E.
       trimmedStr[leadingZeros.length + 1] === eChar
     ) : trimmedStr[leadingZeros.length] === eChar;
@@ -54645,17 +54645,17 @@ var BufferScheduler = class {
           this.readable.pause();
         }
       });
-      this.readable.on("error", (err) => {
-        this.emitter.emit("error", err);
+      this.readable.on("error", (err2) => {
+        this.emitter.emit("error", err2);
       });
       this.readable.on("end", () => {
         this.isStreamEnd = true;
         this.emitter.emit("checkEnd");
       });
-      this.emitter.on("error", (err) => {
+      this.emitter.on("error", (err2) => {
         this.isError = true;
         this.readable.pause();
-        reject(err);
+        reject(err2);
       });
       this.emitter.on("checkEnd", () => {
         if (this.outgoing.length > 0) {
@@ -54753,8 +54753,8 @@ var BufferScheduler = class {
     this.offset += bufferLength;
     try {
       await this.outgoingHandler(() => buffer2.getReadableStream(), bufferLength, this.offset - bufferLength);
-    } catch (err) {
-      this.emitter.emit("error", err);
+    } catch (err2) {
+      this.emitter.emit("error", err2);
       return;
     }
     this.executingOutgoingHandlers--;
@@ -54823,7 +54823,7 @@ var NativeCRC64 = (() => {
       if (e && typeof e == "object" && e.stack) {
         toLog = [e, e.stack];
       }
-      err("exiting due to exception: " + toLog);
+      err2("exiting due to exception: " + toLog);
     }
     if (ENVIRONMENT_IS_NODE) {
       if (typeof process == "undefined" || !process.release || process.release.name !== "node") throw new Error("not compiled for this environment (did you build to HTML and try to run it not on the web, or set ENVIRONMENT to something - like node - and run it someplace else - like on the web?)");
@@ -54877,7 +54877,7 @@ var NativeCRC64 = (() => {
       throw new Error("environment detection error");
     }
     var out = Module["print"] || console.log.bind(console);
-    var err = Module["printErr"] || console.warn.bind(console);
+    var err2 = Module["printErr"] || console.warn.bind(console);
     Object.assign(Module, moduleOverrides);
     moduleOverrides = null;
     checkIncomingModuleAPI();
@@ -54931,9 +54931,9 @@ var NativeCRC64 = (() => {
             return POINTER_SIZE;
           }
           if (type[0] === "i") {
-            const bits = Number(type.substr(1));
-            assert(bits % 8 === 0, "getNativeTypeSize invalid bits " + bits + ", type " + type);
-            return bits / 8;
+            const bits2 = Number(type.substr(1));
+            assert(bits2 % 8 === 0, "getNativeTypeSize invalid bits " + bits2 + ", type " + type);
+            return bits2 / 8;
           }
           return 0;
         }
@@ -55128,25 +55128,25 @@ var NativeCRC64 = (() => {
     assert(INITIAL_MEMORY == 16777216, "Detected runtime INITIAL_MEMORY setting.  Use -sIMPORTED_MEMORY to define wasmMemory dynamically");
     var wasmTable;
     function writeStackCookie() {
-      var max = _emscripten_stack_get_end();
-      assert((max & 3) == 0);
-      if (max == 0) {
-        max += 4;
+      var max2 = _emscripten_stack_get_end();
+      assert((max2 & 3) == 0);
+      if (max2 == 0) {
+        max2 += 4;
       }
-      HEAPU32[max >> 2] = 34821223;
-      HEAPU32[max + 4 >> 2] = 2310721022;
+      HEAPU32[max2 >> 2] = 34821223;
+      HEAPU32[max2 + 4 >> 2] = 2310721022;
       HEAPU32[0] = 1668509029;
     }
     function checkStackCookie() {
       if (ABORT) return;
-      var max = _emscripten_stack_get_end();
-      if (max == 0) {
-        max += 4;
+      var max2 = _emscripten_stack_get_end();
+      if (max2 == 0) {
+        max2 += 4;
       }
-      var cookie1 = HEAPU32[max >> 2];
-      var cookie2 = HEAPU32[max + 4 >> 2];
+      var cookie1 = HEAPU32[max2 >> 2];
+      var cookie2 = HEAPU32[max2 + 4 >> 2];
       if (cookie1 != 34821223 || cookie2 != 2310721022) {
-        abort("Stack overflow! Stack cookie has been overwritten at " + ptrToString(max) + ", expected hex dwords 0x89BACDFE and 0x2135467, but received " + ptrToString(cookie2) + " " + ptrToString(cookie1));
+        abort("Stack overflow! Stack cookie has been overwritten at " + ptrToString(max2) + ", expected hex dwords 0x89BACDFE and 0x2135467, but received " + ptrToString(cookie2) + " " + ptrToString(cookie1));
       }
       if (HEAPU32[0] !== 1668509029) {
         abort("Runtime error: The application has corrupted its heap memory area (address zero)!");
@@ -55236,17 +55236,17 @@ var NativeCRC64 = (() => {
             for (var dep in runDependencyTracking) {
               if (!shown) {
                 shown = true;
-                err("still waiting on run dependencies:");
+                err2("still waiting on run dependencies:");
               }
-              err("dependency: " + dep);
+              err2("dependency: " + dep);
             }
             if (shown) {
-              err("(end of list)");
+              err2("(end of list)");
             }
           }, 1e4);
         }
       } else {
-        err("warning: run dependency added without ID");
+        err2("warning: run dependency added without ID");
       }
     }
     function removeRunDependency(id2) {
@@ -55258,7 +55258,7 @@ var NativeCRC64 = (() => {
         assert(runDependencyTracking[id2]);
         delete runDependencyTracking[id2];
       } else {
-        err("warning: run dependency removed without ID");
+        err2("warning: run dependency removed without ID");
       }
       if (runDependencies == 0) {
         if (runDependencyWatcher !== null) {
@@ -55277,7 +55277,7 @@ var NativeCRC64 = (() => {
         Module["onAbort"](what);
       }
       what = "Aborted(" + what + ")";
-      err(what);
+      err2(what);
       ABORT = true;
       EXITSTATUS = 1;
       var e = new WebAssembly.RuntimeError(what);
@@ -56016,9 +56016,9 @@ var NativeCRC64 = (() => {
         }).then(function(instance8) {
           return instance8;
         }).then(receiver, function(reason) {
-          err("failed to asynchronously prepare wasm: " + reason);
+          err2("failed to asynchronously prepare wasm: " + reason);
           if (isFileURI(wasmBinaryFile)) {
-            err("warning: Loading from a file URI (" + wasmBinaryFile + ") is not supported in most browsers. See https://emscripten.org/docs/getting_started/FAQ.html#how-do-i-run-a-local-webserver-for-testing-why-does-my-program-stall-in-downloading-or-preparing");
+            err2("warning: Loading from a file URI (" + wasmBinaryFile + ") is not supported in most browsers. See https://emscripten.org/docs/getting_started/FAQ.html#how-do-i-run-a-local-webserver-for-testing-why-does-my-program-stall-in-downloading-or-preparing");
           }
           abort(reason);
         });
@@ -56031,7 +56031,7 @@ var NativeCRC64 = (() => {
           var exports2 = Module["instantiateWasm"](info, receiveInstance);
           return exports2;
         } catch (e) {
-          err("Module.instantiateWasm callback failed with error: " + e);
+          err2("Module.instantiateWasm callback failed with error: " + e);
           readyPromiseReject(e);
         }
       }
@@ -56117,7 +56117,7 @@ var NativeCRC64 = (() => {
       if (!warnOnce.shown[text2]) {
         warnOnce.shown[text2] = 1;
         if (ENVIRONMENT_IS_NODE) text2 = "warning: " + text2;
-        err(text2);
+        err2(text2);
       }
     }
     function _abort() {
@@ -56132,7 +56132,7 @@ var NativeCRC64 = (() => {
         updateGlobalBufferAndViews(wasmMemory.buffer);
         return 1;
       } catch (e) {
-        err("emscripten_realloc_buffer: Attempted to grow heap from " + buffer2.byteLength + " bytes to " + size + " bytes, but got error: " + e);
+        err2("emscripten_realloc_buffer: Attempted to grow heap from " + buffer2.byteLength + " bytes to " + size + " bytes, but got error: " + e);
       }
     }
     function _emscripten_resize_heap(requestedSize) {
@@ -56141,7 +56141,7 @@ var NativeCRC64 = (() => {
       assert(requestedSize > oldSize);
       var maxHeapSize = getHeapMax();
       if (requestedSize > maxHeapSize) {
-        err("Cannot enlarge memory, asked to go up to " + requestedSize + " bytes, but the limit is " + maxHeapSize + " bytes!");
+        err2("Cannot enlarge memory, asked to go up to " + requestedSize + " bytes, but the limit is " + maxHeapSize + " bytes!");
         return false;
       }
       let alignUp = (x, multiple) => x + (multiple - x % multiple) % multiple;
@@ -56154,7 +56154,7 @@ var NativeCRC64 = (() => {
           return true;
         }
       }
-      err("Failed to grow the heap from " + oldSize + " bytes to " + newSize + " bytes, not enough memory!");
+      err2("Failed to grow the heap from " + oldSize + " bytes to " + newSize + " bytes, not enough memory!");
       return false;
     }
     var SYSCALLS = { varargs: void 0, get: function() {
@@ -56166,7 +56166,7 @@ var NativeCRC64 = (() => {
       var ret = UTF8ToString(ptr);
       return ret;
     } };
-    function _fd_close(fd) {
+    function _fd_close(fd2) {
       abort("fd_close called without SYSCALLS_REQUIRE_FILESYSTEM");
     }
     function convertI32PairToI53Checked(lo, hi) {
@@ -56174,7 +56174,7 @@ var NativeCRC64 = (() => {
       assert(hi === (hi | 0));
       return hi + 2097152 >>> 0 < 4194305 - !!lo ? (lo >>> 0) + hi * 4294967296 : NaN;
     }
-    function _fd_seek(fd, offset_low, offset_high, whence, newOffset) {
+    function _fd_seek(fd2, offset_low, offset_high, whence, newOffset) {
       return 70;
     }
     var printCharBuffers = [null, [], []];
@@ -56182,7 +56182,7 @@ var NativeCRC64 = (() => {
       var buffer3 = printCharBuffers[stream];
       assert(buffer3);
       if (curr === 0 || curr === 10) {
-        (stream === 1 ? out : err)(UTF8ArrayToString(buffer3, 0));
+        (stream === 1 ? out : err2)(UTF8ArrayToString(buffer3, 0));
         buffer3.length = 0;
       } else {
         buffer3.push(curr);
@@ -56193,14 +56193,14 @@ var NativeCRC64 = (() => {
       if (printCharBuffers[1].length) printChar(1, 10);
       if (printCharBuffers[2].length) printChar(2, 10);
     }
-    function _fd_write(fd, iov, iovcnt, pnum) {
+    function _fd_write(fd2, iov, iovcnt, pnum) {
       var num = 0;
       for (var i = 0; i < iovcnt; i++) {
         var ptr = HEAPU32[iov >> 2];
         var len = HEAPU32[iov + 4 >> 2];
         iov += 8;
         for (var j = 0; j < len; j++) {
-          printChar(fd, HEAPU8[ptr + j]);
+          printChar(fd2, HEAPU8[ptr + j]);
         }
         num += len;
       }
@@ -56703,9 +56703,9 @@ var NativeCRC64 = (() => {
     }
     function checkUnflushedContent() {
       var oldOut = out;
-      var oldErr = err;
+      var oldErr = err2;
       var has = false;
-      out = err = (x) => {
+      out = err2 = (x) => {
         has = true;
       };
       try {
@@ -56713,7 +56713,7 @@ var NativeCRC64 = (() => {
       } catch (e) {
       }
       out = oldOut;
-      err = oldErr;
+      err2 = oldErr;
       if (has) {
         warnOnce("stdio streams had content in them that was not flushed. you should set EXIT_RUNTIME to 1 (see the FAQ), or make sure to emit a newline when you printf etc.");
         warnOnce("(this may also be due to not including full filesystem support - try building with -sFORCE_FILESYSTEM)");
@@ -57259,9 +57259,9 @@ var StructuredMessageEncodingStream = class extends import_node_stream3.Readable
     const abortError = new AbortError2("The operation was aborted.");
     this.destroy(abortError);
   };
-  sourceErrorOrEndHandler = (err) => {
-    if (err && err.name === "AbortError") {
-      this.destroy(err);
+  sourceErrorOrEndHandler = (err2) => {
+    if (err2 && err2.name === "AbortError") {
+      this.destroy(err2);
       return;
     }
     this.removeSourceEventHandlers();
@@ -57497,17 +57497,17 @@ var StructuredMessageDecodingStream = class extends import_node_stream4.Readable
   sourceDataHandler = (data) => {
     try {
       this.decodingMethods.sourceDataHandler(data);
-    } catch (err) {
-      this.destroy(err);
+    } catch (err2) {
+      this.destroy(err2);
     }
   };
   sourceAbortedHandler = () => {
     const abortError = new AbortError2("The operation was aborted.");
     this.destroy(abortError);
   };
-  sourceErrorOrEndHandler = (err) => {
-    if (err) {
-      this.destroy(err);
+  sourceErrorOrEndHandler = (err2) => {
+    if (err2) {
+      this.destroy(err2);
       return;
     }
     this.removeSourceEventHandlers();
@@ -58455,10 +58455,10 @@ var StorageRetryPolicy = class extends BaseRequestPolicy {
         return response2;
       }
       secondaryHas404 = secondaryHas404 || !isPrimaryRetry && response2.status === 404;
-    } catch (err) {
-      logger5.error(`RetryPolicy: Caught error, message: ${err.message}, code: ${err.code}`);
-      if (!this.shouldRetry(isPrimaryRetry, attempt, response2, err)) {
-        throw err;
+    } catch (err2) {
+      logger5.error(`RetryPolicy: Caught error, message: ${err2.message}, code: ${err2.code}`);
+      if (!this.shouldRetry(isPrimaryRetry, attempt, response2, err2)) {
+        throw err2;
       }
     }
     await this.delay(isPrimaryRetry, attempt, request.abortSignal);
@@ -58472,7 +58472,7 @@ var StorageRetryPolicy = class extends BaseRequestPolicy {
    * @param response -
    * @param err -
    */
-  shouldRetry(isPrimaryRetry, attempt, response2, err) {
+  shouldRetry(isPrimaryRetry, attempt, response2, err2) {
     if (attempt >= this.retryOptions.maxTries) {
       logger5.info(`RetryPolicy: Attempt(s) ${attempt} >= maxTries ${this.retryOptions.maxTries}, no further try.`);
       return false;
@@ -58489,16 +58489,16 @@ var StorageRetryPolicy = class extends BaseRequestPolicy {
       "REQUEST_SEND_ERROR"
       // For default xhr based http client provided in ms-rest-js
     ];
-    if (err) {
+    if (err2) {
       for (const retriableError of retriableErrors2) {
-        if (err.name.toUpperCase().includes(retriableError) || err.message.toUpperCase().includes(retriableError) || err.code && err.code.toString().toUpperCase() === retriableError) {
+        if (err2.name.toUpperCase().includes(retriableError) || err2.message.toUpperCase().includes(retriableError) || err2.code && err2.code.toString().toUpperCase() === retriableError) {
           logger5.info(`RetryPolicy: Network error ${retriableError} found, will retry.`);
           return true;
         }
       }
     }
-    if (response2 || err) {
-      const statusCode = response2 ? response2.status : err ? err.statusCode : 0;
+    if (response2 || err2) {
+      const statusCode = response2 ? response2.status : err2 ? err2.statusCode : 0;
       if (!isPrimaryRetry && statusCode === 404) {
         logger5.info(`RetryPolicy: Secondary access with 404, will retry.`);
         return true;
@@ -58521,7 +58521,7 @@ var StorageRetryPolicy = class extends BaseRequestPolicy {
         }
       }
     }
-    if (err?.code === "PARSE_ERROR" && err?.message.startsWith(`Error "Error: Unclosed root tag`)) {
+    if (err2?.code === "PARSE_ERROR" && err2?.message.startsWith(`Error "Error: Unclosed root tag`)) {
       logger5.info("RetryPolicy: Incomplete XML response likely due to service timeout, will retry.");
       return true;
     }
@@ -58840,13 +58840,13 @@ function storageRequestFailureDetailsParserPolicy() {
           response2.bodyAsText = response2.bodyAsText.replace(/<Message>.*<\/Message>/s, "<Message>The provided service version is not enabled on this storage account. Please see https://learn.microsoft.com/rest/api/storageservices/versioning-for-the-azure-storage-services for additional information.</Message>");
         }
         return response2;
-      } catch (err) {
-        if (typeof err === "object" && err !== null && err.response && err.response.parsedBody) {
-          if (err.response.parsedBody.code === "InvalidHeaderValue" && err.response.parsedBody.HeaderName === "x-ms-version") {
-            err.message = "The provided service version is not enabled on this storage account. Please see https://learn.microsoft.com/rest/api/storageservices/versioning-for-the-azure-storage-services for additional information.\n";
+      } catch (err2) {
+        if (typeof err2 === "object" && err2 !== null && err2.response && err2.response.parsedBody) {
+          if (err2.response.parsedBody.code === "InvalidHeaderValue" && err2.response.parsedBody.HeaderName === "x-ms-version") {
+            err2.message = "The provided service version is not enabled on this storage account. Please see https://learn.microsoft.com/rest/api/storageservices/versioning-for-the-azure-storage-services for additional information.\n";
           }
         }
-        throw err;
+        throw err2;
       }
     }
   };
@@ -75654,9 +75654,9 @@ var RetriableReadableStream = class extends import_node_stream9.Readable {
     const abortError = new AbortError2("The operation was aborted.");
     this.destroy(abortError);
   };
-  sourceErrorOrEndHandler = (err) => {
-    if (err && err.name === "AbortError") {
-      this.destroy(err);
+  sourceErrorOrEndHandler = (err2) => {
+    if (err2 && err2.name === "AbortError") {
+      this.destroy(err2);
       return;
     }
     this.removeSourceEventHandlers();
@@ -76719,8 +76719,8 @@ var BlobQuickQueryStream = class extends import_node_stream10.Readable {
   }
   _read() {
     if (this.avroPaused) {
-      this.readInternal().catch((err) => {
-        this.emit("error", err);
+      this.readInternal().catch((err2) => {
+        this.emit("error", err2);
       });
     }
   }
@@ -77614,8 +77614,8 @@ var update = async function update2(options = {}) {
         state3.error = new Error(`Blob copy failed with reason: "${result.copyStatusDescription || "unknown"}"`);
         state3.isCompleted = true;
       }
-    } catch (err) {
-      state3.error = err;
+    } catch (err2) {
+      state3.error = err2;
       state3.isCompleted = true;
     }
   }
@@ -77835,11 +77835,11 @@ async function streamToBuffer2(stream, buffer2, encoding) {
 async function readStreamToLocalFile(rs, file) {
   return new Promise((resolve, reject) => {
     const ws = import_node_fs.default.createWriteStream(file);
-    rs.on("error", (err) => {
-      reject(err);
+    rs.on("error", (err2) => {
+      reject(err2);
     });
-    ws.on("error", (err) => {
-      reject(err);
+    ws.on("error", (err2) => {
+      reject(err2);
     });
     ws.on("close", resolve);
     rs.pipe(ws);
@@ -83549,103 +83549,305 @@ var KnownEncryptionAlgorithmType2;
   KnownEncryptionAlgorithmType3["AES256"] = "AES256";
 })(KnownEncryptionAlgorithmType2 || (KnownEncryptionAlgorithmType2 = {}));
 
-// shared/assessment.js
-var QUESTION_TYPES = {
-  mcq: "Multiple choice",
-  multi_select: "Multiple select",
-  true_false: "True / false",
-  fill_blank: "Fill in the blank",
-  numeric: "Numerical answer",
-  short_answer: "Short answer",
-  essay: "Long answer / essay",
-  scenario: "Scenario / troubleshooting",
-  code: "Code / practical commands",
-  matching: "Match the following",
-  ordering: "Arrange in order"
-};
-var written = (q) => ["short_answer", "essay", "scenario", "code"].includes(q.type);
-function validQuestion(q) {
-  if (q?.marks !== void 0 && (!Number.isFinite(Number(q.marks)) || Number(q.marks) <= 0 || Number(q.marks) > 1e4))
+// node_modules/uint8array-extras/index.js
+var objectToString = Object.prototype.toString;
+var uint8ArrayStringified = "[object Uint8Array]";
+var arrayBufferStringified = "[object ArrayBuffer]";
+function isType(value, typeConstructor, typeStringified) {
+  if (!value) {
     return false;
-  if (!q || typeof q.prompt !== "string" || !q.prompt.trim() || q.prompt.length > 12e3 || !QUESTION_TYPES[q.type || "mcq"])
-    return false;
-  const type = q.type || "mcq";
-  if (written(q))
-    return typeof q.answer === "string" && q.answer.length > 0 && typeof q.rubric === "string" && q.rubric.length > 0;
-  if (type === "numeric")
-    return Number.isFinite(Number(q.answer)) && String(q.answer).trim() !== "" && (!q.tolerance || Number(q.tolerance) >= 0);
-  if (type === "fill_blank")
-    return Array.isArray(q.accepted_answers) && q.accepted_answers.length > 0 && q.accepted_answers.every((a) => typeof a === "string" && a.trim());
-  if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 10 || q.options.some((o) => typeof o !== "string" || !o.trim()))
-    return false;
-  if (type === "true_false" && q.options.length !== 2) return false;
-  if (["multi_select", "matching", "ordering"].includes(type)) {
-    if (!Array.isArray(q.answer) || !q.answer.length || q.answer.some(
-      (i) => !Number.isInteger(i) || i < 0 || i >= q.options.length
-    ) || new Set(q.answer).size !== q.answer.length)
-      return false;
-    if (type !== "multi_select" && q.answer.length !== q.options.length)
-      return false;
-    return type !== "matching" || Array.isArray(q.matches) && q.matches.length === q.options.length && q.matches.every((m) => typeof m === "string" && m);
   }
-  return Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length;
+  if (value.constructor === typeConstructor) {
+    return true;
+  }
+  return objectToString.call(value) === typeStringified;
 }
-function normalizeQuestions(qs) {
-  const weights = qs.map((q) => Number(q.marks) > 0 ? Number(q.marks) : 1), sum = weights.reduce((a, b) => a + b, 0), units = weights.map((w) => Math.floor(w / sum * 1e4));
-  for (let n = 1e4 - units.reduce((a, b) => a + b, 0), i = 0; n > 0; n--, i++)
-    units[i % units.length]++;
-  return qs.map((q, i) => ({
-    ...q,
-    type: q.type || "mcq",
-    marks: units[i] / 100
-  }));
+function isUint8Array(value) {
+  return isType(value, Uint8Array, uint8ArrayStringified);
 }
-function publicQuestion(q) {
+function isArrayBuffer2(value) {
+  return isType(value, ArrayBuffer, arrayBufferStringified);
+}
+function isUint8ArrayOrArrayBuffer(value) {
+  return isUint8Array(value) || isArrayBuffer2(value);
+}
+function toUint8ArrayIfArrayBuffer(value) {
+  return isArrayBuffer2(value) ? new Uint8Array(value) : value;
+}
+function assertUint8ArrayOrArrayBuffer(value) {
+  if (!isUint8ArrayOrArrayBuffer(value)) {
+    throw new TypeError(`Expected \`Uint8Array\` or \`ArrayBuffer\`, got \`${typeof value}\``);
+  }
+}
+function toUint8Array2(value) {
+  if (value instanceof ArrayBuffer) {
+    return new Uint8Array(value);
+  }
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  throw new TypeError(`Unsupported value, got \`${typeof value}\`.`);
+}
+function concatUint8Arrays(arrays, totalLength) {
+  if (arrays.length === 0) {
+    return new Uint8Array(0);
+  }
+  totalLength ??= arrays.reduce((accumulator, currentValue) => accumulator + currentValue.byteLength, 0);
+  const returnValue = new Uint8Array(totalLength);
+  let offset = 0;
+  for (let array of arrays) {
+    assertUint8ArrayOrArrayBuffer(array);
+    array = toUint8ArrayIfArrayBuffer(array);
+    returnValue.set(array, offset);
+    offset += array.length;
+  }
+  return returnValue;
+}
+var cachedDecoders = {
+  utf8: new globalThis.TextDecoder("utf8")
+};
+function assertString2(value) {
+  if (typeof value !== "string") {
+    throw new TypeError(`Expected \`string\`, got \`${typeof value}\``);
+  }
+}
+var cachedEncoder = new globalThis.TextEncoder();
+function stringToUint8Array3(string) {
+  assertString2(string);
+  return cachedEncoder.encode(string);
+}
+function base64ToBase64Url(base64) {
+  return base64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+function base64UrlToBase64(base64url) {
+  const base64 = base64url.replaceAll("-", "+").replaceAll("_", "/");
+  const padding = (4 - base64.length % 4) % 4;
+  return base64 + "=".repeat(padding);
+}
+var MAX_BLOCK_SIZE = 65535;
+function uint8ArrayToBase64(array, { urlSafe = false } = {}) {
+  assertUint8ArrayOrArrayBuffer(array);
+  array = toUint8ArrayIfArrayBuffer(array);
+  let base64 = "";
+  for (let index = 0; index < array.length; index += MAX_BLOCK_SIZE) {
+    const chunk = array.subarray(index, index + MAX_BLOCK_SIZE);
+    base64 += globalThis.btoa(String.fromCodePoint.apply(void 0, chunk));
+  }
+  return urlSafe ? base64ToBase64Url(base64) : base64;
+}
+function base64ToUint8Array(base64String) {
+  assertString2(base64String);
+  return Uint8Array.from(globalThis.atob(base64UrlToBase64(base64String)), (x) => x.codePointAt(0));
+}
+var byteToHexLookupTable = Array.from({ length: 256 }, (_, index) => index.toString(16).padStart(2, "0"));
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/utils.js
+function encodeRecordSize(size) {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, size);
+  return bytes;
+}
+function invariant(condition, message2) {
+  if (!condition) {
+    throw new Error(message2);
+  }
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/client-keys.js
+async function deriveClientKeys(sub) {
+  const bytes = base64ToUint8Array(sub.keys.p256dh);
+  const authSecretBytes = base64ToUint8Array(sub.keys.auth);
+  invariant(bytes.byteLength === 65 && bytes[0] === 4, "Subscription p256dh is not an uncompressed P-256 point");
+  invariant(authSecretBytes.byteLength === 16, "Subscription auth secret is not 16 bytes");
   return {
-    prompt: q.prompt,
-    type: q.type || "mcq",
-    marks: q.marks,
-    options: q.options,
-    matches: q.matches
+    publicKeyBytes: bytes,
+    publicKey: await crypto.subtle.importKey("raw", bytes, {
+      name: "ECDH",
+      namedCurve: "P-256"
+    }, false, []),
+    authSecretBytes
   };
 }
-function validAnswer(q, a) {
-  if (a === null || a === void 0 || a === "") return true;
-  const t = q.type || "mcq";
-  if (["multi_select", "matching", "ordering"].includes(t))
-    return Array.isArray(a) && a.length <= q.options.length && a.every((i) => Number.isInteger(i) && i >= -1 && i < q.options.length) && new Set(a.filter((i) => i >= 0)).size === a.filter((i) => i >= 0).length;
-  if (["mcq", "true_false"].includes(t))
-    return Number.isInteger(a) && a >= 0 && a < q.options.length;
-  return typeof a === "string" && a.length <= 2e4;
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/hkdf.js
+function createHMAC(data) {
+  const keyPromise = crypto.subtle.importKey("raw", data, {
+    name: "HMAC",
+    hash: "SHA-256"
+  }, false, ["sign"]);
+  return {
+    hash: async (input) => {
+      const k = await keyPromise;
+      return crypto.subtle.sign("HMAC", k, input);
+    }
+  };
 }
-function objectiveCorrect(q, a) {
-  if (a === null || a === void 0 || a === "") return false;
-  const t = q.type || "mcq";
-  if (written(q)) return false;
-  if (t === "numeric")
-    return Number.isFinite(Number(a)) && Math.abs(Number(a) - Number(q.answer)) <= Number(q.tolerance || 0);
-  if (t === "fill_blank")
-    return q.accepted_answers.some(
-      (x) => x.trim().toLowerCase() === String(a).trim().toLowerCase()
-    );
-  if (t === "multi_select")
-    return Array.isArray(a) && JSON.stringify([...a].sort()) === JSON.stringify([...q.answer].sort());
-  if (t === "ordering" || t === "matching")
-    return JSON.stringify(a) === JSON.stringify(q.answer);
-  return a === q.answer;
+async function hkdf(salt, ikm) {
+  const prkhPromise = createHMAC(salt).hash(ikm).then((prk) => createHMAC(prk));
+  return {
+    extract: async (info, len) => {
+      const prkh = await prkhPromise;
+      const blocks2 = await Array.from({ length: Math.ceil(len / 32) }, (_, i) => i).reduce(async (acc, i) => {
+        const previous = await acc;
+        const hash2 = await prkh.hash(new Uint8Array([...previous.at(-1) ?? [], ...info, i + 1]));
+        return [...previous, new Uint8Array(hash2)];
+      }, Promise.resolve([]));
+      return concatUint8Arrays(blocks2).slice(0, len);
+    }
+  };
 }
-function answerText(q, a, correct = false) {
-  if (correct && q.type === "fill_blank") return q.accepted_answers.join(" / ");
-  if (a === null || a === void 0 || a === "") return "Not answered";
-  if (q.type === "matching")
-    return q.options.map((left, i) => left + " \u2192 " + (q.matches[a[i]] || "Not matched")).join("; ");
-  if (Array.isArray(a))
-    return a.map((i) => q.options?.[i] || "Not answered").join(q.type === "ordering" ? " \u2192 " : ", ");
-  if (q.options) return q.options[a] || "Not answered";
-  return String(a);
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/info.js
+function createKeyInfo(clientPublic, serverPublic) {
+  return new Uint8Array([
+    ...stringToUint8Array3("WebPush: info\0"),
+    ...clientPublic,
+    ...serverPublic
+  ]);
 }
-function feedbackText(v) {
-  return typeof v === "string" ? v : v?.feedback || "";
+function createInfo(type) {
+  return stringToUint8Array3(`Content-Encoding: ${type}\0`);
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/local-keys.js
+async function generateLocalKeys() {
+  const keyPair = await crypto.subtle.generateKey({
+    name: "ECDH",
+    namedCurve: "P-256"
+  }, false, ["deriveBits"]);
+  return {
+    privateKey: keyPair.privateKey,
+    publicKeyBytes: new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey))
+  };
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/salt.js
+async function getSalt() {
+  return crypto.getRandomValues(new Uint8Array(16));
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/encrypt.js
+var recordSize = 4096;
+var headerSize = 21 + 65;
+var maxPlaintextSize = recordSize - headerSize - 17;
+async function encryptNotification(subscription, plaintext, options = {}) {
+  invariant(plaintext.byteLength <= maxPlaintextSize, `Payload is ${plaintext.byteLength} bytes, the maximum is ${maxPlaintextSize}`);
+  const clientKeys = await deriveClientKeys(subscription);
+  const salt = await getSalt();
+  const localKeys = await generateLocalKeys();
+  const sharedSecret = await crypto.subtle.deriveBits({
+    name: "ECDH",
+    public: clientKeys.publicKey
+  }, localKeys.privateKey, 256);
+  const keyInfo2 = createKeyInfo(clientKeys.publicKeyBytes, localKeys.publicKeyBytes);
+  const cekInfo = createInfo("aes128gcm");
+  const nonceInfo = createInfo("nonce");
+  const ikmHkdf = await hkdf(clientKeys.authSecretBytes, sharedSecret);
+  const ikm = await ikmHkdf.extract(keyInfo2, 32);
+  const messageHkdf = await hkdf(salt, ikm);
+  const cekBytes = await messageHkdf.extract(cekInfo, 16);
+  const nonceBytes = await messageHkdf.extract(nonceInfo, 12);
+  const cekCryptoKey = await crypto.subtle.importKey("raw", cekBytes, {
+    name: "AES-GCM",
+    length: 128
+  }, false, ["encrypt"]);
+  const padTo = options.pad ?? true ? maxPlaintextSize : plaintext.byteLength;
+  const padded = new Uint8Array(padTo + 1);
+  padded.set(plaintext);
+  padded[plaintext.byteLength] = 2;
+  const encrypted = await crypto.subtle.encrypt({
+    name: "AES-GCM",
+    iv: nonceBytes
+  }, cekCryptoKey, padded);
+  return new Uint8Array([
+    ...salt,
+    ...encodeRecordSize(recordSize),
+    localKeys.publicKeyBytes.byteLength,
+    ...localKeys.publicKeyBytes,
+    ...new Uint8Array(encrypted)
+  ]);
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/base64.js
+function encodeBase64Url(value) {
+  return uint8ArrayToBase64(toUint8Array2(value), { urlSafe: true });
+}
+function objectToBase64Url(obj) {
+  return encodeBase64Url(stringToUint8Array3(JSON.stringify(obj)));
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/jwt.js
+async function sign(payload, key) {
+  const headerStr = objectToBase64Url({
+    typ: "JWT",
+    alg: "ES256"
+  });
+  const payloadStr = objectToBase64Url({
+    iat: Math.floor(Date.now() / 1e3),
+    ...payload
+  });
+  const dataStr = `${headerStr}.${payloadStr}`;
+  const signature = await crypto.subtle.sign({
+    name: "ECDSA",
+    hash: "SHA-256"
+  }, key, stringToUint8Array3(dataStr));
+  return `${dataStr}.${encodeBase64Url(signature)}`;
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/vapid.js
+async function vapidHeaders(subscription, vapid) {
+  invariant(vapid.subject, "Vapid subject is empty");
+  invariant(vapid.privateKey, "Vapid private key is empty");
+  invariant(vapid.publicKey, "Vapid public key is empty");
+  const endpoint = new URL(subscription.endpoint);
+  invariant(endpoint.protocol === "https:", `Subscription endpoint is not https: ${endpoint.protocol}`);
+  const vapidPublicKeyBytes = base64ToUint8Array(vapid.publicKey);
+  const publicKey = await crypto.subtle.importKey("jwk", {
+    kty: "EC",
+    crv: "P-256",
+    x: encodeBase64Url(vapidPublicKeyBytes.slice(1, 33)),
+    y: encodeBase64Url(vapidPublicKeyBytes.slice(33, 65)),
+    d: vapid.privateKey
+  }, {
+    name: "ECDSA",
+    namedCurve: "P-256"
+  }, false, ["sign"]);
+  const jwt = await sign({
+    aud: endpoint.origin,
+    exp: Math.floor(Date.now() / 1e3) + 12 * 60 * 60,
+    sub: vapid.subject
+  }, publicKey);
+  return {
+    headers: {
+      authorization: `vapid t=${jwt}, k=${vapid.publicKey}`
+    }
+  };
+}
+
+// node_modules/@block65/webcrypto-web-push/dist/lib/payload.js
+async function buildPushPayload(message2, subscription, vapid) {
+  const { headers } = await vapidHeaders(subscription, vapid);
+  const body2 = await encryptNotification(subscription, stringToUint8Array3(
+    // if its a primitive, convert to string, otherwise stringify
+    typeof message2.data === "string" || typeof message2.data === "number" ? message2.data.toString() : JSON.stringify(message2.data)
+  ));
+  return {
+    headers: {
+      ...headers,
+      ttl: (message2.options?.ttl || 60).toString(),
+      ...message2.options?.urgency && {
+        urgency: message2.options.urgency
+      },
+      ...message2.options?.topic && {
+        topic: message2.options.topic
+      },
+      "content-encoding": "aes128gcm",
+      "content-length": body2.byteLength.toString(),
+      "content-type": "application/octet-stream"
+    },
+    method: "post",
+    body: body2
+  };
 }
 
 // server/common.js
@@ -83877,6 +84079,511 @@ function istDateInfo(input = /* @__PURE__ */ new Date()) {
     mondayStartUtc,
     saturdayEndUtc
   };
+}
+
+// server/push.js
+function config(env) {
+  if (!env.PUSH_PUBLIC_KEY || !env.PUSH_PRIVATE_KEY || !env.PUSH_SUBJECT)
+    return null;
+  return {
+    publicKey: env.PUSH_PUBLIC_KEY,
+    privateKey: env.PUSH_PRIVATE_KEY,
+    subject: env.PUSH_SUBJECT
+  };
+}
+function pushEndpoint(raw) {
+  try {
+    const url3 = new URL(raw);
+    const host = url3.hostname;
+    if (url3.protocol !== "https:" || url3.username || url3.password || url3.port || url3.hash || url3.href.length > 2048)
+      return "";
+    return [
+      "fcm.googleapis.com",
+      "updates.push.services.mozilla.com",
+      "push.services.mozilla.com",
+      "web.push.apple.com"
+    ].includes(host) || host.endsWith(".notify.windows.com") || host.endsWith(".push.apple.com") ? url3.href : "";
+  } catch {
+    return "";
+  }
+}
+async function pushRoutes(p, req, env, user) {
+  const settings = config(env);
+  if (p === "/api/push/config" && req.method === "GET")
+    return json({ public_key: settings?.publicKey || "" });
+  if (p !== "/api/push/subscription" || req.method !== "POST") return;
+  const d = await req.json();
+  const endpoint = pushEndpoint(d.endpoint || d.subscription?.endpoint);
+  if (!endpoint) fail(400, "Unsupported push service.");
+  if (d.remove === true) {
+    await run(
+      env.DB,
+      "DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?",
+      endpoint,
+      user.id
+    );
+    return json({ ok: true });
+  }
+  if (!settings) fail(503, "Device notifications are unavailable.");
+  const keys = d.subscription?.keys;
+  if (!/^[A-Za-z0-9_-]{22}$/.test(keys?.auth || "") || !/^[A-Za-z0-9_-]{87}$/.test(keys?.p256dh || ""))
+    fail(400, "Invalid device subscription.");
+  await run(
+    env.DB,
+    "INSERT INTO push_subscriptions(endpoint,user_id,subscription) VALUES (?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription=excluded.subscription",
+    endpoint,
+    user.id,
+    JSON.stringify({
+      endpoint,
+      keys,
+      expirationTime: d.subscription.expirationTime ?? null
+    })
+  );
+  return json({ ok: true });
+}
+async function notifyCampus(env, target) {
+  const settings = config(env);
+  if (!settings) return;
+  const db = env.DB;
+  try {
+    let recipients;
+    if (target.userId) {
+      recipients = await rows(
+        db,
+        "SELECT s.* FROM push_subscriptions s JOIN users u ON u.id=s.user_id WHERE u.active=1 AND u.id=?",
+        target.userId
+      );
+    } else if (target.staffBatchId) {
+      const batch = await one(
+        db,
+        "SELECT * FROM batches WHERE id=?",
+        target.staffBatchId
+      );
+      if (!batch) return;
+      recipients = (await rows(
+        db,
+        "SELECT s.*,u.role FROM push_subscriptions s JOIN users u ON u.id=s.user_id WHERE u.active=1 AND u.role IN ('trainer','admin')"
+      )).filter(
+        (entry) => isBatchAssignedToTrainer(batch, {
+          id: entry.user_id,
+          role: entry.role
+        })
+      );
+    } else {
+      recipients = await rows(
+        db,
+        "SELECT DISTINCT s.* FROM push_subscriptions s JOIN enrollments e ON e.user_id=s.user_id JOIN batches b ON b.id=e.batch_id JOIN users u ON u.id=s.user_id WHERE u.active=1 AND (b.id=? OR b.course_id=?)",
+        target.batchId || "",
+        target.courseId || ""
+      );
+    }
+    async function send(row) {
+      if (!pushEndpoint(row.endpoint)) return;
+      const subscription = JSON.parse(row.subscription);
+      const payload = await buildPushPayload(
+        {
+          data: { type: "campus-update" },
+          options: { ttl: 3600, topic: "campus-update" }
+        },
+        { ...subscription, endpoint: row.endpoint },
+        settings
+      );
+      const response2 = await fetch(row.endpoint, {
+        ...payload,
+        redirect: "error",
+        signal: AbortSignal.timeout(3e3)
+      });
+      await response2.body?.cancel();
+      if (response2.status === 404 || response2.status === 410)
+        await run(
+          db,
+          "DELETE FROM push_subscriptions WHERE endpoint=? AND subscription=?",
+          row.endpoint,
+          row.subscription
+        );
+    }
+    const deliver = async () => {
+      for (let index = 0; index < recipients.length; index += 16)
+        await Promise.allSettled(recipients.slice(index, index + 16).map(send));
+    };
+    if (!recipients.length) return;
+    if (env.waitUntil) env.waitUntil(deliver());
+    else await deliver();
+  } catch {
+  }
+}
+
+// server/performance.js
+var catalog = [
+  [
+    /\bkubernetes\b|\bk8s\b|\bkubectl\b|\bhelm\b/i,
+    "Kubernetes documentation",
+    "https://kubernetes.io/docs/home/"
+  ],
+  [
+    /\bdocker\b|\bdockerfile\b|\bcompose\b/i,
+    "Docker documentation",
+    "https://docs.docker.com/"
+  ],
+  [
+    /\bazure\b|\bbicep\b|\baks\b/i,
+    "Microsoft Azure documentation",
+    "https://learn.microsoft.com/en-us/azure/"
+  ],
+  [
+    /\bazure pipelines\b|\bazure devops\b/i,
+    "Azure Pipelines documentation",
+    "https://learn.microsoft.com/en-us/azure/devops/pipelines/"
+  ],
+  [
+    /\bterraform\b|\bhcl\b/i,
+    "Terraform documentation",
+    "https://developer.hashicorp.com/terraform/docs"
+  ],
+  [/\bgit\b|\brebase\b/i, "Git reference", "https://git-scm.com/doc"],
+  [
+    /\bgithub actions\b/i,
+    "GitHub Actions documentation",
+    "https://docs.github.com/en/actions"
+  ],
+  [
+    /\bjenkins\b|\bjenkinsfile\b/i,
+    "Jenkins Pipeline documentation",
+    "https://www.jenkins.io/doc/book/pipeline/"
+  ],
+  [
+    /\bansible\b|\bplaybook\b/i,
+    "Ansible documentation",
+    "https://docs.ansible.com/"
+  ],
+  [
+    /\blinux\b|\bbash\b|\bchmod\b/i,
+    "GNU Bash manual",
+    "https://www.gnu.org/software/bash/manual/"
+  ],
+  [
+    /\bkubernetes\b|\bk8s\b/i,
+    "How Kubernetes works by Microsoft Azure",
+    "https://www.youtube.com/watch?v=daVUONZqn88"
+  ]
+];
+async function verifiedReference([, title, url3]) {
+  const video = url3.startsWith("https://www.youtube.com/");
+  const check = video ? "https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent(url3) : url3;
+  try {
+    const response2 = await fetch(check, {
+      redirect: "error",
+      signal: AbortSignal.timeout(3500)
+    });
+    const valid = response2.ok && (video ? Boolean((await response2.json()).title) : response2.headers.get("content-type")?.includes("text/html"));
+    if (!video) await response2.body?.cancel();
+    return valid ? { title, url: url3, category: video ? "video" : "official_doc" } : null;
+  } catch {
+    return null;
+  }
+}
+var ratio = (value, total) => total ? Math.round(100 * value / total) : null;
+async function assessmentPerformance(db, user, attemptId) {
+  const attempt = await one(
+    db,
+    "SELECT a.*,t.source_ids,t.topic_order,t.title FROM attempts a JOIN tests t ON t.id=a.test_id WHERE a.id=? AND a.submitted IS NOT NULL",
+    attemptId
+  );
+  if (!attempt || !isStaff(user) && attempt.user_id !== user.id)
+    fail(404, "Result not found.");
+  const batch = await member(db, user, attempt.batch_id);
+  const items = await rows(
+    db,
+    "SELECT c.*,f.name AS file_name,f.mime AS file_mime FROM content c LEFT JOIN files f ON f.id=c.file_id WHERE c.course_id=? AND (c.batch_id IS NULL OR c.batch_id=?) AND c.published=1 AND c.kind IN ('notes','guide','slides','image','recording','lab') ORDER BY c.topic_order,c.created",
+    batch.course_id,
+    batch.id
+  );
+  const reviewed = await rows(
+    db,
+    "SELECT DISTINCT content_id FROM submissions WHERE user_id=? AND batch_id=? AND status='accepted'",
+    attempt.user_id,
+    batch.id
+  );
+  const done = await rows(
+    db,
+    "SELECT content_id FROM completions WHERE user_id=? AND batch_id=?",
+    attempt.user_id,
+    batch.id
+  );
+  const history = await rows(
+    db,
+    "SELECT score,total FROM attempts WHERE user_id=? AND batch_id=? AND submitted IS NOT NULL AND grading_status='complete'",
+    attempt.user_id,
+    batch.id
+  );
+  const learning = items.filter((item) => item.kind !== "lab");
+  const labs = items.filter((item) => item.kind === "lab");
+  const learningDone = new Set(done.map((entry) => entry.content_id));
+  const labsAccepted = new Set(reviewed.map((entry) => entry.content_id));
+  const metrics = [
+    {
+      title: "Graded assessment average",
+      weight: 60,
+      value: ratio(
+        history.reduce((sum, result) => sum + result.score, 0),
+        history.reduce((sum, result) => sum + result.total, 0)
+      ),
+      count: history.length
+    },
+    {
+      title: "Learning materials completed",
+      weight: 25,
+      value: ratio(
+        learning.filter((item) => learningDone.has(item.id)).length,
+        learning.length
+      ),
+      count: learning.length
+    },
+    {
+      title: "Labs accepted",
+      weight: 15,
+      value: ratio(
+        labs.filter((item) => labsAccepted.has(item.id)).length,
+        labs.length
+      ),
+      count: labs.length
+    }
+  ];
+  const included = metrics.filter((metric) => metric.value !== null);
+  const weight = included.reduce((sum, metric) => sum + metric.weight, 0);
+  const overall = weight ? Math.round(
+    included.reduce(
+      (sum, metric) => sum + metric.value * metric.weight,
+      0
+    ) / weight
+  ) : null;
+  const questionList = JSON.parse(attempt.snapshot).questions;
+  const feedback = JSON.parse(attempt.feedback || "[]");
+  const summary = JSON.parse(attempt.summary || "{}");
+  const weak = questionList.filter(
+    (q, index) => feedback[index] && feedback[index].marks < q.marks * 0.7
+  );
+  const focus = weak.length ? weak : questionList;
+  const sources = new Set(JSON.parse(attempt.source_ids || "[]"));
+  const internal = [
+    ...items.filter((item) => sources.has(item.id)),
+    ...items.filter(
+      (item) => !sources.has(item.id) && item.topic_order === attempt.topic_order
+    )
+  ].slice(0, 8);
+  const external = (await Promise.all(
+    catalog.map((entry) => ({
+      entry,
+      relevance: focus.filter((question) => entry[0].test(question.prompt)).length * 2 + Number(entry[0].test(attempt.title))
+    })).filter((reference) => reference.relevance > 0).sort((left, right) => right.relevance - left.relevance).slice(0, 6).map(({ entry }) => verifiedReference(entry))
+  )).filter(Boolean);
+  return json({
+    id: attempt.id,
+    title: attempt.title,
+    score: attempt.score,
+    total: attempt.total,
+    grading_status: attempt.grading_status,
+    overall,
+    metrics,
+    internal,
+    external,
+    strengths: summary.strengths || [],
+    improvements: summary.improvements || []
+  });
+}
+
+// server/exam.js
+var assessmentInterruptions = Object.freeze({
+  hidden: "The assessment was hidden or the app was minimized.",
+  blur: "Focus moved away from the assessment.",
+  fullscreen: "Full-screen mode was exited.",
+  closed: "The assessment page was closed or reloaded.",
+  navigation: "The assessment was left using navigation.",
+  connection: "The assessment session lost its connection or stopped reporting activity."
+});
+var sessionCutoff = () => new Date(Date.now() - 45e3).toISOString();
+async function markInterrupted(db, attemptId, reason, condition = "", ...args) {
+  return run(
+    db,
+    "UPDATE attempts SET interruption=?,retry_explanation=NULL,retry_status=NULL WHERE id=? AND submitted IS NULL AND interruption IS NULL AND exam_session IS NOT NULL" + condition,
+    reason,
+    attemptId,
+    ...args
+  );
+}
+function checkExamSession(attempt, token) {
+  if (attempt.interruption)
+    fail(409, "Attempt blocked. " + attempt.interruption);
+  if (attempt.exam_session && attempt.exam_session !== token)
+    fail(409, "This assessment is active in a different session.");
+}
+async function checkExamLease(db, attempt, token) {
+  checkExamSession(attempt, token);
+  if (attempt.exam_session && attempt.exam_seen < sessionCutoff() && !attempt.submitted) {
+    await markInterrupted(
+      db,
+      attempt.id,
+      assessmentInterruptions.connection,
+      " AND exam_session=? AND exam_seen<?",
+      token,
+      sessionCutoff()
+    );
+    const latest = await one(
+      db,
+      "SELECT * FROM attempts WHERE id=?",
+      attempt.id
+    );
+    if (!latest) fail(409, "This assessment session is unavailable.");
+    checkExamSession(latest, token);
+  }
+}
+async function examRoutes(p, req, db, user, env) {
+  if (![
+    "/api/tests/heartbeat",
+    "/api/tests/interrupt",
+    "/api/tests/retry"
+  ].includes(p) || req.method !== "POST")
+    return;
+  const d = await req.json();
+  const a = await one(
+    db,
+    "SELECT * FROM attempts WHERE id=? AND user_id=?",
+    d.attempt_id,
+    user.id
+  );
+  if (!a) fail(404, "Attempt not found.");
+  await member(db, user, a.batch_id);
+  if (p.endsWith("/retry")) {
+    const explanation = String(d.explanation || "").trim();
+    if (explanation.length < 30 || explanation.length > 3e3)
+      fail(400, "Describe what happened in 30 to 3,000 characters.");
+    const result = await run(
+      db,
+      "UPDATE attempts SET retry_explanation=?,retry_status='pending' WHERE id=? AND interruption IS NOT NULL AND (retry_status IS NULL OR retry_status='denied') AND submitted IS NULL",
+      explanation,
+      a.id
+    );
+    if (!result.meta?.changes)
+      fail(409, "This attempt already has a retry decision or is unavailable.");
+    await notifyCampus(env, { staffBatchId: a.batch_id });
+    return json({ ok: true });
+  }
+  if (!a.exam_session || a.exam_session !== d.session || a.submitted)
+    fail(409, "Assessment session unavailable.");
+  if (p.endsWith("/interrupt")) {
+    const reason = Object.hasOwn(assessmentInterruptions, d.reason) ? assessmentInterruptions[d.reason] : assessmentInterruptions.closed;
+    await markInterrupted(db, a.id, reason, " AND exam_session=?", d.session);
+  } else {
+    await checkExamLease(db, a, d.session);
+    const result = await run(
+      db,
+      "UPDATE attempts SET exam_seen=? WHERE id=? AND exam_session=? AND interruption IS NULL AND submitted IS NULL",
+      now(),
+      a.id,
+      d.session
+    );
+    if (!result.meta?.changes) fail(409, "This assessment session ended.");
+  }
+  return json({ ok: true });
+}
+
+// shared/assessment.js
+var QUESTION_TYPES = {
+  mcq: "Multiple choice",
+  multi_select: "Multiple select",
+  true_false: "True / false",
+  fill_blank: "Fill in the blank",
+  numeric: "Numerical answer",
+  short_answer: "Short answer",
+  essay: "Long answer / essay",
+  scenario: "Scenario / troubleshooting",
+  code: "Code / practical commands",
+  matching: "Match the following",
+  ordering: "Arrange in order"
+};
+var written = (q) => ["short_answer", "essay", "scenario", "code"].includes(q.type);
+function validQuestion(q) {
+  if (q?.marks !== void 0 && (!Number.isFinite(Number(q.marks)) || Number(q.marks) <= 0 || Number(q.marks) > 1e4))
+    return false;
+  if (!q || typeof q.prompt !== "string" || !q.prompt.trim() || q.prompt.length > 12e3 || !QUESTION_TYPES[q.type || "mcq"])
+    return false;
+  const type = q.type || "mcq";
+  if (written(q))
+    return typeof q.answer === "string" && q.answer.length > 0 && typeof q.rubric === "string" && q.rubric.length > 0;
+  if (type === "numeric")
+    return Number.isFinite(Number(q.answer)) && String(q.answer).trim() !== "" && (!q.tolerance || Number(q.tolerance) >= 0);
+  if (type === "fill_blank")
+    return Array.isArray(q.accepted_answers) && q.accepted_answers.length > 0 && q.accepted_answers.every((a) => typeof a === "string" && a.trim());
+  if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 10 || q.options.some((o) => typeof o !== "string" || !o.trim()))
+    return false;
+  if (type === "true_false" && q.options.length !== 2) return false;
+  if (["multi_select", "matching", "ordering"].includes(type)) {
+    if (!Array.isArray(q.answer) || !q.answer.length || q.answer.some(
+      (i) => !Number.isInteger(i) || i < 0 || i >= q.options.length
+    ) || new Set(q.answer).size !== q.answer.length)
+      return false;
+    if (type !== "multi_select" && q.answer.length !== q.options.length)
+      return false;
+    return type !== "matching" || Array.isArray(q.matches) && q.matches.length === q.options.length && q.matches.every((m) => typeof m === "string" && m);
+  }
+  return Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length;
+}
+function normalizeQuestions(qs) {
+  const weights = qs.map((q) => Number(q.marks) > 0 ? Number(q.marks) : 1), sum = weights.reduce((a, b) => a + b, 0), units = weights.map((w) => Math.floor(w / sum * 1e4));
+  for (let n = 1e4 - units.reduce((a, b) => a + b, 0), i = 0; n > 0; n--, i++)
+    units[i % units.length]++;
+  return qs.map((q, i) => ({
+    ...q,
+    type: q.type || "mcq",
+    marks: units[i] / 100
+  }));
+}
+function publicQuestion(q) {
+  return {
+    prompt: q.prompt,
+    type: q.type || "mcq",
+    marks: q.marks,
+    options: q.options,
+    matches: q.matches
+  };
+}
+function validAnswer(q, a) {
+  if (a === null || a === void 0 || a === "") return true;
+  const t = q.type || "mcq";
+  if (["multi_select", "matching", "ordering"].includes(t))
+    return Array.isArray(a) && a.length <= q.options.length && a.every((i) => Number.isInteger(i) && i >= -1 && i < q.options.length) && new Set(a.filter((i) => i >= 0)).size === a.filter((i) => i >= 0).length;
+  if (["mcq", "true_false"].includes(t))
+    return Number.isInteger(a) && a >= 0 && a < q.options.length;
+  return typeof a === "string" && a.length <= 2e4;
+}
+function objectiveCorrect(q, a) {
+  if (a === null || a === void 0 || a === "") return false;
+  const t = q.type || "mcq";
+  if (written(q)) return false;
+  if (t === "numeric")
+    return Number.isFinite(Number(a)) && Math.abs(Number(a) - Number(q.answer)) <= Number(q.tolerance || 0);
+  if (t === "fill_blank")
+    return q.accepted_answers.some(
+      (x) => x.trim().toLowerCase() === String(a).trim().toLowerCase()
+    );
+  if (t === "multi_select")
+    return Array.isArray(a) && JSON.stringify([...a].sort()) === JSON.stringify([...q.answer].sort());
+  if (t === "ordering" || t === "matching")
+    return JSON.stringify(a) === JSON.stringify(q.answer);
+  return a === q.answer;
+}
+function answerText(q, a, correct = false) {
+  if (correct && q.type === "fill_blank") return q.accepted_answers.join(" / ");
+  if (a === null || a === void 0 || a === "") return "Not answered";
+  if (q.type === "matching")
+    return q.options.map((left, i) => left + " \u2192 " + (q.matches[a[i]] || "Not matched")).join("; ");
+  if (Array.isArray(a))
+    return a.map((i) => q.options?.[i] || "Not answered").join(q.type === "ordering" ? " \u2192 " : ", ");
+  if (q.options) return q.options[a] || "Not answered";
+  return String(a);
+}
+function feedbackText(v) {
+  return typeof v === "string" ? v : v?.feedback || "";
 }
 
 // node_modules/jose/dist/webapi/lib/buffer_utils.js
@@ -84231,12 +84938,12 @@ function table(entries) {
 
 // node_modules/jose/dist/webapi/lib/jws_algorithms.js
 var sig = [["verify"], ["sign"]];
-function hmac(bits) {
-  const subtle = { name: "HMAC", hash: `SHA-${bits}` };
+function hmac(bits2) {
+  const subtle = { name: "HMAC", hash: `SHA-${bits2}` };
   return { kty: ["oct"], secret: true, subtle, signing: subtle, usages: sig };
 }
-function rsa(bits, saltLength) {
-  const subtle = { name: saltLength ? "RSA-PSS" : "RSASSA-PKCS1-v1_5", hash: `SHA-${bits}` };
+function rsa(bits2, saltLength) {
+  const subtle = { name: saltLength ? "RSA-PSS" : "RSASSA-PKCS1-v1_5", hash: `SHA-${bits2}` };
   return {
     kty: ["RSA"],
     subtle,
@@ -84245,12 +84952,12 @@ function rsa(bits, saltLength) {
     minRsaBits: 2048
   };
 }
-function ecdsa(crv, bits) {
+function ecdsa(crv, bits2) {
   return {
     kty: ["EC"],
     crv,
     subtle: { name: "ECDSA", namedCurve: crv },
-    signing: { name: "ECDSA", hash: `SHA-${bits}` },
+    signing: { name: "ECDSA", hash: `SHA-${bits2}` },
     usages: sig
   };
 }
@@ -84433,10 +85140,10 @@ function validateClaimsSet(protectedHeader, claimsSetBytes, options = {}) {
   if (exp !== void 0 && exp <= now4 - tolerance)
     throw new JWTExpired('"exp" claim timestamp check failed', claimsSet, "exp", checkFailed);
   if (maxTokenAge !== void 0) {
-    const age = now4 - iat, max = validateInput("maxTokenAge option", typeof maxTokenAge == "number" ? maxTokenAge : secs(maxTokenAge));
-    if (max < 0)
+    const age = now4 - iat, max2 = validateInput("maxTokenAge option", typeof maxTokenAge == "number" ? maxTokenAge : secs(maxTokenAge));
+    if (max2 < 0)
       throw new TypeError("Invalid maxTokenAge option input");
-    if (age - tolerance > max)
+    if (age - tolerance > max2)
       throw new JWTExpired('"iat" claim timestamp check failed (too far in the past)', claimsSet, "iat", checkFailed);
     if (age < -tolerance)
       throw new JWTClaimValidationFailed('"iat" claim timestamp check failed (it should be in the past)', claimsSet, "iat", checkFailed);
@@ -84521,8 +85228,8 @@ async function fetchJwks(url3, headers, signal, fetchImpl = fetch) {
     signal,
     redirect: "manual",
     headers
-  }).catch((err) => {
-    throw err.name === "TimeoutError" ? new JWKSTimeout(void 0, { cause: err }) : err;
+  }).catch((err2) => {
+    throw err2.name === "TimeoutError" ? new JWKSTimeout(void 0, { cause: err2 }) : err2;
   });
   if (response2.status !== 200)
     throw new JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response");
@@ -84576,10 +85283,10 @@ function createRemoteJWKSet(url3, options) {
     (!local || !isFreshFor(jwksTimestamp, cacheMaxAge)) && await reload();
     try {
       return await local(protectedHeader, token);
-    } catch (err) {
-      if (err instanceof JWKSNoMatchingKey && !isFreshFor(jwksTimestamp, cooldownDuration))
+    } catch (err2) {
+      if (err2 instanceof JWKSNoMatchingKey && !isFreshFor(jwksTimestamp, cooldownDuration))
         return await reload(), local(protectedHeader, token);
-      throw err;
+      throw err2;
     }
   }, {
     coolingDown: {
@@ -84862,6 +85569,579 @@ async function setAdminPassword(db, u, d) {
   return json({ ok: true, role: finalRole });
 }
 
+// node_modules/fflate/esm/index.mjs
+var import_module = require("module");
+var require2 = (0, import_module.createRequire)("/");
+var _a5;
+var Worker;
+var isMarkedAsUntransferable;
+try {
+  _a5 = require2("worker_threads"), Worker = _a5.Worker, isMarkedAsUntransferable = _a5.isMarkedAsUntransferable;
+} catch (e) {
+}
+var u8 = Uint8Array;
+var u16 = Uint16Array;
+var i32 = Int32Array;
+var fleb = new u8([
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  1,
+  1,
+  2,
+  2,
+  2,
+  2,
+  3,
+  3,
+  3,
+  3,
+  4,
+  4,
+  4,
+  4,
+  5,
+  5,
+  5,
+  5,
+  0,
+  /* unused */
+  0,
+  0,
+  /* impossible */
+  0
+]);
+var fdeb = new u8([
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  2,
+  2,
+  3,
+  3,
+  4,
+  4,
+  5,
+  5,
+  6,
+  6,
+  7,
+  7,
+  8,
+  8,
+  9,
+  9,
+  10,
+  10,
+  11,
+  11,
+  12,
+  12,
+  13,
+  13,
+  /* unused */
+  0,
+  0
+]);
+var clim = new u8([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]);
+var freb = function(eb, start) {
+  var b = new u16(31);
+  for (var i = 0; i < 31; ++i) {
+    b[i] = start += 1 << eb[i - 1];
+  }
+  var r = new i32(b[30]);
+  for (var i = 1; i < 30; ++i) {
+    for (var j = b[i]; j < b[i + 1]; ++j) {
+      r[j] = j - b[i] << 5 | i;
+    }
+  }
+  return { b, r };
+};
+var _a5 = freb(fleb, 2);
+var fl = _a5.b;
+var revfl = _a5.r;
+fl[28] = 258, revfl[258] = 28;
+var _b2 = freb(fdeb, 0);
+var fd = _b2.b;
+var revfd = _b2.r;
+var rev = new u16(32768);
+for (i = 0; i < 32768; ++i) {
+  x = (i & 43690) >> 1 | (i & 21845) << 1;
+  x = (x & 52428) >> 2 | (x & 13107) << 2;
+  x = (x & 61680) >> 4 | (x & 3855) << 4;
+  rev[i] = ((x & 65280) >> 8 | (x & 255) << 8) >> 1;
+}
+var x;
+var i;
+var hMap = (function(cd, mb, r) {
+  var s = cd.length;
+  var i = 0;
+  var l = new u16(mb);
+  for (; i < s; ++i) {
+    if (cd[i])
+      ++l[cd[i] - 1];
+  }
+  var le = new u16(mb);
+  for (i = 1; i < mb; ++i) {
+    le[i] = le[i - 1] + l[i - 1] << 1;
+  }
+  var co;
+  if (r) {
+    co = new u16(1 << mb);
+    var rvb = 15 - mb;
+    for (i = 0; i < s; ++i) {
+      if (cd[i]) {
+        var sv = i << 4 | cd[i];
+        var r_1 = mb - cd[i];
+        var v = le[cd[i] - 1]++ << r_1;
+        for (var m = v | (1 << r_1) - 1; v <= m; ++v) {
+          co[rev[v] >> rvb] = sv;
+        }
+      }
+    }
+  } else {
+    co = new u16(s);
+    for (i = 0; i < s; ++i) {
+      if (cd[i]) {
+        co[i] = rev[le[cd[i] - 1]++] >> 15 - cd[i];
+      }
+    }
+  }
+  return co;
+});
+var flt = new u8(288);
+for (i = 0; i < 144; ++i)
+  flt[i] = 8;
+var i;
+for (i = 144; i < 256; ++i)
+  flt[i] = 9;
+var i;
+for (i = 256; i < 280; ++i)
+  flt[i] = 7;
+var i;
+for (i = 280; i < 288; ++i)
+  flt[i] = 8;
+var i;
+var fdt = new u8(32);
+for (i = 0; i < 32; ++i)
+  fdt[i] = 5;
+var i;
+var flrm = /* @__PURE__ */ hMap(flt, 9, 1);
+var fdrm = /* @__PURE__ */ hMap(fdt, 5, 1);
+var max = function(a) {
+  var m = a[0];
+  for (var i = 1; i < a.length; ++i) {
+    if (a[i] > m)
+      m = a[i];
+  }
+  return m;
+};
+var bits = function(d, p, m) {
+  var o = p / 8 | 0;
+  return (d[o] | d[o + 1] << 8) >> (p & 7) & m;
+};
+var bits16 = function(d, p) {
+  var o = p / 8 | 0;
+  return (d[o] | d[o + 1] << 8 | d[o + 2] << 16) >> (p & 7);
+};
+var shft = function(p) {
+  return (p + 7) / 8 | 0;
+};
+var slc = function(v, s, e) {
+  if (s == null || s < 0)
+    s = 0;
+  if (e == null || e > v.length)
+    e = v.length;
+  return new u8(v.subarray(s, e));
+};
+var ec = [
+  "unexpected EOF",
+  "invalid block type",
+  "invalid length/literal",
+  "invalid distance",
+  "stream finished",
+  "no stream handler",
+  ,
+  // determined by compression function
+  "no callback",
+  "invalid UTF-8 data",
+  "extra field too long",
+  "date not in range 1980-2099",
+  "filename too long",
+  "stream finishing",
+  "invalid zip data"
+  // determined by unknown compression method
+];
+var err = function(ind, msg, nt) {
+  var e = new Error(msg || ec[ind]);
+  e.code = ind;
+  if (Error.captureStackTrace)
+    Error.captureStackTrace(e, err);
+  if (!nt)
+    throw e;
+  return e;
+};
+var inflt = function(dat, st, buf, dict) {
+  var sl = dat.length, dl = dict ? dict.length : 0;
+  if (!sl || st.f && !st.l)
+    return buf || new u8(0);
+  var noBuf = !buf;
+  var resize = noBuf || st.i != 2;
+  var noSt = st.i;
+  if (noBuf)
+    buf = new u8(sl * 3);
+  var cbuf = function(l2) {
+    var bl = buf.length;
+    if (l2 > bl) {
+      var nbuf = new u8(Math.max(bl * 2, l2));
+      nbuf.set(buf);
+      buf = nbuf;
+    }
+  };
+  var final = st.f || 0, pos = st.p || 0, bt = st.b || 0, lm = st.l, dm = st.d, lbt = st.m, dbt = st.n;
+  var tbts = sl * 8;
+  do {
+    if (!lm) {
+      final = bits(dat, pos, 1);
+      var type = bits(dat, pos + 1, 3);
+      pos += 3;
+      if (!type) {
+        var s = shft(pos) + 4, l = dat[s - 4] | dat[s - 3] << 8, t = s + l;
+        if (t > sl) {
+          if (noSt)
+            err(0);
+          break;
+        }
+        if (resize)
+          cbuf(bt + l);
+        buf.set(dat.subarray(s, t), bt);
+        st.b = bt += l, st.p = pos = t * 8, st.f = final;
+        continue;
+      } else if (type == 1)
+        lm = flrm, dm = fdrm, lbt = 9, dbt = 5;
+      else if (type == 2) {
+        var hLit = bits(dat, pos, 31) + 257, hcLen = bits(dat, pos + 10, 15) + 4;
+        var tl = hLit + bits(dat, pos + 5, 31) + 1;
+        pos += 14;
+        var ldt = new u8(tl);
+        var clt = new u8(19);
+        for (var i = 0; i < hcLen; ++i) {
+          clt[clim[i]] = bits(dat, pos + i * 3, 7);
+        }
+        pos += hcLen * 3;
+        var clb = max(clt), clbmsk = (1 << clb) - 1;
+        var clm = hMap(clt, clb, 1);
+        for (var i = 0; i < tl; ) {
+          var r = clm[bits(dat, pos, clbmsk)];
+          pos += r & 15;
+          var s = r >> 4;
+          if (s < 16) {
+            ldt[i++] = s;
+          } else {
+            var c = 0, n = 0;
+            if (s == 16)
+              n = 3 + bits(dat, pos, 3), pos += 2, c = ldt[i - 1];
+            else if (s == 17)
+              n = 3 + bits(dat, pos, 7), pos += 3;
+            else if (s == 18)
+              n = 11 + bits(dat, pos, 127), pos += 7;
+            while (n--)
+              ldt[i++] = c;
+          }
+        }
+        var lt = ldt.subarray(0, hLit), dt = ldt.subarray(hLit);
+        lbt = max(lt);
+        dbt = max(dt);
+        lm = hMap(lt, lbt, 1);
+        dm = hMap(dt, dbt, 1);
+      } else
+        err(1);
+      if (pos > tbts) {
+        if (noSt)
+          err(0);
+        break;
+      }
+    }
+    if (resize)
+      cbuf(bt + 131072);
+    var lms = (1 << lbt) - 1, dms = (1 << dbt) - 1;
+    var lpos = pos;
+    for (; ; lpos = pos) {
+      var c = lm[bits16(dat, pos) & lms], sym = c >> 4;
+      pos += c & 15;
+      if (pos > tbts) {
+        if (noSt)
+          err(0);
+        break;
+      }
+      if (!c)
+        err(2);
+      if (sym < 256)
+        buf[bt++] = sym;
+      else if (sym == 256) {
+        lpos = pos, lm = null;
+        break;
+      } else {
+        var add = sym - 254;
+        if (sym > 264) {
+          var i = sym - 257, b = fleb[i];
+          add = bits(dat, pos, (1 << b) - 1) + fl[i];
+          pos += b;
+        }
+        var d = dm[bits16(dat, pos) & dms], dsym = d >> 4;
+        if (!d)
+          err(3);
+        pos += d & 15;
+        var dt = fd[dsym];
+        if (dsym > 3) {
+          var b = fdeb[dsym];
+          dt += bits16(dat, pos) & (1 << b) - 1, pos += b;
+        }
+        if (pos > tbts) {
+          if (noSt)
+            err(0);
+          break;
+        }
+        if (resize)
+          cbuf(bt + 131072);
+        var end = bt + add;
+        if (bt < dt) {
+          var shift = dl - dt, dend = Math.min(dt, end);
+          if (shift + bt < 0)
+            err(3);
+          for (; bt < dend; ++bt)
+            buf[bt] = dict[shift + bt];
+        }
+        for (; bt < end; ++bt)
+          buf[bt] = buf[bt - dt];
+      }
+    }
+    st.l = lm, st.p = lpos, st.b = bt, st.f = final;
+    if (lm)
+      final = 1, st.m = lbt, st.d = dm, st.n = dbt;
+  } while (!final);
+  return bt != buf.length && noBuf ? slc(buf, 0, bt) : buf.subarray(0, bt);
+};
+var et = /* @__PURE__ */ new u8(0);
+var b2 = function(d, b) {
+  return d[b] | d[b + 1] << 8;
+};
+var b4 = function(d, b) {
+  return (d[b] | d[b + 1] << 8 | d[b + 2] << 16 | d[b + 3] << 24) >>> 0;
+};
+var b8 = function(d, b) {
+  return b4(d, b) + b4(d, b + 4) * 4294967296;
+};
+function inflateSync(data, opts) {
+  return inflt(data, { i: 2 }, opts && opts.out, opts && opts.dictionary);
+}
+var td = typeof TextDecoder != "undefined" && /* @__PURE__ */ new TextDecoder();
+var tds = 0;
+try {
+  td.decode(et, { stream: true });
+  tds = 1;
+} catch (e) {
+}
+var dutf8 = function(d) {
+  for (var r = "", i = 0; ; ) {
+    var c = d[i++];
+    var eb = (c > 127) + (c > 223) + (c > 239);
+    if (i + eb > d.length)
+      return { s: r, r: slc(d, i - 1) };
+    if (!eb)
+      r += String.fromCharCode(c);
+    else if (eb == 3) {
+      c = ((c & 15) << 18 | (d[i++] & 63) << 12 | (d[i++] & 63) << 6 | d[i++] & 63) - 65536, r += String.fromCharCode(55296 | c >> 10, 56320 | c & 1023);
+    } else if (eb & 1)
+      r += String.fromCharCode((c & 31) << 6 | d[i++] & 63);
+    else
+      r += String.fromCharCode((c & 15) << 12 | (d[i++] & 63) << 6 | d[i++] & 63);
+  }
+};
+function strFromU8(dat, latin1) {
+  if (latin1) {
+    var r = "";
+    for (var i = 0; i < dat.length; i += 16384)
+      r += String.fromCharCode.apply(null, dat.subarray(i, i + 16384));
+    return r;
+  } else if (td) {
+    return td.decode(dat);
+  } else {
+    var _a6 = dutf8(dat), s = _a6.s, r = _a6.r;
+    if (r.length)
+      err(8);
+    return s;
+  }
+}
+var slzh = function(d, b) {
+  return b + 30 + b2(d, b + 26) + b2(d, b + 28);
+};
+var zh = function(d, b, z) {
+  var fnl = b2(d, b + 28), efl = b2(d, b + 30), fn = strFromU8(d.subarray(b + 46, b + 46 + fnl), !(b2(d, b + 8) & 2048)), es = b + 46 + fnl;
+  var _a6 = z64hs(d, es, efl, z, b4(d, b + 20), b4(d, b + 24), b4(d, b + 42)), sc = _a6[0], su = _a6[1], off = _a6[2];
+  return [b2(d, b + 10), sc, su, fn, es + efl + b2(d, b + 32), off];
+};
+var z64hs = function(d, b, l, z, sc, su, off) {
+  var nsc = sc == 4294967295, nsu = su == 4294967295, noff = off == 4294967295, e = b + l;
+  var nf = nsc + nsu + noff;
+  if (z && nf) {
+    for (; b + 4 < e; b += 4 + b2(d, b + 2)) {
+      if (b2(d, b) == 1) {
+        return [
+          nsc ? b8(d, b + 4 + 8 * nsu) : sc,
+          nsu ? b8(d, b + 4) : su,
+          noff ? b8(d, b + 4 + 8 * (nsu + nsc)) : off,
+          1
+        ];
+      }
+    }
+    if (z < 2)
+      err(13);
+  }
+  return [sc, su, off, 0];
+};
+function unzipSync(data, opts) {
+  var files = {};
+  var e = data.length - 22;
+  for (; b4(data, e) != 101010256; --e) {
+    if (!e || data.length - e > 65558)
+      err(13);
+  }
+  ;
+  var c = b2(data, e + 8);
+  if (!c)
+    return {};
+  var o = b4(data, e + 16);
+  var z = b4(data, e - 20) == 117853008;
+  if (z) {
+    var ze = b4(data, e - 12);
+    z = b4(data, ze) == 101075792;
+    if (z) {
+      c = b4(data, ze + 32);
+      o = b4(data, ze + 48);
+    }
+  }
+  var fltr = opts && opts.filter;
+  for (var i = 0; i < c; ++i) {
+    var _a6 = zh(data, o, z), c_2 = _a6[0], sc = _a6[1], su = _a6[2], fn = _a6[3], no = _a6[4], off = _a6[5], b = slzh(data, off);
+    o = no;
+    if (!fltr || fltr({
+      name: fn,
+      size: sc,
+      originalSize: su,
+      compression: c_2
+    })) {
+      if (!c_2)
+        files[fn] = slc(data, b, b + sc);
+      else if (c_2 == 8)
+        files[fn] = inflateSync(data.subarray(b, b + sc), { out: new u8(su) });
+      else
+        err(14, "unknown compression type " + c_2);
+    }
+  }
+  return files;
+}
+
+// server/sop.js
+function decodeXml(text2) {
+  return text2.replace(
+    /&(?:#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi,
+    (entity) => {
+      if (entity.startsWith("&#")) {
+        const hex = entity[2].toLowerCase() === "x";
+        const point = parseInt(entity.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
+        return point <= 1114111 ? String.fromCodePoint(point) : "\uFFFD";
+      }
+      return {
+        "&amp;": "&",
+        "&lt;": "<",
+        "&gt;": ">",
+        "&quot;": '"',
+        "&apos;": "'"
+      }[entity] || entity;
+    }
+  );
+}
+function wordBodyText(bytes) {
+  const entry = unzipSync(bytes, {
+    filter: (file) => file.name === "word/document.xml" && file.originalSize <= 8e6
+  })["word/document.xml"];
+  if (!entry) return "";
+  const xml = strFromU8(entry);
+  let text2 = "";
+  for (const token of xml.matchAll(
+    /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<\/(?:w:p|w:tc|w:tr)\s*>|<w:(?:br|cr|tab)(?:\s[^>]*)?\s*\/>/g
+  )) {
+    text2 += token[1] !== void 0 ? decodeXml(token[1]) : token[0].startsWith("<w:tab") ? "	" : "\n";
+  }
+  return text2.trim();
+}
+function checklistRoadmap(text2) {
+  const lines = text2.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const items = [];
+  let week = "", weeklyGoal = "", day = null, section = null;
+  for (const line of lines) {
+    const heading = line.match(/^week\s+(\d+)\s*[|:–—-]\s*(.+)$/i);
+    if (heading) {
+      week = line;
+      weeklyGoal = "";
+      day = null;
+      section = null;
+      continue;
+    }
+    const goal = line.match(/^weekly\s+goal\s*[:–—-]?\s+(.+)$/i);
+    if (goal && week) {
+      weeklyGoal = goal[1];
+      continue;
+    }
+    const topic = line.match(/^day\s+(\d+)\s*[|:–—-]\s*(.+)$/i);
+    if (topic && week) {
+      day = {
+        day: Number(topic[1]),
+        week,
+        weekly_goal: weeklyGoal,
+        title: line,
+        checklist: [],
+        practice: ""
+      };
+      items.push(day);
+      continue;
+    }
+    if (/^(?:final[- ]week arrangement|(?:trainer|project guidance) notes\s*\/)/i.test(
+      line
+    )) {
+      section = items.length ? items.at(-1).week_notes ||= [] : null;
+      section?.push(line);
+      day = null;
+      continue;
+    }
+    if (section) {
+      section.push(line);
+      continue;
+    }
+    if (!day) continue;
+    if (/^[☐☑☒□]/u.test(line)) day.checklist.push(line);
+    if (/^practice\s*\/\s*output\s*:/i.test(line)) day.practice = line;
+  }
+  if (!items.length || !items.some((item) => item.checklist.length || item.practice))
+    return [];
+  return items.map((item) => ({
+    ...item,
+    daily_goal: item.practice.replace(/^practice\s*\/\s*output\s*:\s*/i, ""),
+    detail: [...item.checklist, item.practice].filter(Boolean).join("\n") || item.title
+  }));
+}
+
 // server/automation.js
 var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
 var uuid = () => crypto.randomUUID();
@@ -84874,9 +86154,9 @@ var one2 = (db, q, ...v) => db.prepare(q).bind(...v).first();
 var all = async (db, q, ...v) => (await db.prepare(q).bind(...v).all()).results;
 var run2 = (db, q, ...v) => db.prepare(q).bind(...v).run();
 var response = (v) => Response.json(v, { headers: { "Cache-Control": "no-store" } });
-var text = (v, label, max = 500) => {
-  if (typeof v !== "string" || !v.trim() || v.length > max)
-    fail2(400, `${label} is required (max ${max} characters).`);
+var text = (v, label, max2 = 500) => {
+  if (typeof v !== "string" || !v.trim() || v.length > max2)
+    fail2(400, `${label} is required (max ${max2} characters).`);
   return v.trim();
 };
 var fileId = (v) => typeof v === "string" && /^[a-zA-Z0-9_-]{10,200}$/.test(v);
@@ -85150,6 +86430,7 @@ async function adminAutomation(req, env, u) {
       d.id
     );
     if (!i) fail2(404, "Import not found.");
+    await member(db, u, i.batch_id);
     if (i.generation !== i.current_generation)
       fail2(409, "The source folder changed. Review a current import.");
     const requestedKind = d.kind || d.override_kind || null;
@@ -85169,7 +86450,7 @@ async function adminAutomation(req, env, u) {
       await audit(db, u.id, "reject:import", i.id);
       return response({ ok: true });
     }
-    if (i.status !== "pending" && !(i.status === "restricted" && hasValidOverride))
+    if (!["pending", "unpublished"].includes(i.status) && !(i.status === "restricted" && hasValidOverride))
       fail2(409, "This revision has already been reviewed or is restricted.");
     if (d.action !== "approve") fail2(400, "Choose approve or reject.");
     if (d.confirmed_student_safe !== true)
@@ -85260,6 +86541,7 @@ async function adminAutomation(req, env, u) {
         "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)"
       ).bind(uuid(), u.id, "publish:import", i.id, timestamp)
     ]);
+    await notifyCampus(env, { batchId: i.batch_id });
     return response({ ok: true, content_id: cid });
   }
   if (p.endsWith("/approve-batch")) {
@@ -85362,6 +86644,7 @@ async function adminAutomation(req, env, u) {
       "approve_batch:import",
       d.batch_id || eligible[0].batch_id
     );
+    await Promise.all([...new Set(eligible.map((item) => item.batch_id))].map((batchId) => notifyCampus(env, { batchId })));
     return response({
       ok: true,
       approved_count: contentIds.length,
@@ -86141,10 +87424,7 @@ async function decompressionBytes(bytes, format = "deflate-raw") {
   if (typeof DecompressionStream === "function") {
     try {
       const ds = new DecompressionStream(format);
-      const writer = ds.writable.getWriter();
-      writer.write(bytes);
-      writer.close();
-      return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      return new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(ds)).arrayBuffer());
     } catch {
     }
   }
@@ -86153,38 +87433,11 @@ async function decompressionBytes(bytes, format = "deflate-raw") {
 async function extractReadableTextFromSopBuffer(buf, fileName = "") {
   const lower = String(fileName || "").toLowerCase();
   if (/\.docx$/i.test(lower)) {
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    let offset = 0;
-    const chunks = [];
-    while (offset + 30 <= buf.byteLength) {
-      const sig2 = view.getUint32(offset, true);
-      if (sig2 !== 67324752) {
-        offset++;
-        continue;
-      }
-      const method = view.getUint16(offset + 8, true);
-      const compSize = view.getUint32(offset + 18, true);
-      const nameLen = view.getUint16(offset + 26, true);
-      const extraLen = view.getUint16(offset + 28, true);
-      const nameBytes = buf.subarray(offset + 30, offset + 30 + nameLen);
-      const entryName = new TextDecoder().decode(nameBytes);
-      const dataStart = offset + 30 + nameLen + extraLen;
-      const dataEnd = Math.min(buf.byteLength, dataStart + compSize);
-      if (/word\/document\.xml$/i.test(entryName) && dataEnd > dataStart) {
-        try {
-          const slice = buf.subarray(dataStart, dataEnd);
-          const xmlBytes = method === 8 ? await decompressionBytes(slice, "deflate-raw") : slice;
-          const xml = new TextDecoder("utf-8", { fatal: false }).decode(
-            xmlBytes
-          );
-          const paragraphs = xml.replace(/<\/w:p>/gi, "\n").replace(/<\/w:tr>/gi, "\n").replace(/<w:tab[^>]*\/>/gi, "	").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-          chunks.push(paragraphs);
-        } catch {
-        }
-      }
-      offset = dataEnd > offset ? dataEnd : offset + 30;
+    try {
+      return wordBodyText(buf);
+    } catch {
+      return "";
     }
-    if (chunks.length) return chunks.join("\n").trim();
   }
   if (/\.pdf$/i.test(lower)) {
     const rawLatin = new TextDecoder("latin1").decode(buf);
@@ -86221,6 +87474,8 @@ async function extractReadableTextFromSopBuffer(buf, fileName = "") {
   return new TextDecoder("utf-8", { fatal: false }).decode(buf).trim();
 }
 async function parseSopIntoWeeklyAndDailyGoals(rawText, env = {}) {
+  const exact = checklistRoadmap(String(rawText || ""));
+  if (exact.length) return exact;
   const cleanText = String(rawText || "").replace(/\r\n/g, "\n").trim().slice(0, 45e3);
   if (env?.DEEPSEEK_API_KEY) {
     try {
@@ -87066,7 +88321,7 @@ async function featureRoutes(req, env, u) {
     staff(u);
     const d = await req.json(), b = await member(db, u, d.batch_id);
     if (d.action === "cancel" || d.action === "restore") {
-      await run(
+      const changed = await run(
         db,
         "UPDATE content SET session_status=? WHERE kind='live' AND batch_id=? AND (id=? OR (?=1 AND series_id=?))",
         d.action === "cancel" ? "cancelled" : "scheduled",
@@ -87075,6 +88330,7 @@ async function featureRoutes(req, env, u) {
         d.whole_series ? 1 : 0,
         d.series_id || ""
       );
+      if (changed.meta?.changes) await notifyCampus(env, { batchId: b.id });
       return json({ ok: true });
     }
     const dates = d.dates;
@@ -87102,11 +88358,12 @@ async function featureRoutes(req, env, u) {
         )
       )
     );
+    await notifyCampus(env, { batchId: b.id });
     return json({ ok: true, count: dates.length });
   }
   if (p === "/api/admin/generate-test" && req.method === "POST") {
     staff(u);
-    if (!env.AZURE_ENGINE_URL)
+    if (!env.AZURE_ENGINE_URL || !env.AZURE_ENGINE_KEY)
       fail(503, "Configure the Azure engine before generating assessments.");
     const d = await req.json(), b = await member(db, u, d.batch_id);
     if (!["daily", "weekly", "monthly"].includes(d.kind))
@@ -87152,10 +88409,15 @@ async function featureRoutes(req, env, u) {
       source_ids: ids,
       auto_publish: Boolean(d.auto_publish)
     });
-    await wakeEngine(env);
+    let dispatched = false;
+    try {
+      dispatched = await wakeEngine(env);
+    } catch {
+    }
     return json({
       id: id2,
-      message: "Generation queued. Review the draft before publishing."
+      dispatched,
+      message: dispatched ? "Generation queued. Review the draft before publishing." : "The draft request is saved. The engine did not acknowledge it. Check the job status before submitting another request."
     });
   }
   if (p === "/api/admin/trigger-scheduled-tests" && req.method === "POST") {
@@ -87169,15 +88431,32 @@ async function featureRoutes(req, env, u) {
     const d = await req.json(), b = await member(db, u, d.batch_id);
     const c = await one(
       db,
-      "SELECT * FROM content WHERE id=? AND kind IN ('sop','guide','notes') AND published=1 AND course_id=? AND (batch_id=? OR batch_id IS NULL)",
+      "SELECT * FROM content WHERE id=? AND kind IN ('sop','guide','notes') AND course_id=? AND (batch_id=? OR (batch_id IS NULL AND published=1))",
       d.content_id,
       b.course_id,
       b.id
     );
     if (!c) fail(400, "Choose an approved SOP, guide, or notes resource for this batch.");
-    const id2 = await queueJob(db, "extract_sop", b.id, c.id, {
-      content_id: c.id
-    });
+    const file = c.file_id && await one(db, "SELECT name FROM files WHERE id=?", c.file_id);
+    const object = file && await env.BUCKET?.get(c.file_id);
+    const source = object ? await extractReadableTextFromSopBuffer(new Uint8Array(await new Response(object.body).arrayBuffer()), file.name) : c.body;
+    const roadmap = checklistRoadmap(source || "");
+    if (roadmap.length) {
+      const id3 = uid();
+      await run(
+        db,
+        "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created,status,result,finished) VALUES (?,'extract_sop',?,?,?,?,'complete',?,?)",
+        id3,
+        b.id,
+        c.id,
+        JSON.stringify({ content_id: c.id }),
+        now(),
+        JSON.stringify({ roadmap }),
+        now()
+      );
+      return json({ id: id3, dispatched: false, complete: true });
+    }
+    const id2 = await queueJob(db, "extract_sop", b.id, c.id, { content_id: c.id });
     const dispatched = await wakeEngine(env);
     return json({ id: id2, dispatched });
   }
@@ -87203,7 +88482,7 @@ ${extraText}` : extraText;
       rawText = String(d.text || "").trim();
       if (d.file_id) {
         const f = await one(db, "SELECT * FROM files WHERE id=?", String(d.file_id));
-        if (!f) fail(404, "Uploaded SOP file not found.");
+        if (!f || u.role !== "admin" && f.owner_id !== u.id) fail(404, "Uploaded SOP file not found.");
         fileName = f.name || "sop.txt";
         const obj = await env.BUCKET?.get(f.id);
         if (obj) {
@@ -87222,6 +88501,7 @@ ${extracted}` : extracted;
     }
     const syllabus2 = await parseSopIntoWeeklyAndDailyGoals(rawText, env);
     if (courseId && courseId !== "unassigned") {
+      admin(u);
       const existingCourse = await one(
         db,
         "SELECT id FROM courses WHERE id=?",
@@ -87251,30 +88531,37 @@ ${extracted}` : extracted;
       d.job_id
     );
     if (!j) fail(400, "Choose a completed SOP extraction.");
-    const b = await member(db, u, j.batch_id), config = JSON.parse(b.config || "{}");
-    config.roadmap = JSON.parse(j.result).roadmap;
-    config.sop_content_id = j.entity_id;
+    const b = await member(db, u, j.batch_id), config2 = JSON.parse(b.config || "{}");
+    config2.roadmap = JSON.parse(j.result).roadmap;
+    config2.sop_content_id = j.entity_id;
     await run(
       db,
       "UPDATE batches SET config=? WHERE id=?",
-      JSON.stringify(safeConfig(config)),
+      JSON.stringify(safeConfig(config2)),
       b.id
     );
+    await notifyCampus(env, { batchId: b.id });
     return json({ ok: true });
   }
   if (p === "/api/admin/job-result" && req.method === "GET") {
     staff(u);
-    return json(
-      await one(
-        db,
-        "SELECT id,status,result,error FROM engine_jobs WHERE id=?",
-        new URL(req.url).searchParams.get("id")
-      )
+    const job = await one(
+      db,
+      "SELECT id,batch_id,status,result,error FROM engine_jobs WHERE id=?",
+      new URL(req.url).searchParams.get("id")
     );
+    if (!job) fail(404, "Job not found.");
+    if (job.batch_id) await member(db, u, job.batch_id);
+    else admin(u);
+    return json(job);
   }
   if (p === "/api/admin/retry-job" && req.method === "POST") {
     staff(u);
     const d = await req.json();
+    const job = await one(db, "SELECT batch_id FROM engine_jobs WHERE id=?", d.id);
+    if (!job) fail(404, "Job not found.");
+    if (job.batch_id) await member(db, u, job.batch_id);
+    else admin(u);
     await run(
       db,
       "UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL WHERE id=? AND status='failed'",
@@ -87291,6 +88578,7 @@ ${extracted}` : extracted;
     );
     if (!a || !a.submitted || !isStaff(u) && a.user_id !== u.id)
       fail(404, "Result not found.");
+    await member(db, u, a.batch_id);
     return resultPdf(a);
   }
   return null;
@@ -87380,14 +88668,11 @@ async function engineRoutes(req, env) {
         payload2.resources.push(c);
       }
     }
-    if (j2.kind === "extract_sop")
-      payload2.resources = [
-        await one(
-          db,
-          "SELECT c.*,f.name AS file_name FROM content c LEFT JOIN files f ON f.id=c.file_id WHERE c.id=? AND c.published=1",
-          j2.entity_id
-        )
-      ];
+    if (j2.kind === "extract_sop") {
+      const resource = await one(db, "SELECT c.*,f.name AS file_name FROM content c LEFT JOIN files f ON f.id=c.file_id WHERE c.id=? AND (c.published=1 OR c.batch_id=?)", j2.entity_id, j2.batch_id);
+      if (!resource) fail(404, "SOP source is unavailable.");
+      payload2.resources = [resource];
+    }
     if (j2.kind === "evaluate_test") {
       const a = await one(db, "SELECT * FROM attempts WHERE id=?", j2.entity_id);
       payload2.questions = JSON.parse(a.snapshot).questions;
@@ -87475,6 +88760,7 @@ async function engineRoutes(req, env) {
       j.batch_id,
       JSON.stringify(payload.source_ids)
     );
+    if (publishFlag) await notifyCampus(env, { batchId: j.batch_id });
   }
   if (j.kind === "evaluate_test") {
     const a = await one(db, "SELECT * FROM attempts WHERE id=?", j.entity_id), qs = JSON.parse(a.snapshot).questions, answers = JSON.parse(a.answers);
@@ -87505,6 +88791,7 @@ async function engineRoutes(req, env) {
       Math.round(score * 100) / 100,
       j.entity_id
     );
+    await notifyCampus(env, { userId: a.user_id });
   }
   if (j.kind === "extract_sop") safeConfig({ roadmap: result.roadmap });
   if (j.kind === "drive_submission") {
@@ -87549,8 +88836,10 @@ async function engineFile(req, env) {
     for (const cid of payload.source_ids || [payload.content_id]) {
       const c = await one(
         env.DB,
-        "SELECT file_id FROM content WHERE id=? AND published=1",
-        cid
+        "SELECT file_id FROM content WHERE id=? AND (published=1 OR (batch_id=? AND ?='extract_sop'))",
+        cid,
+        j.batch_id,
+        j.kind
       );
       allowed.push(c?.file_id);
     }
@@ -87636,7 +88925,7 @@ async function resultPdf(a) {
     y -= 8;
     text2("Recommended Documentation, Notes & Learning Resources", true);
     for (const rec of summary.recommendations) {
-      const label = rec.url ? `${rec.title} (${rec.url})` : rec.title;
+      const label = rec.title;
       text2("- " + label + (rec.description ? ": " + rec.description : ""));
     }
   }
@@ -87873,14 +89162,14 @@ var json2 = (data, status = 200, extraHeaders = {}) => Response.json(data, {
 var rows2 = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
 var one3 = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
 var run3 = (db, sql, ...args) => db.prepare(sql).bind(...args).run();
-var required = (v, name, max = 200) => {
-  if (typeof v !== "string" || !v.trim() || v.length > max)
-    fail3(400, `${name} is required (maximum ${max} characters).`);
+var required = (v, name, max2 = 200) => {
+  if (typeof v !== "string" || !v.trim() || v.length > max2)
+    fail3(400, `${name} is required (maximum ${max2} characters).`);
   return v.trim();
 };
-var integer = (v, name, min = 0, max = 1e8) => {
+var integer = (v, name, min = 0, max2 = 1e8) => {
   v = Number(v);
-  if (!Number.isSafeInteger(v) || v < min || v > max)
+  if (!Number.isSafeInteger(v) || v < min || v > max2)
     fail3(400, `Invalid ${name}.`);
   return v;
 };
@@ -88074,6 +89363,10 @@ async function handle(req, env) {
     fail3(404, "Authentication endpoint not found.");
   }
   const u = await identity(req, db, env);
+  const push = await pushRoutes(p, req, env, u);
+  if (push) return push;
+  const exam = await examRoutes(p, req, db, u, env);
+  if (exam) return exam;
   const enhanced = await featureRoutes(req, env, u);
   if (enhanced) return enhanced;
   if (p.startsWith("/api/admin/automation/"))
@@ -88145,6 +89438,14 @@ async function handle(req, env) {
       b.course_id,
       batch
     );
+    await run3(
+      db,
+      "UPDATE attempts SET interruption=? WHERE user_id=? AND batch_id=? AND submitted IS NULL AND interruption IS NULL AND exam_session IS NOT NULL AND exam_seen<?",
+      assessmentInterruptions.connection,
+      u.id,
+      batch,
+      sessionCutoff()
+    );
     const tests = await rows2(
       db,
       "SELECT id,title,kind,topic_order,duration,ai_generated,batch_id FROM tests WHERE course_id=? AND published=1 AND (batch_id IS NULL OR batch_id=?)",
@@ -88176,7 +89477,7 @@ async function handle(req, env) {
       ),
       attempts: await rows2(
         db,
-        "SELECT id,test_id,started,submitted,score,total,grading_status,summary FROM attempts WHERE user_id=? AND batch_id=? ORDER BY started DESC",
+        "SELECT id,test_id,started,submitted,score,total,grading_status,summary,interruption,retry_status FROM attempts WHERE user_id=? AND batch_id=? ORDER BY started DESC",
         u.id,
         batch
       ),
@@ -88356,6 +89657,8 @@ async function handle(req, env) {
     if (!t) fail3(404, "Test not found.");
     if (t.topic_order > b.covered)
       fail3(403, "Your instructor has not yet released this topic.");
+    const studentExam = !isStaff(u);
+    const session2 = studentExam ? required(d.session, "Assessment session", 80) : null;
     const existing = await one3(
       db,
       "SELECT * FROM attempts WHERE test_id=? AND user_id=? AND batch_id=? AND submitted IS NULL ORDER BY started DESC LIMIT 1",
@@ -88364,6 +89667,33 @@ async function handle(req, env) {
       b.id
     );
     let a = existing;
+    if (a && studentExam) {
+      const snapshot2 = JSON.stringify({ questions: normalizeQuestions(JSON.parse(t.questions)), duration: t.duration });
+      if (a.retry_status === "approved") {
+        await run3(
+          db,
+          "UPDATE attempts SET started=?,snapshot=?,answers='[]',exam_session=?,exam_seen=?,interruption=NULL,retry_status=NULL WHERE id=? AND retry_status='approved' AND submitted IS NULL",
+          now3(),
+          snapshot2,
+          session2,
+          now3(),
+          a.id
+        );
+      } else if (!a.exam_session && !a.interruption) {
+        await run3(
+          db,
+          "UPDATE attempts SET exam_session=?,exam_seen=? WHERE id=? AND exam_session IS NULL AND submitted IS NULL",
+          session2,
+          now3(),
+          a.id
+        );
+      } else if (a.exam_session !== session2) {
+        await markInterrupted(db, a.id, assessmentInterruptions.connection, " AND exam_seen<?", sessionCutoff());
+      }
+      a = await one3(db, "SELECT * FROM attempts WHERE id=?", a.id);
+      if (!a) fail3(409, "This assessment changed. Refresh and try again.");
+      await checkExamLease(db, a, session2);
+    }
     if (!a) {
       const n = await one3(
         db,
@@ -88383,16 +89713,15 @@ async function handle(req, env) {
       };
       await run3(
         db,
-        "INSERT INTO attempts (id,test_id,user_id,batch_id,started,snapshot) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM attempts WHERE test_id=? AND user_id=? AND batch_id=?)<1 AND NOT EXISTS (SELECT 1 FROM attempts WHERE test_id=? AND user_id=? AND batch_id=? AND submitted IS NULL)",
+        "INSERT INTO attempts (id,test_id,user_id,batch_id,started,snapshot,exam_session,exam_seen) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM attempts WHERE test_id=? AND user_id=? AND batch_id=?)<1 ON CONFLICT DO NOTHING",
         a.id,
         t.id,
         u.id,
         b.id,
         a.started,
         a.snapshot,
-        t.id,
-        u.id,
-        b.id,
+        session2,
+        session2 ? now3() : null,
         t.id,
         u.id,
         b.id
@@ -88406,8 +89735,10 @@ async function handle(req, env) {
       );
       if (!a) fail3(400, "You have already attempted this assessment.");
     }
+    await checkExamLease(db, a, session2);
     const snap = JSON.parse(a.snapshot);
     return json2({
+      session: session2,
       id: a.id,
       title: t.title,
       questions: publicQuestions(snap.questions),
@@ -88426,17 +89757,20 @@ async function handle(req, env) {
     );
     if (!a) fail3(409, "This attempt is already submitted or unavailable.");
     await member(db, u, a.batch_id);
+    await checkExamLease(db, a, d.session);
     const snap = JSON.parse(a.snapshot);
     if (Date.now() > Date.parse(a.started) + snap.duration * 6e4)
       fail3(409, "The test timer has expired.");
     if (!Array.isArray(d.answers) || d.answers.length > snap.questions.length || d.answers.some((v, i) => !validAnswer(snap.questions[i], v)))
       fail3(400, "Invalid answers.");
-    await run3(
+    const saved = await run3(
       db,
-      "UPDATE attempts SET answers=? WHERE id=? AND submitted IS NULL",
+      "UPDATE attempts SET answers=? WHERE id=? AND submitted IS NULL AND interruption IS NULL AND (exam_session IS NULL OR exam_session=?)",
       JSON.stringify(d.answers),
-      a.id
+      a.id,
+      d.session || null
     );
+    if (!saved.meta?.changes) fail3(409, "This assessment session ended.");
     return json2({ ok: true });
   }
   if (p === "/api/tests/submit" && req.method === "POST") {
@@ -88448,6 +89782,9 @@ async function handle(req, env) {
       u.id
     );
     if (!a) fail3(404, "Attempt not found.");
+    await member(db, u, a.batch_id);
+    await checkExamLease(db, a, d.session);
+    if (!isStaff(u) && !a.exam_session && !a.submitted) fail3(409, "Open the assessment again to start a supervised session.");
     const snap = JSON.parse(a.snapshot), qs = snap.questions;
     if (a.submitted)
       return json2({
@@ -88462,7 +89799,6 @@ async function handle(req, env) {
       });
     if (!Array.isArray(d.answers) || d.answers.length > qs.length || d.answers.some((v, i) => !validAnswer(qs[i], v)))
       fail3(400, "Invalid answers.");
-    await member(db, u, a.batch_id);
     const expired = Date.now() > new Date(a.started).getTime() + snap.duration * 6e4 + 1e4;
     const answers = expired ? [] : d.answers, score = Math.round(
       qs.reduce(
@@ -88476,50 +89812,52 @@ async function handle(req, env) {
       feedback: q.explanation || (objectiveCorrect(q, answers[i]) ? "Correct answer." : "Review this topic.")
     }));
     const baselineSummary = sanitizeSummary({}, qs, baselineFeedback);
-    const submissionWrite = await run3(
-      db,
-      "UPDATE attempts SET submitted=?,answers=?,score=?,total=?,summary=? WHERE id=? AND submitted IS NULL",
-      now3(),
-      JSON.stringify(answers),
-      score,
-      100,
-      JSON.stringify(baselineSummary),
-      a.id
-    );
     const assessment = await one3(
       db,
       "SELECT ai_generated FROM tests WHERE id=?",
       a.test_id
     );
-    if ((assessment?.ai_generated || qs.some(written)) && submissionWrite.meta?.changes) {
-      await queueJob(db, "evaluate_test", a.batch_id, a.id, {});
-      await run3(
-        db,
-        "UPDATE attempts SET grading_status='pending' WHERE id=?",
-        a.id
-      );
+    const evaluate = assessment?.ai_generated || qs.some(written) || a.exam_session && env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY;
+    const submitted = now3();
+    const statements = [db.prepare(
+      "UPDATE attempts SET submitted=?,answers=?,score=?,total=100,summary=?,feedback=?,grading_status=? WHERE id=? AND submitted IS NULL AND interruption IS NULL AND (exam_session IS NULL OR exam_session=?)"
+    ).bind(
+      submitted,
+      JSON.stringify(answers),
+      score,
+      JSON.stringify(baselineSummary),
+      JSON.stringify(baselineFeedback),
+      evaluate ? "pending" : "complete",
+      a.id,
+      d.session || null
+    )];
+    if (evaluate) statements.push(db.prepare(
+      "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created) SELECT ?,'evaluate_test',?,?,'{}',? WHERE EXISTS (SELECT 1 FROM attempts WHERE id=? AND submitted=? AND grading_status='pending') ON CONFLICT DO NOTHING"
+    ).bind("evaluation-" + a.id, a.batch_id, a.id, submitted, a.id, submitted));
+    await db.batch(statements);
+    const saved = await one3(db, "SELECT * FROM attempts WHERE id=?", a.id);
+    if (!saved?.submitted) fail3(409, "This assessment session ended before submission.");
+    if (evaluate && saved.submitted === submitted) {
       if (env.AZURE_ENGINE_URL)
         try {
           await wakeEngine(env);
         } catch {
         }
     }
-    const saved = await one3(
-      db,
-      "SELECT score,total,answers,grading_status,summary FROM attempts WHERE id=?",
-      a.id
-    );
     return json2({
       id: a.id,
       grading_status: saved.grading_status,
       score: saved.score,
       total: saved.total,
+      feedback: JSON.parse(saved.feedback || "[]"),
       summary: JSON.parse(saved.summary || "{}"),
       questions: qs,
       answers: JSON.parse(saved.answers),
       expired
     });
   }
+  if (p.startsWith("/api/performance/") && req.method === "GET")
+    return assessmentPerformance(db, u, p.split("/").pop());
   if (p.startsWith("/api/results/") && req.method === "GET") {
     const a = await one3(
       db,
@@ -88528,6 +89866,7 @@ async function handle(req, env) {
     );
     if (!a || !isStaff(u) && a.user_id !== u.id)
       fail3(404, "Result not found.");
+    await member(db, u, a.batch_id);
     if (!a.submitted) fail3(400, "Test not submitted yet.");
     return json2({
       id: a.id,
@@ -88591,10 +89930,22 @@ async function handle(req, env) {
   if (p.startsWith("/api/files/") && req.method === "GET") {
     const fid = p.split("/").pop(), f = await one3(db, "SELECT * FROM files WHERE id=?", fid);
     if (!f) fail3(404, "File not found.");
+    if (u.role === "trainer" && f.owner_id !== u.id) {
+      const candidates = await rows2(
+        db,
+        "SELECT DISTINCT b.id,b.config FROM batches b WHERE EXISTS (SELECT 1 FROM content c WHERE c.course_id=b.course_id AND (c.batch_id IS NULL OR c.batch_id=b.id) AND (c.file_id=? OR c.preview_file_id=?)) OR EXISTS (SELECT 1 FROM submissions s WHERE s.batch_id=b.id AND s.file_id=?) OR EXISTS (SELECT 1 FROM import_items i JOIN automation_sources src ON src.id=i.source_id WHERE src.batch_id=b.id AND i.file_id=?)",
+        fid,
+        fid,
+        fid,
+        fid
+      );
+      if (!candidates.some((batch) => isBatchAssignedToTrainer(batch, u))) fail3(403, "File access denied.");
+    }
     if (f.owner_id !== u.id && !isStaff(u)) {
       const candidates = await rows2(
         db,
-        "SELECT DISTINCT b.id FROM content c JOIN batches b ON b.course_id=c.course_id JOIN enrollments e ON e.batch_id=b.id WHERE c.file_id=? AND c.published=1 AND e.user_id=? AND (c.batch_id IS NULL OR c.batch_id=b.id)",
+        "SELECT DISTINCT b.id FROM content c JOIN batches b ON b.course_id=c.course_id JOIN enrollments e ON e.batch_id=b.id WHERE (c.file_id=? OR c.preview_file_id=?) AND c.published=1 AND e.user_id=? AND (c.batch_id IS NULL OR c.batch_id=b.id)",
+        fid,
         fid,
         u.id
       );
@@ -88662,7 +90013,7 @@ async function handle(req, env) {
   }
   if (p.startsWith("/api/admin")) {
     staff(u);
-    return adminApi(req, db, u, p);
+    return adminApi(req, db, u, p, env);
   }
   fail3(404, "Endpoint not found.");
 }
@@ -88676,7 +90027,13 @@ async function checkFile(db, u, fid) {
   ))
     fail3(400, "Upload a valid file first.");
 }
-async function adminApi(req, db, u, p) {
+async function requireTeachingScope(db, u, entity) {
+  if (entity.batch_id) {
+    const batch = await member(db, u, entity.batch_id);
+    if (batch.course_id !== entity.course_id) fail3(400, "Batch and course must match.");
+  } else admin(u);
+}
+async function adminApi(req, db, u, p, env) {
   if (p === "/api/admin/data" && req.method === "GET") {
     await purgeTestSandboxBatchIfRealBatchExists(db);
     await syncEnrollmentFeesToCourse(db);
@@ -88705,7 +90062,7 @@ async function adminApi(req, db, u, p) {
       }
       data[n] = await rows2(
         db,
-        `SELECT ${n === "attempts" ? "id,test_id,user_id,batch_id,started,submitted,score,total,grading_status,summary" : "*"} FROM ${n} LIMIT 5000`
+        `SELECT ${n === "attempts" ? "id,test_id,user_id,batch_id,started,submitted,score,total,grading_status,summary,interruption,retry_status,retry_explanation" : "*"} FROM ${n} LIMIT 5000`
       );
     }
     if (u.role === "trainer") {
@@ -88725,20 +90082,43 @@ async function adminApi(req, db, u, p) {
           (r) => allowedBatchIds.has(r.batch_id)
         );
       }
+      const allowedCourseIds = new Set(data.batches.map((b) => b.course_id));
+      for (const table2 of ["content", "tests"])
+        data[table2] = data[table2].filter((r) => r.batch_id ? allowedBatchIds.has(r.batch_id) : allowedCourseIds.has(r.course_id));
+      data.courses = data.courses.filter((c) => allowedCourseIds.has(c.id));
+      const visibleUsers = /* @__PURE__ */ new Set([u.id, ...data.enrollments.map((e) => e.user_id)]);
+      data.users = data.users.filter((person) => visibleUsers.has(person.id));
       const allowedGroupIds = new Set(data.access_groups.map((g) => g.id));
       data.group_members = data.group_members.filter(
         (m) => allowedGroupIds.has(m.group_id)
       );
     }
-    data.audit = await rows2(
+    data.audit = u.role === "admin" ? await rows2(
       db,
       "SELECT * FROM audit ORDER BY created DESC LIMIT 100"
-    );
+    ) : [];
     return json2(data);
   }
   if (req.method !== "POST") fail3(405, "Method not allowed.");
   const d = await req.json();
   const action5 = p.split("/").pop();
+  if (action5 === "unpublish-content") {
+    const ids = Array.isArray(d.ids) ? [...new Set(d.ids)] : [];
+    if (!ids.length || ids.length > 100) fail3(400, "Select 1\u2013100 resources to unpublish.");
+    const list = [];
+    for (const contentId of ids) {
+      const content = await one3(db, "SELECT * FROM content WHERE id=?", contentId);
+      if (!content) fail3(404, "Resource not found.");
+      await requireTeachingScope(db, u, content);
+      if (content.published) list.push(content.id);
+    }
+    if (list.length) await db.batch(list.flatMap((contentId) => [
+      db.prepare("UPDATE content SET published=0 WHERE id=? AND published=1").bind(contentId),
+      db.prepare("UPDATE import_items SET status='unpublished',review_note='Unpublished from the library.',reviewed_by=?,reviewed_at=? WHERE content_id=? AND status='published'").bind(u.id, now3(), contentId),
+      db.prepare("INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)").bind(id(), u.id, "unpublish:content", contentId, now3())
+    ]));
+    return json2({ count: list.length });
+  }
   if (action5 === "save") {
     const kind = d.entity, v = d.values || {}, key = v.id || id();
     let fields;
@@ -88886,9 +90266,17 @@ async function adminApi(req, db, u, p) {
           fail3(400, "Batch and course must match.");
       }
       const old = await one3(db, "SELECT * FROM content WHERE id=?", key);
+      if (old) await requireTeachingScope(db, u, old);
+      await requireTeachingScope(db, u, v);
       if (old && (old.course_id !== v.course_id || (old.batch_id || "") !== (v.batch_id || "")))
         fail3(400, "Create a new resource to change its course or batch.");
       if (v.file_id !== old?.file_id) await checkFile(db, u, v.file_id);
+      const preview = v.kind === "slides" ? (v.preview_file_id ?? old?.preview_file_id ?? null) || null : null;
+      if (preview && preview !== old?.preview_file_id) {
+        await checkFile(db, u, preview);
+        const file = await one3(db, "SELECT name FROM files WHERE id=?", preview);
+        if (!/\.pdf$/i.test(file?.name || "")) fail3(400, "The slide preview must be a PDF.");
+      }
       if (v.starts_at && isNaN(Date.parse(v.starts_at)))
         fail3(400, "Choose a valid session date.");
       fields = {
@@ -88903,6 +90291,7 @@ async function adminApi(req, db, u, p) {
         starts_at: v.starts_at ? new Date(v.starts_at).toISOString() : "",
         duration: integer(v.duration || 60, "duration", 1, 1440),
         file_id: v.file_id || null,
+        preview_file_id: preview,
         published: Number(v.published) ? 1 : 0,
         created: old?.created || now3()
       };
@@ -88924,6 +90313,8 @@ async function adminApi(req, db, u, p) {
       if (!await one3(db, "SELECT id FROM courses WHERE id=?", v.course_id))
         fail3(400, "Choose a course.");
       const old = await one3(db, "SELECT * FROM tests WHERE id=?", key);
+      if (old) await requireTeachingScope(db, u, old);
+      await requireTeachingScope(db, u, { ...v, batch_id: v.batch_id === void 0 ? old?.batch_id : v.batch_id });
       fields = {
         course_id: v.course_id,
         title: required(v.title, "Title"),
@@ -88938,12 +90329,14 @@ async function adminApi(req, db, u, p) {
       };
     } else fail3(400, "Unknown entity.");
     const keys = Object.keys(fields), vals = Object.values(fields);
-    await run3(
-      db,
-      `INSERT INTO ${kind} (id,${keys.join(",")}) VALUES (?,${keys.map(() => "?").join(",")}) ON CONFLICT(id) DO UPDATE SET ${keys.map((k) => `${k}=excluded.${k}`).join(",")}`,
-      key,
-      ...vals
-    );
+    const statement = db.prepare(
+      `INSERT INTO ${kind} (id,${keys.join(",")}) VALUES (?,${keys.map(() => "?").join(",")}) ON CONFLICT(id) DO UPDATE SET ${keys.map((k) => `${k}=excluded.${k}`).join(",")}`
+    ).bind(key, ...vals);
+    if (kind === "content") await db.batch([
+      statement,
+      db.prepare("UPDATE import_items SET status=?,reviewed_by=?,reviewed_at=? WHERE content_id=? AND status=?").bind(fields.published ? "published" : "unpublished", u.id, now3(), key, fields.published ? "unpublished" : "published")
+    ]);
+    else await statement.run();
     if (kind === "invitations") {
       const existingUser = await one3(
         db,
@@ -89022,6 +90415,8 @@ async function adminApi(req, db, u, p) {
       }
     }
     await log2(db, u, `save:${kind}`, key);
+    if (["content", "tests"].includes(kind) && fields.published)
+      await notifyCampus(env, fields.batch_id ? { batchId: fields.batch_id } : { courseId: fields.course_id });
     return json2({ id: key });
   }
   if (action5 === "delete") {
@@ -89087,6 +90482,9 @@ async function adminApi(req, db, u, p) {
       admin(u);
       await run3(db, "DELETE FROM payments WHERE id=?", targetId);
     } else if (kind === "content") {
+      const content = await one3(db, "SELECT * FROM content WHERE id=?", targetId);
+      if (!content) fail3(404, "Resource not found.");
+      await requireTeachingScope(db, u, content);
       await run3(db, "DELETE FROM completions WHERE content_id=?", targetId);
       await run3(db, "DELETE FROM submissions WHERE content_id=?", targetId);
       await run3(
@@ -89096,6 +90494,9 @@ async function adminApi(req, db, u, p) {
       );
       await run3(db, "DELETE FROM content WHERE id=?", targetId);
     } else if (kind === "tests") {
+      const test = await one3(db, "SELECT * FROM tests WHERE id=?", targetId);
+      if (!test) fail3(404, "Assessment not found.");
+      await requireTeachingScope(db, u, test);
       await run3(db, "DELETE FROM attempts WHERE test_id=?", targetId);
       await run3(db, "DELETE FROM tests WHERE id=?", targetId);
     } else {
@@ -89112,7 +90513,16 @@ async function adminApi(req, db, u, p) {
     );
     if (!a) fail3(404, "Attempt not found.");
     await member(db, u, a.batch_id);
+    if (["approve-retry", "deny-retry"].includes(d.mode)) {
+      const status = d.mode === "approve-retry" ? "approved" : "denied";
+      const decision = await run3(db, "UPDATE attempts SET retry_status=? WHERE id=? AND retry_status='pending' AND interruption IS NOT NULL", status, a.id);
+      if (!decision.meta?.changes) fail3(409, "This retry request was already reviewed.");
+      await log2(db, u, "retry:" + status, a.id);
+      await notifyCampus(env, { userId: a.user_id });
+      return json2({ ok: true });
+    }
     if (d.mode === "reset") {
+      if (a.interruption) fail3(409, "Review the student\u2019s retry request first.");
       await run3(
         db,
         "DELETE FROM engine_jobs WHERE kind='evaluate_test' AND entity_id=?",
@@ -89123,6 +90533,7 @@ async function adminApi(req, db, u, p) {
       return json2({ ok: true });
     }
     if (d.mode === "grade") {
+      if (!a.submitted) fail3(409, "Only submitted attempts can be graded.");
       const newScore = Number(d.score);
       if (!Number.isFinite(newScore) || newScore < 0 || newScore > 100)
         fail3(400, "Score must be between 0 and 100.");
@@ -89137,6 +90548,7 @@ async function adminApi(req, db, u, p) {
         a.id
       );
       await log2(db, u, "grade:attempt", a.id);
+      await notifyCampus(env, { userId: a.user_id });
       return json2({ ok: true });
     }
     fail3(400, "Choose reset or grade.");
@@ -89285,11 +90697,13 @@ async function adminApi(req, db, u, p) {
     if (recorded.meta?.changes === 0)
       fail3(400, "Payment exceeds outstanding fees.");
     await log2(db, u, "record:payment", enrollment.id);
+    await notifyCampus(env, { userId: enrollment.user_id });
     return json2({ ok: true });
   }
   if (action5 === "review") {
     const s = await one3(db, "SELECT * FROM submissions WHERE id=?", d.id);
     if (!s) fail3(404, "Submission not found.");
+    await member(db, u, s.batch_id);
     if (!["accepted", "revision_requested", "submitted"].includes(d.status))
       fail3(400, "Invalid status.");
     await run3(
@@ -89327,12 +90741,14 @@ async function adminApi(req, db, u, p) {
         );
     }
     await log2(db, u, "review:submission", d.id);
+    await notifyCampus(env, { userId: s.user_id });
     return json2({ ok: true });
   }
   if (action5 === "reply") {
     if (!["open", "resolved"].includes(d.status)) fail3(400, "Invalid status.");
     const t = await one3(db, "SELECT * FROM tickets WHERE id=?", d.id);
     if (!t) fail3(404, "Query not found.");
+    await member(db, u, t.batch_id);
     const replyText = required(d.reply, "Reply", 1e4);
     let msgs = [];
     try {
@@ -89366,6 +90782,7 @@ async function adminApi(req, db, u, p) {
       d.id
     );
     await log2(db, u, "reply:ticket", d.id);
+    await notifyCampus(env, { userId: t.user_id });
     return json2({ ok: true });
   }
   if (action5 === "role") {
@@ -89684,6 +91101,15 @@ var PG_SCHEMA_MIGRATIONS = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS engine_active_entity ON engine_jobs (kind, entity_id) WHERE status IN ('pending', 'running')`,
   // Idempotent column additions for pre-existing tables
+  `ALTER TABLE content ADD COLUMN IF NOT EXISTS preview_file_id text`,
+  `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS exam_session text`,
+  `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS exam_seen text`,
+  `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS interruption text`,
+  `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS retry_explanation text`,
+  `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS retry_status text`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS attempts_exam_session ON attempts(user_id, test_id, batch_id) WHERE exam_session IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, subscription text NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions(user_id)`,
   `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS feedback text`,
   `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS grading_status text DEFAULT 'complete' NOT NULL`,
   `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS summary text DEFAULT '{}' NOT NULL`,
@@ -89762,12 +91188,12 @@ function createPgDb(env = process.env) {
             } catch {
             }
           }
-        } catch (err) {
+        } catch (err2) {
           pool.end().catch(() => {
           });
           initPromise = null;
           cachedPool = null;
-          throw err;
+          throw err2;
         } finally {
           if (client) client.release();
         }
@@ -89825,12 +91251,12 @@ function createPgDb(env = process.env) {
         }
         await client.query("COMMIT");
         return results;
-      } catch (err) {
+      } catch (err2) {
         try {
           await client.query("ROLLBACK");
         } catch {
         }
-        throw err;
+        throw err2;
       } finally {
         client.release();
       }
@@ -89871,11 +91297,11 @@ function createBlobBucket(env = process.env) {
       try {
         const buf = await blockBlob.downloadToBuffer();
         return { body: buf };
-      } catch (err) {
-        if (err?.statusCode === 404 || err?.code === "BlobNotFound") {
+      } catch (err2) {
+        if (err2?.statusCode === 404 || err2?.code === "BlobNotFound") {
           return null;
         }
-        throw err;
+        throw err2;
       }
     },
     async delete(blobKey) {
@@ -89976,9 +91402,9 @@ async function gateway(context3, req, customEnv = null) {
       headers: outHeaders,
       body: isTextBody ? bodyBuffer.toString("utf8") : bodyBuffer
     };
-  } catch (err) {
+  } catch (err2) {
     if (context3?.log?.error) {
-      context3.log.error("Gateway unhandled exception:", err);
+      context3.log.error("Gateway unhandled exception:", err2);
     }
     context3.res = {
       status: 500,

@@ -1,5 +1,5 @@
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
-import { staff, istDateInfo } from "./common.js";
+import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
 
 const now = () => new Date().toISOString(),
   uuid = () => crypto.randomUUID();
@@ -298,20 +298,34 @@ async function audit(db, actor, action, entity) {
   );
 }
 
-export async function automationState(db) {
+export async function automationState(db, u = null) {
+  let sources = await all(
+    db,
+    "SELECT s.*,b.name batch_name,b.course_id,b.config batch_config FROM automation_sources s JOIN batches b ON b.id=s.batch_id ORDER BY s.created DESC",
+  );
+  let items = await all(
+    db,
+    "SELECT i.*,s.batch_id,b.name batch_name,b.config batch_config FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500",
+  );
+  let runs = await all(
+    db,
+    "SELECT r.*,s.batch_id,b.name batch_name,b.config batch_config FROM import_runs r JOIN automation_sources s ON s.id=r.source_id JOIN batches b ON b.id=s.batch_id ORDER BY r.started DESC LIMIT 100",
+  );
+  if (u && u.role === "trainer") {
+    sources = sources.filter((s) =>
+      isBatchAssignedToTrainer({ config: s.batch_config }, u),
+    );
+    items = items.filter((i) =>
+      isBatchAssignedToTrainer({ config: i.batch_config }, u),
+    );
+    runs = runs.filter((r) =>
+      isBatchAssignedToTrainer({ config: r.batch_config }, u),
+    );
+  }
   return {
-    sources: await all(
-      db,
-      "SELECT s.*,b.name batch_name,b.course_id FROM automation_sources s JOIN batches b ON b.id=s.batch_id ORDER BY s.created DESC",
-    ),
-    items: await all(
-      db,
-      "SELECT i.*,s.batch_id,b.name batch_name FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500",
-    ),
-    runs: await all(
-      db,
-      "SELECT r.*,b.name batch_name FROM import_runs r JOIN automation_sources s ON s.id=r.source_id JOIN batches b ON b.id=s.batch_id ORDER BY r.started DESC LIMIT 100",
-    ),
+    sources: sources.map(({ batch_config, ...rest }) => rest),
+    items: items.map(({ batch_config, ...rest }) => rest),
+    runs: runs.map(({ batch_config, ...rest }) => rest),
   };
 }
 
@@ -321,10 +335,11 @@ export async function adminAutomation(req, env, u) {
     p = new URL(req.url).pathname;
   const runtime = { importer_configured: !!env.IMPORTER_TOKEN_SHA256 };
   if (p.endsWith("/state") && req.method === "GET")
-    return response({ ...(await automationState(db)), ...runtime });
+    return response({ ...(await automationState(db, u)), ...runtime });
   if (req.method !== "POST") fail(405, "Method not allowed.");
   const d = await req.json();
   if (p.endsWith("/source")) {
+    await member(db, u, d.batch_id);
     const id = await saveSource(
       db,
       d.batch_id,
@@ -342,6 +357,7 @@ export async function adminAutomation(req, env, u) {
       d.source_id,
     );
     if (!source) fail(404, "Source not found.");
+    await member(db, u, source.batch_id);
     if (!source.enabled)
       fail(400, "Enable this source before requesting a scan.");
     await run(

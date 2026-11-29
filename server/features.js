@@ -19,10 +19,12 @@ import {
   admin,
   staff,
   isStaff,
+  isBatchAssignedToTrainer,
   https,
   istDateInfo,
 } from "./common.js";
 import { setAdminPassword } from "./auth.js";
+import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 
 export const ELIGIBLE_LEARNING_KINDS = [
@@ -485,7 +487,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
   };
 }
 
-function safeConfig(d) {
+export function safeConfig(d) {
   const email = String(d.support_email || "").trim();
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     fail(400, "Invalid support email.");
@@ -507,6 +509,12 @@ function safeConfig(d) {
   const folder = d.submission_folder || "";
   if (folder && !/^[\w-]{10,200}$/.test(folder))
     fail(400, "Enter the destination Drive folder ID.");
+  const trainerId = String(d.trainer_id || "").trim();
+  const trainerIds = Array.isArray(d.trainer_ids)
+    ? [...new Set(d.trainer_ids.map((x) => String(x || "").trim()).filter(Boolean))]
+    : trainerId
+      ? [trainerId]
+      : [];
   return {
     support_email: email,
     whatsapp_url: whatsapp,
@@ -516,7 +524,38 @@ function safeConfig(d) {
     pass_mark: Math.min(100, Math.max(1, Number(d.pass_mark) || 70)),
     sop_content_id: d.sop_content_id || "",
     require_google_group: !!d.require_google_group,
+    trainer_id: trainerId,
+    trainer_ids: trainerIds,
   };
+}
+
+export async function ensureUnassignedCourse(db) {
+  await run(
+    db,
+    "INSERT OR IGNORE INTO courses (id,title,description,syllabus,fee,currency) VALUES ('unassigned','Unassigned','Pending course assignment','[{\"title\":\"Pending\",\"detail\":\"Tag a course to this batch\"}]',0,'INR')",
+  );
+}
+
+export async function ensureDefaultBatchGroup(db, batchId, batchName) {
+  let g = await one(
+    db,
+    "SELECT * FROM access_groups WHERE batch_id=? ORDER BY id LIMIT 1",
+    batchId,
+  );
+  if (!g) {
+    const gid = uid();
+    const gname = String(batchName || batchId).trim().slice(0, 200) || "Batch Group";
+    await run(
+      db,
+      "INSERT INTO access_groups (id,name,google_group,batch_id) VALUES (?,?,?,?)",
+      gid,
+      gname,
+      "",
+      batchId,
+    );
+    g = await one(db, "SELECT * FROM access_groups WHERE id=?", gid);
+  }
+  return g;
 }
 
 export async function featureRoutes(req, env, u) {
@@ -524,17 +563,33 @@ export async function featureRoutes(req, env, u) {
     p = new URL(req.url).pathname;
   if (p === "/api/admin/features" && req.method === "GET") {
     staff(u);
+    let allBatches = await rows(db, "SELECT id,config FROM batches");
+    if (u.role === "trainer") {
+      allBatches = allBatches.filter((b) => isBatchAssignedToTrainer(b, u));
+    }
+    const allowedBatchIds = new Set(allBatches.map((b) => b.id));
+    let groups = await rows(db, "SELECT * FROM access_groups");
+    let members = await rows(db, "SELECT * FROM group_members");
+    let jobs = await rows(
+      db,
+      "SELECT id,kind,batch_id,entity_id,status,error,created,finished FROM engine_jobs ORDER BY created DESC LIMIT 100",
+    );
+    let drive_sops = await rows(
+      db,
+      "SELECT i.id,i.title,i.kind,i.status,i.file_id,i.source_url,s.batch_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id WHERE i.status IN ('pending','published') AND (i.kind='sop' OR lower(i.title) LIKE '%sop%' OR lower(i.title) LIKE '%syllabus%' OR lower(i.title) LIKE '%roadmap%' OR lower(i.title) LIKE '%curriculum%') ORDER BY i.created DESC LIMIT 50",
+    );
+    if (u.role === "trainer") {
+      groups = groups.filter((g) => allowedBatchIds.has(g.batch_id));
+      const allowedGroupIds = new Set(groups.map((g) => g.id));
+      members = members.filter((m) => allowedGroupIds.has(m.group_id));
+      jobs = jobs.filter((j) => !j.batch_id || allowedBatchIds.has(j.batch_id));
+      drive_sops = drive_sops.filter((s) => allowedBatchIds.has(s.batch_id));
+    }
     return json({
-      groups: await rows(db, "SELECT * FROM access_groups"),
-      members: await rows(db, "SELECT * FROM group_members"),
-      jobs: await rows(
-        db,
-        "SELECT id,kind,batch_id,entity_id,status,error,created,finished FROM engine_jobs ORDER BY created DESC LIMIT 100",
-      ),
-      drive_sops: await rows(
-        db,
-        "SELECT i.id,i.title,i.kind,i.status,i.file_id,i.source_url,s.batch_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id WHERE i.status IN ('pending','published') AND (i.kind='sop' OR lower(i.title) LIKE '%sop%' OR lower(i.title) LIKE '%syllabus%' OR lower(i.title) LIKE '%roadmap%' OR lower(i.title) LIKE '%curriculum%') ORDER BY i.created DESC LIMIT 50",
-      ),
+      groups,
+      members,
+      jobs,
+      drive_sops,
       engine_ready: !!(env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY),
       google_ready: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
       auth_mode: env.AUTH_MODE || "google",
@@ -545,13 +600,22 @@ export async function featureRoutes(req, env, u) {
   if (p === "/api/admin/batch-config" && req.method === "POST") {
     staff(u);
     const d = await req.json();
-    await member(db, u, d.batch_id);
+    const b = await member(db, u, d.batch_id);
+    const oldCfg = JSON.parse(b.config || "{}");
+    const mergedCfg = safeConfig({
+      ...oldCfg,
+      ...d,
+      trainer_id:
+        d.trainer_id !== undefined ? d.trainer_id : oldCfg.trainer_id || "",
+      trainer_ids:
+        d.trainer_ids !== undefined ? d.trainer_ids : oldCfg.trainer_ids,
+    });
     if (d.covered !== undefined) {
       const cov = Math.max(0, Math.min(100, Math.floor(Number(d.covered) || 0)));
       await run(
         db,
         "UPDATE batches SET config=?, covered=? WHERE id=?",
-        JSON.stringify(safeConfig(d)),
+        JSON.stringify(mergedCfg),
         cov,
         d.batch_id,
       );
@@ -559,28 +623,130 @@ export async function featureRoutes(req, env, u) {
       await run(
         db,
         "UPDATE batches SET config=? WHERE id=?",
-        JSON.stringify(safeConfig(d)),
+        JSON.stringify(mergedCfg),
         d.batch_id,
       );
     }
     return json({ ok: true });
   }
+  if (p === "/api/admin/batch-trainer" && req.method === "POST") {
+    staff(u);
+    const d = await req.json();
+    const batchId = String(d.batch_id || "").trim();
+    const b = await one(db, "SELECT * FROM batches WHERE id=?", batchId);
+    if (!b) fail(404, "Batch not found.");
+    const oldCfg = JSON.parse(b.config || "{}");
+    let nextTrainerId = oldCfg.trainer_id || "";
+    let nextTrainerIds = Array.isArray(oldCfg.trainer_ids)
+      ? oldCfg.trainer_ids
+      : nextTrainerId
+        ? [nextTrainerId]
+        : [];
+    if (d.trainer_id !== undefined) {
+      admin(u);
+      const tid = String(d.trainer_id || "").trim();
+      if (tid) {
+        const trainerUser = await one(
+          db,
+          "SELECT id,role FROM users WHERE id=?",
+          tid,
+        );
+        if (!trainerUser || !["trainer", "admin"].includes(trainerUser.role))
+          fail(400, "Choose a valid trainer or administrator.");
+      }
+      nextTrainerId = tid;
+      nextTrainerIds = Array.isArray(d.trainer_ids)
+        ? d.trainer_ids.map((x) => String(x || "").trim()).filter(Boolean)
+        : tid
+          ? [tid]
+          : [];
+    } else {
+      await member(db, u, batchId);
+    }
+    const updatedCfg = safeConfig({
+      ...oldCfg,
+      trainer_id: nextTrainerId,
+      trainer_ids: nextTrainerIds,
+    });
+    await run(
+      db,
+      "UPDATE batches SET config=? WHERE id=?",
+      JSON.stringify(updatedCfg),
+      batchId,
+    );
+    if (typeof d.drive_folder === "string" && d.drive_folder.trim()) {
+      await saveSource(
+        db,
+        batchId,
+        d.drive_folder.trim(),
+        true,
+        d.drive_config !== undefined ? d.drive_config : null,
+      );
+    }
+    await run(
+      db,
+      "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)",
+      uid(),
+      u.id,
+      "assign_trainer:batch",
+      batchId,
+      now(),
+    );
+    return json({
+      ok: true,
+      batch_id: batchId,
+      trainer_id: nextTrainerId,
+      message: "Batch trainer and folder settings saved.",
+    });
+  }
   if (p === "/api/admin/batch-course" && req.method === "POST") {
     staff(u);
     const d = await req.json();
     const batchId = String(d.batch_id || "").trim();
-    const courseId = String(d.course_id || "").trim();
-    if (
-      !batchId ||
-      !courseId ||
-      !(await one(db, "SELECT id FROM batches WHERE id=?", batchId)) ||
-      !(await one(db, "SELECT id FROM courses WHERE id=?", courseId))
-    )
+    let courseId = String(d.course_id || "").trim();
+    if (!courseId || courseId === "unassigned") {
+      await ensureUnassignedCourse(db);
+      courseId = "unassigned";
+    }
+    const b = await one(db, "SELECT * FROM batches WHERE id=?", batchId);
+    const courseRow = await one(db, "SELECT * FROM courses WHERE id=?", courseId);
+    if (!batchId || !b || !courseRow)
       fail(400, "Choose a valid batch and course.");
+    await member(db, u, batchId);
+    if (
+      b.course_id &&
+      b.course_id !== "unassigned" &&
+      b.course_id !== courseId
+    ) {
+      const enrolledCount = await one(
+        db,
+        "SELECT COUNT(*) n FROM enrollments WHERE batch_id=?",
+        batchId,
+      );
+      if (Number(enrolledCount?.n) > 0) {
+        fail(
+          400,
+          "Course is locked because students are already enrolled in this batch.",
+        );
+      }
+    }
     await run(
       db,
       "UPDATE batches SET course_id=? WHERE id=?",
       courseId,
+      batchId,
+    );
+    const newFee = Math.max(0, Number(courseRow.fee) || 0);
+    await run(
+      db,
+      "UPDATE enrollments SET fee=? WHERE batch_id=?",
+      newFee,
+      batchId,
+    );
+    await run(
+      db,
+      "UPDATE invitations SET fee=? WHERE batch_id=?",
+      newFee,
       batchId,
     );
     await run(
@@ -596,6 +762,7 @@ export async function featureRoutes(req, env, u) {
       ok: true,
       batch_id: batchId,
       course_id: courseId,
+      fee: newFee,
       message: "Course assigned to batch.",
     });
   }
@@ -662,11 +829,23 @@ export async function featureRoutes(req, env, u) {
     const d = await req.json();
     const action = d.action === "add" || d.action === "remove" ? d.action : null;
     if (!action) fail(400, "Action must be add or remove.");
-    const g = await one(
-      db,
-      "SELECT * FROM access_groups WHERE id=?",
-      String(d.group_id || ""),
-    );
+    let g = null;
+    if (d.group_id) {
+      g = await one(
+        db,
+        "SELECT * FROM access_groups WHERE id=?",
+        String(d.group_id || ""),
+      );
+      if (!g) fail(404, "Batch group not found.");
+    } else if (d.batch_id) {
+      const bRow = await one(
+        db,
+        "SELECT * FROM batches WHERE id=?",
+        String(d.batch_id || ""),
+      );
+      if (!bRow) fail(404, "Batch not found.");
+      g = await ensureDefaultBatchGroup(db, bRow.id, bRow.name);
+    }
     if (!g) fail(404, "Batch group not found.");
     await member(db, u, g.batch_id);
     const emailSet = new Set();
@@ -734,17 +913,12 @@ export async function featureRoutes(req, env, u) {
     if (resolvedEmails.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))
       fail(400, "Enter valid member email addresses.");
     if (action === "add") {
-      let fee = 0;
-      if (d.fee !== undefined && d.fee !== null && d.fee !== "") {
-        fee = Math.max(0, Math.floor(Number(d.fee) || 0));
-      } else {
-        const courseRow = await one(
-          db,
-          "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
-          g.batch_id,
-        );
-        fee = Math.max(0, Number(courseRow?.fee) || 0);
-      }
+      const courseRow = await one(
+        db,
+        "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
+        g.batch_id,
+      );
+      const fee = Math.max(0, Number(courseRow?.fee) || 0);
       for (const email of resolvedEmails) {
         await run(
           db,
@@ -790,12 +964,57 @@ export async function featureRoutes(req, env, u) {
         }
       }
     } else {
+      const allBatchGroups = await rows(
+        db,
+        "SELECT id FROM access_groups WHERE batch_id=?",
+        g.batch_id,
+      );
       for (const email of resolvedEmails) {
+        if (d.batch_id && !d.group_id) {
+          for (const bg of allBatchGroups) {
+            await run(
+              db,
+              "DELETE FROM group_members WHERE group_id=? AND lower(email)=?",
+              bg.id,
+              email,
+            );
+          }
+        } else {
+          await run(
+            db,
+            "DELETE FROM group_members WHERE group_id=? AND lower(email)=?",
+            g.id,
+            email,
+          );
+        }
+        const person = await one(
+          db,
+          "SELECT id FROM users WHERE lower(email)=?",
+          email,
+        );
+        if (person) {
+          const enr = await one(
+            db,
+            "SELECT id FROM enrollments WHERE user_id=? AND batch_id=?",
+            person.id,
+            g.batch_id,
+          );
+          if (enr) {
+            const hasPaid = await one(
+              db,
+              "SELECT id FROM payments WHERE enrollment_id=?",
+              enr.id,
+            );
+            if (!hasPaid) {
+              await run(db, "DELETE FROM enrollments WHERE id=?", enr.id);
+            }
+          }
+        }
         await run(
           db,
-          "DELETE FROM group_members WHERE group_id=? AND lower(email)=?",
-          g.id,
+          "DELETE FROM invitations WHERE lower(email)=? AND batch_id=?",
           email,
+          g.batch_id,
         );
       }
       if (g.google_group) {
@@ -820,7 +1039,7 @@ export async function featureRoutes(req, env, u) {
       g.id,
       now(),
     );
-    return json({ ok: true, count: resolvedEmails.length });
+    return json({ ok: true, count: resolvedEmails.length, group_id: g.id });
   }
   if (p === "/api/admin/access" && req.method === "POST") {
     admin(u);
@@ -903,17 +1122,12 @@ export async function featureRoutes(req, env, u) {
       emails.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
     )
       fail(400, "Enter valid member email addresses.");
-    let fee = 0;
-    if (d.fee !== undefined && d.fee !== null && d.fee !== "") {
-      fee = Math.max(0, Math.floor(Number(d.fee) || 0));
-    } else {
-      const courseRow = await one(
-        db,
-        "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
-        d.batch_id,
-      );
-      fee = Math.max(0, Number(courseRow?.fee) || 0);
-    }
+    const courseRow = await one(
+      db,
+      "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
+      d.batch_id,
+    );
+    const fee = Math.max(0, Number(courseRow?.fee) || 0);
     const old = await one(db, "SELECT * FROM access_groups WHERE id=?", group);
     if (old && old.batch_id !== d.batch_id)
       fail(400, "Create a new group to change its batch.");

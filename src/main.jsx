@@ -98,6 +98,12 @@ const ADMIN_WORKSPACES = [
     tabs: ["overview"],
   },
   {
+    id: "people",
+    label: "Students & Team",
+    defaultTab: "students",
+    tabs: ["students", "courses", "batches", "payments", "staff"],
+  },
+  {
     id: "curriculum",
     label: "Curriculum & Batches",
     defaultTab: "batches",
@@ -114,12 +120,6 @@ const ADMIN_WORKSPACES = [
     label: "Assessments & Labs",
     defaultTab: "engine",
     tabs: ["engine", "tests", "reports", "submissions"],
-  },
-  {
-    id: "people",
-    label: "Students & Team",
-    defaultTab: "students",
-    tabs: ["students", "staff", "access", "create_group", "payments"],
   },
   {
     id: "support",
@@ -1453,6 +1453,7 @@ function App() {
   function Admin() {
     const [reportTestId, setReportTestId] = useState("all");
     const [userBatchFilter, setUserBatchFilter] = useState("all");
+    const [studentStatusFilter, setStudentStatusFilter] = useState("active");
     const [studentSearch, setStudentSearch] = useState("");
     if (!adminData)
       return (
@@ -1464,9 +1465,12 @@ function App() {
     const isHeadAdmin = boot.user.role === "admin";
     const allTabs = [
       ["overview", "Overview"],
-      ["batches", "Batches"],
+      ["students", "Students"],
+      ["courses", "Courses"],
+      ["batches", "Batches / Groups"],
+      ["payments", "Fee Payment Updation"],
+      ["staff", "Creating Trainer & Admins"],
       ["settings", "Batch experience"],
-      ...(isHeadAdmin ? [["courses", "Courses"]] : []),
       ["automation", "Drive Sync & Inbox"],
       ["content", "Published Library"],
       ["schedule", "Live Sessions & Recordings"],
@@ -1474,11 +1478,6 @@ function App() {
       ["tests", "Assessments"],
       ["reports", "Results & Grading"],
       ["submissions", "Lab Reviews"],
-      ["students", "Students"],
-      ["staff", "Trainers & Admins"],
-      ["access", "Groups & Members"],
-      ["create_group", "Create Group"],
-      ...(isHeadAdmin ? [["payments", "Fees & Payments"]] : []),
       ["tickets", "Student Queries"],
       ["audit", "Activity Log"],
     ];
@@ -1487,16 +1486,16 @@ function App() {
       .filter(Boolean);
 
     const labels = {
-      batches: "Manage your batches",
+      batches: "Batches / Groups",
       invitations: "Welcome your next cohort",
       content: "Your teaching toolkit",
       tests: "Build meaningful assessments",
       submissions: "Help every student grow",
       tickets: "Conversations that matter",
-      payments: "Keep fees transparent",
+      payments: "Fee Payment Updation",
       students: "Students",
-      staff: "Trainers & Admins",
-      courses: "Build a reusable curriculum",
+      staff: "Creating Trainer & Admins",
+      courses: "Courses",
       reports: "Assessment Results, Diagnostics & Grading Center",
       audit: "Campus activity",
     };
@@ -1512,6 +1511,19 @@ function App() {
     }
     function edit(entity, item) {
       setModal({ type: "editor", entity, item });
+    }
+    function cloneCourse(courseItem) {
+      setModal({
+        type: "editor",
+        entity: "courses",
+        item: {
+          title: `${courseItem.title} (Copy)`,
+          description: courseItem.description,
+          syllabus: courseItem.syllabus,
+          currency: courseItem.currency,
+          fee: courseItem.fee,
+        },
+      });
     }
     function removeEntity(entity, itemId, labelText) {
       act(
@@ -1607,9 +1619,14 @@ function App() {
     };
 
     if (
-      ["settings", "schedule", "engine", "access", "create_group"].includes(
-        adminTab,
-      )
+      [
+        "batches",
+        "settings",
+        "schedule",
+        "engine",
+        "access",
+        "create_group",
+      ].includes(adminTab)
     )
       return (
         <>
@@ -1625,6 +1642,7 @@ function App() {
             }}
             edit={edit}
             onNavigateTab={setAdminTab}
+            onSelectBatch={(nextBatchId) => setBatchId(nextBatchId)}
           />
         </>
       );
@@ -1985,6 +2003,87 @@ function App() {
           })()
         ) : (
           <section className="panel table-panel">
+            {adminTab === "payments" && (
+              <div style={{ padding: "12px 16px" }}>
+                <h3>Student Fee Ledger</h3>
+                <p className="help-note">
+                  Every enrollment automatically inherits the tagged Course’s
+                  immutable fee. Record payments against any student enrollment
+                  below.
+                </p>
+                {a.enrollments.length ? (
+                  <div className="table-wrap" style={{ marginBottom: "18px" }}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Student</th>
+                          <th>Batch / Group</th>
+                          <th>Course</th>
+                          <th>Immutable Course Fee</th>
+                          <th>Amount Paid</th>
+                          <th>Remaining Balance</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {a.enrollments.map((enr) => {
+                          const bRow = a.batches.find(
+                            (b) => b.id === enr.batch_id,
+                          );
+                          const cRow = a.courses.find(
+                            (c) => c.id === bRow?.course_id,
+                          );
+                          const paidAmt = a.payments
+                            .filter((p) => p.enrollment_id === enr.id)
+                            .reduce((s, p) => s + p.amount, 0);
+                          const remAmt = Math.max(0, enr.fee - paidAmt);
+                          const cur = cRow?.currency || "INR";
+                          return (
+                            <tr key={enr.id}>
+                              <td>
+                                <b>{name(enr.user_id)}</b>
+                              </td>
+                              <td>{bRow?.name || enr.batch_id}</td>
+                              <td>{cRow?.title || "Unassigned"}</td>
+                              <td>
+                                <Badge tone="green">
+                                  {money(enr.fee, cur)} · Locked
+                                </Badge>
+                              </td>
+                              <td>{money(paidAmt, cur)}</td>
+                              <td>
+                                <Badge tone={remAmt > 0 ? "amber" : "green"}>
+                                  {money(remAmt, cur)}
+                                </Badge>
+                              </td>
+                              <td>
+                                {isHeadAdmin && remAmt > 0 && (
+                                  <button
+                                    type="button"
+                                    className="text-btn"
+                                    onClick={() =>
+                                      setModal({
+                                        type: "payment",
+                                        enrollment_id: enr.id,
+                                      })
+                                    }
+                                  >
+                                    Quick Record Payment
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="help-note">No student enrollments yet.</p>
+                )}
+                <h3>Recorded Payments History</h3>
+              </div>
+            )}
             {adminTab === "students" && (
               <div
                 className="row between wrap gap"
@@ -1998,6 +2097,18 @@ function App() {
                     value={studentSearch}
                     onChange={(e) => setStudentSearch(e.target.value)}
                   />
+                  <label className="row gap">
+                    <span>Status</span>
+                    <select
+                      aria-label="Filter students by status"
+                      value={studentStatusFilter}
+                      onChange={(e) => setStudentStatusFilter(e.target.value)}
+                    >
+                      <option value="active">Active Students</option>
+                      <option value="archived">Archived Students</option>
+                      <option value="all">All Students</option>
+                    </select>
+                  </label>
                   <label className="row gap">
                     <span>Batch</span>
                     <select
@@ -2015,13 +2126,13 @@ function App() {
                   </label>
                 </div>
                 <small className="muted">
-                  Create students here, then assign them to cohorts in{" "}
+                  Create students here, then add them to a cohort in{" "}
                   <button
                     type="button"
                     className="text-btn"
-                    onClick={() => setAdminTab("access")}
+                    onClick={() => setAdminTab("batches")}
                   >
-                    Groups &amp; Members
+                    Batches / Groups
                   </button>
                   .
                 </small>
@@ -2032,6 +2143,10 @@ function App() {
                 adminTab === "students"
                   ? (a.users || []).filter((u) => {
                       if (u.role !== "student") return false;
+                      if (studentStatusFilter === "active" && !u.active)
+                        return false;
+                      if (studentStatusFilter === "archived" && u.active)
+                        return false;
                       const q = studentSearch.trim().toLowerCase();
                       if (
                         q &&
@@ -2079,11 +2194,13 @@ function App() {
                         userGroupBatchIds.includes(userBatchFilter)
                       );
                     })
-                  : adminTab === "staff"
-                    ? (a.users || []).filter(
-                        (u) => u.role === "trainer" || u.role === "admin",
-                      )
-                    : a[adminTab] || [];
+                  : adminTab === "courses"
+                    ? (a.courses || []).filter((c) => c.id !== "unassigned")
+                    : adminTab === "staff"
+                      ? (a.users || []).filter(
+                          (u) => u.role === "trainer" || u.role === "admin",
+                        )
+                      : a[adminTab] || [];
               return tableRows.length ? (
                 <div className="table-wrap">
                   <table>
@@ -2099,7 +2216,14 @@ function App() {
                               "",
                             ]
                           : adminTab === "courses"
-                            ? ["Course", "Fee", "Currency", ""]
+                            ? [
+                                "Course Title",
+                                "Immutable Course Fee",
+                                "Currency",
+                                "Topics",
+                                "Tagged Batches",
+                                "",
+                              ]
                             : adminTab === "invitations"
                               ? ["Email", "Batch", "Role", "Agreed fee", ""]
                               : adminTab === "content"
@@ -2124,7 +2248,8 @@ function App() {
                                     ? [
                                         "Name",
                                         "Email",
-                                        "Batches & Groups",
+                                        "Phone",
+                                        "Enrolled Batches",
                                         "Status",
                                         "Joined",
                                         "",
@@ -2134,6 +2259,7 @@ function App() {
                                           "Name",
                                           "Email",
                                           "Role",
+                                          "Assigned Batches / Groups",
                                           "Status",
                                           "Joined",
                                           "",
@@ -2152,7 +2278,7 @@ function App() {
                                           : adminTab === "payments"
                                             ? [
                                                 "Student",
-                                                "Batch",
+                                                "Batch / Group",
                                                 "Amount",
                                                 "Reference",
                                                 "Date",
@@ -2191,15 +2317,6 @@ function App() {
                                 <div className="row gap wrap">
                                   <button
                                     className="text-btn"
-                                    onClick={() => {
-                                      setBatchId(v.id);
-                                      setAdminTab("access");
-                                    }}
-                                  >
-                                    Manage Group
-                                  </button>
-                                  <button
-                                    className="text-btn"
                                     onClick={() => edit("batches", v)}
                                   >
                                     Edit
@@ -2216,33 +2333,75 @@ function App() {
                               </td>
                             </>
                         ) : adminTab === "courses" ? (
-                          <>
-                            <td>
-                              <b>{v.title}</b>
-                            </td>
-                            <td>{money(v.fee, v.currency)}</td>
-                            <td>{v.currency}</td>
-                            <td>
-                              <div className="row gap">
-                                <button
-                                  className="text-btn"
-                                  onClick={() => edit("courses", v)}
-                                >
-                                  Edit
-                                </button>
-                                {isHeadAdmin && (
-                                  <button
-                                    className="text-btn"
-                                    onClick={() =>
-                                      removeEntity("courses", v.id, v.title)
-                                    }
-                                  >
-                                    Delete
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </>
+                          (() => {
+                            let topicCount = 0;
+                            try {
+                              topicCount = JSON.parse(v.syllabus || "[]").length;
+                            } catch {}
+                            const taggedBatches = (a.batches || []).filter(
+                              (b) => b.course_id === v.id,
+                            );
+                            return (
+                              <>
+                                <td>
+                                  <b>{v.title}</b>
+                                </td>
+                                <td>
+                                  <Badge tone="green">
+                                    {money(v.fee, v.currency)} · Locked
+                                  </Badge>
+                                </td>
+                                <td>{v.currency}</td>
+                                <td>{topicCount} topics</td>
+                                <td>
+                                  {taggedBatches.length ? (
+                                    <div className="row gap wrap">
+                                      {taggedBatches.map((tb) => (
+                                        <Badge key={tb.id} tone="blue">
+                                          {tb.name}
+                                        </Badge>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <small className="muted">None</small>
+                                  )}
+                                </td>
+                                <td>
+                                  <div className="row gap wrap">
+                                    <button
+                                      className="text-btn"
+                                      onClick={() => edit("courses", v)}
+                                    >
+                                      Edit Syllabus / Details
+                                    </button>
+                                    {isHeadAdmin && (
+                                      <button
+                                        className="text-btn"
+                                        onClick={() => cloneCourse(v)}
+                                      >
+                                        Clone Course
+                                      </button>
+                                    )}
+                                    {isHeadAdmin &&
+                                      taggedBatches.length === 0 && (
+                                        <button
+                                          className="text-btn"
+                                          onClick={() =>
+                                            removeEntity(
+                                              "courses",
+                                              v.id,
+                                              v.title,
+                                            )
+                                          }
+                                        >
+                                          Delete
+                                        </button>
+                                      )}
+                                  </div>
+                                </td>
+                              </>
+                            );
+                          })()
                         ) : adminTab === "invitations" ? (
                           <>
                             <td>{v.email}</td>
@@ -2353,20 +2512,6 @@ function App() {
                             const userBatches = a.enrollments
                               .filter((e) => e.user_id === v.id)
                               .map((e) => batchName(e.batch_id));
-                            const userEmail = String(v.email || "").toLowerCase();
-                            const userGroups = (a.group_members || [])
-                              .filter(
-                                (m) =>
-                                  String(m.email || "").toLowerCase() ===
-                                  userEmail,
-                              )
-                              .map(
-                                (m) =>
-                                  (a.access_groups || []).find(
-                                    (g) => g.id === m.group_id,
-                                  )?.name,
-                              )
-                              .filter(Boolean);
                             return (
                               <>
                                 <td>
@@ -2379,15 +2524,8 @@ function App() {
                                     <b>{v.name}</b> ↗
                                   </button>
                                 </td>
-                                <td>
-                                  {v.email}
-                                  {v.phone ? (
-                                    <>
-                                      <br />
-                                      <small className="muted">{v.phone}</small>
-                                    </>
-                                  ) : null}
-                                </td>
+                                <td>{v.email}</td>
+                                <td>{v.phone || "—"}</td>
                                 <td>
                                   <div className="row gap wrap">
                                     {userBatches.map((bn, idx) => (
@@ -2395,12 +2533,7 @@ function App() {
                                         {bn}
                                       </Badge>
                                     ))}
-                                    {userGroups.map((gn, idx) => (
-                                      <Badge key={"g-" + idx} tone="blue">
-                                        {gn}
-                                      </Badge>
-                                    ))}
-                                    {!userBatches.length && !userGroups.length && (
+                                    {!userBatches.length && (
                                       <small className="muted">
                                         Not assigned
                                       </small>
@@ -2409,7 +2542,7 @@ function App() {
                                 </td>
                                 <td>
                                   <Badge tone={v.active ? "green" : "amber"}>
-                                    {v.active ? "Active" : "Disabled"}
+                                    {v.active ? "Active" : "Archived"}
                                   </Badge>
                                 </td>
                                 <td>{date(v.created)}</td>
@@ -2424,23 +2557,45 @@ function App() {
                                       360° Profile
                                     </button>
                                     {isHeadAdmin && (
-                                      <button
-                                        className="text-btn"
-                                        onClick={() =>
-                                          act(
-                                            () =>
-                                              api("admin/access", {
-                                                user_id: v.id,
-                                                active: !v.active,
-                                              }),
-                                            v.active
-                                              ? `Disabled ${v.name}.`
-                                              : `Enabled ${v.name}.`,
-                                          )
-                                        }
-                                      >
-                                        {v.active ? "Disable" : "Enable"}
-                                      </button>
+                                      <>
+                                        <button
+                                          className="text-btn"
+                                          onClick={() =>
+                                            act(
+                                              () =>
+                                                api("admin/access", {
+                                                  user_id: v.id,
+                                                  active: !v.active,
+                                                }),
+                                              v.active
+                                                ? `Archived ${v.name}.`
+                                                : `Restored ${v.name}.`,
+                                            )
+                                          }
+                                        >
+                                          {v.active ? "Archive" : "Restore"}
+                                        </button>
+                                        <button
+                                          className="text-btn"
+                                          onClick={() => {
+                                            if (
+                                              typeof window !== "undefined" &&
+                                              window.confirm &&
+                                              !window.confirm(
+                                                "Permanently delete this student and all their records?",
+                                              )
+                                            )
+                                              return;
+                                            removeEntity(
+                                              "users",
+                                              v.id,
+                                              v.name,
+                                            );
+                                          }}
+                                        >
+                                          Delete Permanently
+                                        </button>
+                                      </>
                                     )}
                                   </div>
                                 </td>
@@ -2448,81 +2603,118 @@ function App() {
                             );
                           })()
                         ) : adminTab === "staff" ? (
-                          <>
-                            <td>
-                              <b>{v.name}</b>
-                            </td>
-                            <td>
-                              {v.email}
-                              {v.phone ? (
-                                <>
-                                  <br />
-                                  <small className="muted">{v.phone}</small>
-                                </>
-                              ) : null}
-                            </td>
-                            <td>
-                              <Badge
-                                tone={v.role === "admin" ? "blue" : "purple"}
-                              >
-                                {v.role === "admin"
-                                  ? "Head / Admin"
-                                  : "Trainer / Instructor"}
-                              </Badge>
-                            </td>
-                            <td>
-                              <Badge tone={v.active ? "green" : "amber"}>
-                                {v.active ? "Active" : "Disabled"}
-                              </Badge>
-                            </td>
-                            <td>{date(v.created)}</td>
-                            <td>
-                              {isHeadAdmin && (
-                                <div className="row gap wrap">
-                                  {v.id !== boot.user.id && (
-                                    <button
-                                      className="text-btn"
-                                      onClick={() =>
-                                        setModal({ type: "role", item: v })
-                                      }
-                                    >
-                                      Change Role
-                                    </button>
-                                  )}
-                                  <button
-                                    className="text-btn"
-                                    onClick={() =>
-                                      setModal({
-                                        type: "reset_password",
-                                        item: v,
-                                      })
+                          (() => {
+                            const assignedBatches = (a.batches || []).filter(
+                              (b) => {
+                                try {
+                                  const cfg = JSON.parse(b.config || "{}");
+                                  return (
+                                    cfg.trainer_id === v.id ||
+                                    (Array.isArray(cfg.trainer_ids) &&
+                                      cfg.trainer_ids.includes(v.id))
+                                  );
+                                } catch {
+                                  return false;
+                                }
+                              },
+                            );
+                            return (
+                              <>
+                                <td>
+                                  <b>{v.name}</b>
+                                </td>
+                                <td>
+                                  {v.email}
+                                  {v.phone ? (
+                                    <>
+                                      <br />
+                                      <small className="muted">{v.phone}</small>
+                                    </>
+                                  ) : null}
+                                </td>
+                                <td>
+                                  <Badge
+                                    tone={
+                                      v.role === "admin" ? "blue" : "purple"
                                     }
                                   >
-                                    Reset Password
-                                  </button>
-                                  {v.id !== boot.user.id && (
-                                    <button
-                                      className="text-btn"
-                                      onClick={() =>
-                                        act(
-                                          () =>
-                                            api("admin/access", {
-                                              user_id: v.id,
-                                              active: !v.active,
-                                            }),
-                                          v.active
-                                            ? `Disabled ${v.name}.`
-                                            : `Enabled ${v.name}.`,
-                                        )
-                                      }
-                                    >
-                                      {v.active ? "Disable" : "Enable"}
-                                    </button>
+                                    {v.role === "admin"
+                                      ? "Head / Admin"
+                                      : "Trainer / Instructor"}
+                                  </Badge>
+                                </td>
+                                <td>
+                                  {v.role === "admin" ? (
+                                    <Badge tone="blue">All Batches</Badge>
+                                  ) : assignedBatches.length ? (
+                                    <div className="row gap wrap">
+                                      {assignedBatches.map((ab) => (
+                                        <Badge key={ab.id} tone="purple">
+                                          {ab.name}
+                                        </Badge>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <small className="muted">
+                                      No batch assigned
+                                    </small>
                                   )}
-                                </div>
-                              )}
-                            </td>
-                          </>
+                                </td>
+                                <td>
+                                  <Badge tone={v.active ? "green" : "amber"}>
+                                    {v.active ? "Active" : "Archived"}
+                                  </Badge>
+                                </td>
+                                <td>{date(v.created)}</td>
+                                <td>
+                                  {isHeadAdmin && (
+                                    <div className="row gap wrap">
+                                      {v.id !== boot.user.id && (
+                                        <button
+                                          className="text-btn"
+                                          onClick={() =>
+                                            setModal({ type: "role", item: v })
+                                          }
+                                        >
+                                          Change Role
+                                        </button>
+                                      )}
+                                      <button
+                                        className="text-btn"
+                                        onClick={() =>
+                                          setModal({
+                                            type: "reset_password",
+                                            item: v,
+                                          })
+                                        }
+                                      >
+                                        Reset Password
+                                      </button>
+                                      {v.id !== boot.user.id && (
+                                        <button
+                                          className="text-btn"
+                                          onClick={() =>
+                                            act(
+                                              () =>
+                                                api("admin/access", {
+                                                  user_id: v.id,
+                                                  active: !v.active,
+                                                }),
+                                              v.active
+                                                ? `Archived ${v.name}.`
+                                                : `Enabled ${v.name}.`,
+                                            )
+                                          }
+                                        >
+                                          {v.active ? "Archive" : "Enable"}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </>
+                            );
+                          })()
                         ) : adminTab === "submissions" ? (
                           <>
                             <td>{name(v.user_id)}</td>
@@ -2882,7 +3074,7 @@ function App() {
                   : "Let’s make today a step forward."}
               </span>
             </div>
-            {boot.batches.length > 0 && (
+            {!adminMode && boot.batches.length > 0 && (
               <label className="batch-select">
                 <Layers size={15} />
                 <select
@@ -3116,6 +3308,7 @@ function App() {
           ) : modal.type === "payment" ? (
             <PaymentForm
               data={adminData}
+              initialEnrollmentId={modal.enrollment_id}
               save={async (values) => {
                 if (
                   await act(
@@ -4385,10 +4578,16 @@ function Editor({ entity, item, data, user, save }) {
       return val;
     }),
     [saving, setSaving] = useState(false);
-  const courseOpts = data.courses.map((c) => [c.id, c.title]),
+  const courseOpts = [
+      ["unassigned", "Unassigned (Tag course later)"],
+      ...data.courses
+        .filter((c) => c.id !== "unassigned")
+        .map((c) => [c.id, c.title]),
+    ],
     batchOpts = data.batches
       .filter((b) => !v.course_id || b.course_id === v.course_id)
       .map((b) => [b.id, b.name]);
+  const isEditingExistingCourse = entity === "courses" && Boolean(item?.id);
   const field = (
     key,
     label,
@@ -4396,12 +4595,14 @@ function Editor({ entity, item, data, user, save }) {
     options = null,
     help = null,
     optional = false,
+    disabled = false,
   ) => (
     <label key={key}>
       {label}
       {options ? (
         <select
           required={!optional}
+          disabled={disabled}
           value={v[key] ?? ""}
           onChange={(e) =>
             setV({
@@ -4420,6 +4621,7 @@ function Editor({ entity, item, data, user, save }) {
       ) : type === "textarea" ? (
         <textarea
           required={!optional}
+          disabled={disabled}
           rows={key === "questions" || key === "syllabus" ? 12 : 5}
           className={
             key === "questions" || key === "syllabus" ? "code-editor" : ""
@@ -4430,6 +4632,7 @@ function Editor({ entity, item, data, user, save }) {
       ) : (
         <input
           required={!optional}
+          disabled={disabled}
           type={type}
           min={type === "number" ? 0 : undefined}
           step={key === "fee" ? "0.01" : undefined}
@@ -4463,13 +4666,27 @@ function Editor({ entity, item, data, user, save }) {
         <>
           {field("title", "Course title")}
           {field("description", "Description", "textarea")}
-          {field("fee", "Default fee (major currency units)", "number")}
+          {field(
+            "fee",
+            isEditingExistingCourse
+              ? "Immutable course fee (Locked)"
+              : "Course fee (major currency units — locked forever after creation)",
+            "number",
+            null,
+            isEditingExistingCourse
+              ? "Course fee is immutable after creation. Use Clone Course to create a course with a new fee."
+              : "Once saved, this course fee cannot be modified.",
+            false,
+            isEditingExistingCourse,
+          )}
           {field(
             "currency",
             "Currency code",
             "text",
             null,
             "Use a three-letter code, such as INR or USD.",
+            false,
+            isEditingExistingCourse,
           )}
           <SyllabusBuilder
             value={v.syllabus}
@@ -4647,7 +4864,7 @@ function Editor({ entity, item, data, user, save }) {
   );
 }
 
-function PaymentForm({ data, save }) {
+function PaymentForm({ data, initialEnrollmentId, save }) {
   const options = data.enrollments.map((e) => ({
     value: e.id,
     label: `${data.users.find((u) => u.id === e.user_id)?.name} · ${data.batches.find((b) => b.id === e.batch_id)?.name} · fee ${e.fee / 100}`,
@@ -4659,6 +4876,10 @@ function PaymentForm({ data, save }) {
         provider reference to prevent duplicates.
       </p>
       <SimpleForm
+        initial={{
+          enrollment_id: initialEnrollmentId || options[0]?.value || "",
+          paid_at: new Date().toISOString().slice(0, 10),
+        }}
         fields={[
           ["enrollment_id", "Student enrollment", "select", options],
           ["amount", "Amount (major currency units)", "number"],

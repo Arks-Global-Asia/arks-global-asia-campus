@@ -1148,8 +1148,26 @@ test("POST /api/admin/users enforces RBAC, creates student/trainer/admin with op
   );
 });
 
-test("POST /api/admin/group-members adds already-created users to a Batch Group, auto-enrolls them, removes members, and blocks students", async () => {
+test("POST /api/admin/group-members adds already-created users to a Batch Group, auto-enrolls them with the tagged course's immutable fee, removes members, and blocks students", async () => {
   const { env, call } = await campus();
+
+  // Create a course with an immutable fee of 250000 and tag it to a new batch
+  const paidCourse = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      title: "Production DevOps & Kubernetes",
+      description: "Full DevOps curriculum",
+      fee: 250000,
+      currency: "INR",
+      syllabus: JSON.stringify([{ title: "K8s", detail: "Pods & Services" }]),
+    },
+  });
+  assert.equal(paidCourse.status, 200);
+  await env.DB.prepare("DELETE FROM enrollments WHERE batch_id='sandbox'").run();
+  await call(owner, "admin/batch-course", {
+    batch_id: "sandbox",
+    course_id: paidCourse.data.id,
+  });
 
   // Create two students first
   const s1 = await call(owner, "admin/users", {
@@ -1174,12 +1192,11 @@ test("POST /api/admin/group-members adds already-created users to a Batch Group,
   assert.equal(grp.status, 200);
   const groupId = grp.data.id;
 
-  // Add both already-created students by user_ids
+  // Add both already-created students by user_ids (fee is strictly derived from tagged course)
   const addRes = await call(owner, "admin/group-members", {
     group_id: groupId,
     action: "add",
     user_ids: [s1.data.id, s2.data.id],
-    fee: 250000,
   });
   assert.equal(addRes.status, 200);
   assert.equal(addRes.data.ok, true);
@@ -1255,8 +1272,24 @@ test("POST /api/admin/group-members adds already-created users to a Batch Group,
   );
 });
 
-test("POST /api/admin/group-members creates new_students as student role and enrolls them atomically", async () => {
+test("POST /api/admin/group-members creates new_students as student role and enrolls them atomically with the batch course's immutable fee", async () => {
   const { env, call } = await campus();
+
+  const paidCourse = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      title: "Cloud Native Bootcamp",
+      description: "Cloud Native",
+      fee: 300000,
+      currency: "INR",
+      syllabus: JSON.stringify([{ title: "Cloud", detail: "VPC & IAM" }]),
+    },
+  });
+  await env.DB.prepare("DELETE FROM enrollments WHERE batch_id='sandbox'").run();
+  await call(owner, "admin/batch-course", {
+    batch_id: "sandbox",
+    course_id: paidCourse.data.id,
+  });
 
   const grp = await call(owner, "admin/group", {
     batch_id: "sandbox",
@@ -1270,7 +1303,6 @@ test("POST /api/admin/group-members creates new_students as student role and enr
   const res = await call(owner, "admin/group-members", {
     group_id: groupId,
     action: "add",
-    fee: 300000,
     new_students: [
       {
         name: "Priya Nair",
@@ -1330,8 +1362,24 @@ test("POST /api/admin/group-members creates new_students as student role and enr
   assert.ok(inv, "Expected invitation row for Priya");
 });
 
-test("POST /api/admin/group creates a new group with existing user_ids, new_students, and members in one atomic call", async () => {
+test("POST /api/admin/group creates a new group with existing user_ids, new_students, and members in one atomic call using the batch course's immutable fee", async () => {
   const { env, call } = await campus();
+
+  const paidCourse = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      title: "Platform Engineering Bootcamp",
+      description: "Platform Engineering",
+      fee: 450000,
+      currency: "INR",
+      syllabus: JSON.stringify([{ title: "Platform", detail: "IDP & GitOps" }]),
+    },
+  });
+  await env.DB.prepare("DELETE FROM enrollments WHERE batch_id='sandbox'").run();
+  await call(owner, "admin/batch-course", {
+    batch_id: "sandbox",
+    course_id: paidCourse.data.id,
+  });
 
   const existing = await call(owner, "admin/users", {
     name: "Existing Student",
@@ -1343,7 +1391,6 @@ test("POST /api/admin/group creates a new group with existing user_ids, new_stud
   const grp = await call(owner, "admin/group", {
     batch_id: "sandbox",
     name: "All-in-One Cohort",
-    fee: 450000,
     user_ids: [existing.data.id],
     new_students: [
       {
@@ -1405,10 +1452,10 @@ test("POST /api/admin/group creates a new group with existing user_ids, new_stud
   assert.ok(invInvited, "Expected invitation row for invited.only@arks.test");
 });
 
-test("POST /api/admin/batch-course and /api/admin/save on batches allow assigning or changing a batch course at any time", async () => {
+test("5-Tab Central Management rules: Course fee immutability, permanent user deletion, optional course at batch creation, course lock after enrollment, trainer assignment & isolation", async () => {
   const { env, call } = await campus();
 
-  // Create a second course
+  // 1. Course creation & strict fee/currency immutability on update
   const c2 = await call(owner, "admin/save", {
     entity: "courses",
     values: {
@@ -1424,63 +1471,200 @@ test("POST /api/admin/batch-course and /api/admin/save on batches allow assignin
   assert.equal(c2.status, 200);
   const newCourseId = c2.data.id;
 
-  // Assign new course via POST /api/admin/batch-course
-  const assignRes = await call(owner, "admin/batch-course", {
-    batch_id: "sandbox",
-    course_id: newCourseId,
+  // Updating title/syllabus with the SAME fee succeeds
+  const sameFeeUpdate = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      id: newCourseId,
+      title: "Azure Cloud Engineering & Kubernetes (Updated Syllabus)",
+      description: "Updated description.",
+      fee: 450000,
+      currency: "INR",
+      syllabus: JSON.stringify([
+        { title: "Azure Foundations", detail: "VNets, IAM, and ARM/Bicep" },
+        { title: "AKS Production", detail: "Ingress, Helm, and GitOps" },
+      ]),
+    },
   });
-  assert.equal(assignRes.status, 200);
-  assert.equal(assignRes.data.ok, true);
-  assert.equal(assignRes.data.batch_id, "sandbox");
-  assert.equal(assignRes.data.course_id, newCourseId);
-  assert.equal(assignRes.data.message, "Course assigned to batch.");
+  assert.equal(sameFeeUpdate.status, 200);
 
-  const batchRow1 = await env.DB.prepare(
-    "SELECT course_id FROM batches WHERE id='sandbox'",
-  ).first();
-  assert.equal(batchRow1.course_id, newCourseId);
-
-  const auditRow = await env.DB.prepare(
-    "SELECT * FROM audit WHERE action='assign_course:batch' AND entity='sandbox'",
-  ).first();
-  assert.ok(auditRow, "Expected assign_course:batch audit log entry");
-
-  // Invalid batch or course returns 400
-  const invalidRes = await call(owner, "admin/batch-course", {
-    batch_id: "sandbox",
-    course_id: "non-existent-course",
+  // Attempting to modify course fee fails with 400
+  const feeChangeAttempt = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      id: newCourseId,
+      title: "Azure Cloud Engineering & Kubernetes",
+      description: "Try changing fee",
+      fee: 500000,
+      currency: "INR",
+      syllabus: JSON.stringify([
+        { title: "Azure Foundations", detail: "VNets, IAM, and ARM/Bicep" },
+      ]),
+    },
   });
-  assert.equal(invalidRes.status, 400);
-  assert.equal(invalidRes.data.error, "Choose a valid batch and course.");
+  assert.equal(feeChangeAttempt.status, 400);
+  assert.match(feeChangeAttempt.data.error, /Course fee is immutable after creation/);
 
-  // Student is blocked (403)
-  assert.equal(
-    (
-      await call(student, "admin/batch-course", {
-        batch_id: "sandbox",
-        course_id: "devops",
-      })
-    ).status,
-    403,
-  );
+  // Attempting to modify currency fails with 400
+  const curChangeAttempt = await call(owner, "admin/save", {
+    entity: "courses",
+    values: {
+      id: newCourseId,
+      title: "Azure Cloud Engineering & Kubernetes",
+      description: "Try changing currency",
+      fee: 450000,
+      currency: "USD",
+      syllabus: JSON.stringify([
+        { title: "Azure Foundations", detail: "VNets, IAM, and ARM/Bicep" },
+      ]),
+    },
+  });
+  assert.equal(curChangeAttempt.status, 400);
+  assert.match(curChangeAttempt.data.error, /Course currency is immutable after creation/);
 
-  // Also verify /api/admin/save on batches allows changing course_id back to devops
-  const saveBatchRes = await call(owner, "admin/save", {
+  // 2. Create Batch / Group without a course (defaults to 'unassigned'), then tag course, then enroll student -> locks course
+  const unassignedBatch = await call(owner, "admin/save", {
     entity: "batches",
     values: {
-      id: "sandbox",
-      course_id: "devops",
-      name: "DevOps Foundations — Active Cohort",
-      start_date: "2026-11-01",
-      end_date: "2027-02-01",
+      name: "Morning Cohort — Pending Course",
+      start_date: "2026-12-01",
+      end_date: "2027-03-01",
       timezone: "Asia/Kolkata",
-      covered: 2,
+      course_id: "",
+      covered: 1,
       status: "active",
     },
   });
-  assert.equal(saveBatchRes.status, 200);
-  const batchRow2 = await env.DB.prepare(
-    "SELECT course_id FROM batches WHERE id='sandbox'",
-  ).first();
-  assert.equal(batchRow2.course_id, "devops");
+  assert.equal(unassignedBatch.status, 200);
+  const bId = unassignedBatch.data.id;
+  const bRow0 = await env.DB.prepare("SELECT course_id FROM batches WHERE id=?").bind(bId).first();
+  assert.equal(bRow0.course_id, "unassigned");
+
+  // Tag course to unassigned batch via POST /api/admin/batch-course
+  const tagRes = await call(owner, "admin/batch-course", {
+    batch_id: bId,
+    course_id: newCourseId,
+  });
+  assert.equal(tagRes.status, 200);
+  assert.equal(tagRes.data.course_id, newCourseId);
+  assert.equal(tagRes.data.fee, 450000);
+
+  // Enroll a student via POST /api/admin/group-members passing batch_id directly (Unified Batch / Group)
+  const stu = await call(owner, "admin/users", {
+    name: "Ananya Rao",
+    email: "ananya.rao@arks.test",
+    role: "student",
+  });
+  assert.equal(stu.status, 200);
+
+  const addStuRes = await call(owner, "admin/group-members", {
+    batch_id: bId,
+    action: "add",
+    user_ids: [stu.data.id],
+  });
+  assert.equal(addStuRes.status, 200);
+
+  // Verify student automatically inherited the tagged course's immutable fee (450000)
+  const stuEnr = await env.DB.prepare(
+    "SELECT * FROM enrollments WHERE user_id=? AND batch_id=?",
+  )
+    .bind(stu.data.id, bId)
+    .first();
+  assert.ok(stuEnr);
+  assert.equal(stuEnr.fee, 450000);
+
+  // Attempting to change the batch's course to 'devops' while a student is enrolled fails with 400
+  const lockedCourseRes = await call(owner, "admin/batch-course", {
+    batch_id: bId,
+    course_id: "devops",
+  });
+  assert.equal(lockedCourseRes.status, 400);
+  assert.match(lockedCourseRes.data.error, /Course is locked because students are already enrolled/);
+
+  // 3. Assign Trainer to batch & verify Trainer Isolation
+  const trA = await call(owner, "admin/users", {
+    name: "Trainer Alpha",
+    email: "trainer.alpha@arks.test",
+    role: "trainer",
+  });
+  const trB = await call(owner, "admin/users", {
+    name: "Trainer Beta",
+    email: "trainer.beta@arks.test",
+    role: "trainer",
+  });
+  assert.equal(trA.status, 200);
+  assert.equal(trB.status, 200);
+
+  // Assign Trainer Alpha to bId and Trainer Beta to sandbox
+  const assignTrA = await call(owner, "admin/batch-trainer", {
+    batch_id: bId,
+    trainer_id: trA.data.id,
+    drive_folder: "Alpha Cohort Drive Folder",
+  });
+  assert.equal(assignTrA.status, 200);
+
+  const assignTrB = await call(owner, "admin/batch-trainer", {
+    batch_id: "sandbox",
+    trainer_id: trB.data.id,
+  });
+  assert.equal(assignTrB.status, 200);
+
+  const actorA = { id: trA.data.id, email: "trainer.alpha@arks.test" };
+  const actorB = { id: trB.data.id, email: "trainer.beta@arks.test" };
+
+  // Trainer Alpha only sees bId in /api/bootstrap and /api/admin/data
+  const bootA = await call(actorA, "bootstrap");
+  assert.equal(bootA.status, 200);
+  assert.deepEqual(
+    bootA.data.batches.map((b) => b.id),
+    [bId],
+  );
+  const adminDataA = await call(actorA, "admin/data");
+  assert.equal(adminDataA.status, 200);
+  assert.deepEqual(
+    adminDataA.data.batches.map((b) => b.id),
+    [bId],
+  );
+
+  // Trainer Alpha gets 403 when trying to manage Trainer Beta's batch ('sandbox')
+  const crossBatchAttempt = await call(actorA, "admin/group-members", {
+    batch_id: "sandbox",
+    action: "add",
+    user_ids: [stu.data.id],
+  });
+  assert.equal(crossBatchAttempt.status, 403);
+  assert.match(crossBatchAttempt.data.error, /not assigned as trainer/);
+
+  // Trainer Beta only sees 'sandbox'
+  const bootB = await call(actorB, "bootstrap");
+  assert.deepEqual(
+    bootB.data.batches.map((b) => b.id),
+    ["sandbox"],
+  );
+
+  // 4. Permanent user deletion (POST /api/admin/delete with entity: "users")
+  // Self/owner deletion blocked
+  assert.equal(
+    (await call(owner, "admin/delete", { entity: "users", id: owner.id })).status,
+    400,
+  );
+  // Trainer blocked from deleting users
+  assert.equal(
+    (await call(actorA, "admin/delete", { entity: "users", id: stu.data.id })).status,
+    403,
+  );
+  // Head/Admin permanently deletes student and all dependent records
+  const delStuRes = await call(owner, "admin/delete", {
+    entity: "users",
+    id: stu.data.id,
+  });
+  assert.equal(delStuRes.status, 200);
+  assert.equal(
+    await env.DB.prepare("SELECT id FROM users WHERE id=?").bind(stu.data.id).first(),
+    null,
+  );
+  assert.equal(
+    await env.DB.prepare("SELECT id FROM enrollments WHERE user_id=?").bind(stu.data.id).first(),
+    null,
+  );
 });

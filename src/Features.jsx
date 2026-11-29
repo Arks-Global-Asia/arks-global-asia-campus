@@ -408,6 +408,7 @@ export function AdminTools({
   refresh,
   edit,
   onNavigateTab,
+  onSelectBatch,
 }) {
   const [features, setFeatures] = useState(null),
     [notice, setNotice] = useState(""),
@@ -442,11 +443,12 @@ export function AdminTools({
         <h2>
           {
             {
+              batches: "Batches / Groups — Unified Cohort Hub",
               settings: "Batch experience & roadmap",
               schedule: "Live session planner & recordings",
               engine: "AI Assessment Studio & 9:00 AM IST Scheduler",
-              access: "Groups & Members",
-              create_group: "Create Group",
+              access: "Batches / Groups",
+              create_group: "Create Batch / Group",
             }[tab]
           }
         </h2>
@@ -456,7 +458,19 @@ export function AdminTools({
           {notice}
         </p>
       )}
-      {!batch ? (
+      {tab === "batches" ? (
+        <UnifiedBatchesGroups
+          batch={batch}
+          data={data}
+          user={user}
+          save={save}
+          pending={pending}
+          features={features}
+          edit={edit}
+          onNavigateTab={onNavigateTab}
+          onSelectBatch={onSelectBatch}
+        />
+      ) : !batch ? (
         <p>Create a batch first.</p>
       ) : (
         <>
@@ -2247,6 +2261,796 @@ function CreateGroup({
           Assign Course to Batch
         </button>
       </form>
+    </>
+  );
+}
+
+const fmtMoney = (n, c = "INR") =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: c || "INR",
+    maximumFractionDigits: 0,
+  }).format((Number(n) || 0) / 100);
+
+function UnifiedBatchesGroups({
+  batch,
+  data,
+  user,
+  save,
+  pending,
+  features,
+  edit,
+  onNavigateTab,
+  onSelectBatch,
+}) {
+  const isHeadAdmin = user?.role === "admin";
+  const allBatches = data.batches || [];
+  const allCourses = (data.courses || []).filter((c) => c.id !== "unassigned");
+  const allStaff = (data.users || []).filter(
+    (u) => u.role === "trainer" || u.role === "admin",
+  );
+  const allStudents = (data.users || []).filter(
+    (u) => u.role === "student" && u.active !== 0,
+  );
+  const [selectedBatchId, setSelectedBatchId] = useState(
+    () => batch?.id || allBatches[0]?.id || "",
+  );
+  const [showCreateForm, setShowCreateForm] = useState(false);
+
+  // Create Batch / Group inline form state
+  const [newName, setNewName] = useState("");
+  const [newStart, setNewStart] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [newEnd, setNewEnd] = useState(() =>
+    new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10),
+  );
+  const [newTimezone, setNewTimezone] = useState("Asia/Kolkata");
+  const [newCourseId, setNewCourseId] = useState("unassigned");
+  const [newTrainerId, setNewTrainerId] = useState("");
+  const [newDriveFolder, setNewDriveFolder] = useState("");
+
+  useEffect(() => {
+    if (batch?.id && allBatches.some((b) => b.id === batch.id)) {
+      setSelectedBatchId(batch.id);
+    } else if (
+      !selectedBatchId ||
+      !allBatches.some((b) => b.id === selectedBatchId)
+    ) {
+      setSelectedBatchId(allBatches[0]?.id || "");
+    }
+  }, [batch?.id, allBatches.length]);
+
+  const currentBatch =
+    allBatches.find((b) => b.id === selectedBatchId) || allBatches[0] || null;
+  const currentCfg = (() => {
+    try {
+      return JSON.parse(currentBatch?.config || "{}");
+    } catch {
+      return {};
+    }
+  })();
+
+  const taggedCourse =
+    currentBatch?.course_id && currentBatch.course_id !== "unassigned"
+      ? allCourses.find((c) => c.id === currentBatch.course_id) || null
+      : null;
+
+  const batchEnrollments = currentBatch
+    ? (data.enrollments || []).filter((e) => e.batch_id === currentBatch.id)
+    : [];
+  const isCourseLocked =
+    Boolean(taggedCourse) && batchEnrollments.length > 0;
+
+  const [coursePickId, setCoursePickId] = useState(
+    () => currentBatch?.course_id || allCourses[0]?.id || "unassigned",
+  );
+  const [trainerPickId, setTrainerPickId] = useState(
+    () => currentCfg.trainer_id || "",
+  );
+  const currentSource = currentBatch
+    ? (data.automation_sources || []).find(
+        (s) => s.batch_id === currentBatch.id,
+      )
+    : null;
+  const [driveInput, setDriveInput] = useState(
+    () => currentSource?.folder_input || "",
+  );
+  const [studentSearch, setStudentSearch] = useState("");
+  const [selectedUserIds, setSelectedUserIds] = useState([]);
+
+  useEffect(() => {
+    setCoursePickId(
+      currentBatch?.course_id && currentBatch.course_id !== "unassigned"
+        ? currentBatch.course_id
+        : allCourses[0]?.id || "unassigned",
+    );
+    let cfg = {};
+    try {
+      cfg = JSON.parse(currentBatch?.config || "{}");
+    } catch {}
+    setTrainerPickId(cfg.trainer_id || "");
+    const src = (data.automation_sources || []).find(
+      (s) => s.batch_id === currentBatch?.id,
+    );
+    setDriveInput(src?.folder_input || "");
+    setSelectedUserIds([]);
+  }, [
+    currentBatch?.id,
+    currentBatch?.course_id,
+    currentBatch?.config,
+    currentSource?.folder_input,
+    allCourses.length,
+  ]);
+
+  const enrolledUserIds = new Set(batchEnrollments.map((e) => e.user_id));
+  const sq = studentSearch.trim().toLowerCase();
+  const filteredStudents = allStudents.filter(
+    (u) =>
+      !sq ||
+      String(u.name || "")
+        .toLowerCase()
+        .includes(sq) ||
+      String(u.email || "")
+        .toLowerCase()
+        .includes(sq),
+  );
+  const availableStudents = filteredStudents.filter(
+    (u) => !enrolledUserIds.has(u.id),
+  );
+
+  function selectBatch(bId) {
+    setSelectedBatchId(bId);
+    onSelectBatch?.(bId);
+  }
+
+  return (
+    <>
+      <section className="panel">
+        <div className="row between wrap gap">
+          <div>
+            <h3>All Batches / Groups ({allBatches.length})</h3>
+            <p className="help-note">
+              Each Batch / Group unifies its tagged Course, immutable Fee,
+              assigned Trainer, Google Drive folder, and enrolled Students in
+              one place.
+            </p>
+          </div>
+          <div className="row gap wrap">
+            {isHeadAdmin && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => setShowCreateForm(!showCreateForm)}
+              >
+                {showCreateForm ? "Close Form" : "+ Create Batch / Group"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showCreateForm && (
+          <form
+            className="panel form"
+            style={{ marginTop: "14px" }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newName.trim()) return;
+              const res = await save("admin/save", {
+                entity: "batches",
+                values: {
+                  name: newName.trim(),
+                  start_date: newStart,
+                  end_date: newEnd,
+                  timezone: newTimezone || "Asia/Kolkata",
+                  course_id: newCourseId || "unassigned",
+                  trainer_id: newTrainerId || "",
+                  drive_folder: newDriveFolder.trim(),
+                  covered: 0,
+                  status: "active",
+                },
+              });
+              if (res?.id) {
+                setNewName("");
+                setNewDriveFolder("");
+                setShowCreateForm(false);
+                selectBatch(res.id);
+              }
+            }}
+          >
+            <h4>Create New Batch / Group</h4>
+            <div className="two-col">
+              <Field
+                label="Batch / Group Name"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="e.g., DevOps Morning Cohort A"
+                required
+              />
+              <Field
+                label="Course (optional — can be tagged later)"
+                children={
+                  <select
+                    value={newCourseId}
+                    onChange={(e) => setNewCourseId(e.target.value)}
+                  >
+                    <option value="unassigned">
+                      Tag course below (Unassigned)
+                    </option>
+                    {allCourses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title} ({fmtMoney(c.fee, c.currency)}Locked)
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
+              <Field
+                label="Start Date"
+                type="date"
+                value={newStart}
+                onChange={(e) => setNewStart(e.target.value)}
+                required
+              />
+              <Field
+                label="End Date"
+                type="date"
+                value={newEnd}
+                onChange={(e) => setNewEnd(e.target.value)}
+                required
+              />
+              <Field
+                label="Timezone"
+                value={newTimezone}
+                onChange={(e) => setNewTimezone(e.target.value)}
+                required
+              />
+              <Field
+                label="Assigned Trainer (optional)"
+                children={
+                  <select
+                    value={newTrainerId}
+                    onChange={(e) => setNewTrainerId(e.target.value)}
+                  >
+                    <option value="">Unassigned (All Trainers / Admin)</option>
+                    {allStaff.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.role})
+                      </option>
+                    ))}
+                  </select>
+                }
+              />
+            </div>
+            <Field
+              label="Google Drive Folder Name or Link (optional)"
+              value={newDriveFolder}
+              onChange={(e) => setNewDriveFolder(e.target.value)}
+              placeholder="https://drive.google.com/drive/folders/... or exact folder name"
+            />
+            <div className="row gap">
+              <button className="button" disabled={pending || !newName.trim()}>
+                Save Batch / Group
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => setShowCreateForm(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        {allBatches.length > 0 && (
+          <div className="table-wrap" style={{ marginTop: "12px" }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Batch / Group</th>
+                  <th>Tagged Course &amp; Immutable Fee</th>
+                  <th>Assigned Trainer</th>
+                  <th>Drive Folder</th>
+                  <th>Enrolled Students</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allBatches.map((b) => {
+                  const bCourse =
+                    b.course_id && b.course_id !== "unassigned"
+                      ? allCourses.find((c) => c.id === b.course_id)
+                      : null;
+                  let bCfg = {};
+                  try {
+                    bCfg = JSON.parse(b.config || "{}");
+                  } catch {}
+                  const bTrainer = allStaff.find(
+                    (t) => t.id === bCfg.trainer_id,
+                  );
+                  const bSource = (data.automation_sources || []).find(
+                    (s) => s.batch_id === b.id,
+                  );
+                  const bEnrolledCount = (data.enrollments || []).filter(
+                    (e) => e.batch_id === b.id,
+                  ).length;
+                  const isSelected = currentBatch?.id === b.id;
+                  return (
+                    <tr
+                      key={b.id}
+                      style={
+                        isSelected
+                          ? { background: "rgba(37, 99, 235, 0.06)" }
+                          : undefined
+                      }
+                    >
+                      <td>
+                        <button
+                          type="button"
+                          className="text-btn"
+                          onClick={() => selectBatch(b.id)}
+                        >
+                          <b>{b.name}</b>
+                        </button>
+                        <br />
+                        <small className="muted">
+                          {b.start_date} to {b.end_date}
+                        </small>
+                      </td>
+                      <td>
+                        {bCourse ? (
+                          <>
+                            <b>{bCourse.title}</b>
+                            <br />
+                            <span className="badge green">
+                              {fmtMoney(bCourse.fee, bCourse.currency)} · Locked
+                            </span>
+                          </>
+                        ) : (
+                          <span className="badge amber">
+                            Unassigned (Tag a course)
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        {bTrainer ? (
+                          <span className="badge purple">{bTrainer.name}</span>
+                        ) : (
+                          <small className="muted">Not assigned</small>
+                        )}
+                      </td>
+                      <td>
+                        {bSource?.folder_input ? (
+                          <span className="badge blue">
+                            {bSource.folder_name || bSource.folder_input}
+                          </span>
+                        ) : (
+                          <small className="muted">No folder connected</small>
+                        )}
+                      </td>
+                      <td>
+                        <b>{bEnrolledCount}</b>{" "}
+                        {bEnrolledCount === 1 ? "student" : "students"}
+                      </td>
+                      <td>
+                        <div className="row gap wrap">
+                          <button
+                            type="button"
+                            className={
+                              isSelected ? "button" : "button secondary"
+                            }
+                            onClick={() => selectBatch(b.id)}
+                          >
+                            {isSelected ? "Managing" : "Manage Cohort"}
+                          </button>
+                          <button
+                            type="button"
+                            className="text-btn"
+                            onClick={() => edit("batches", b)}
+                          >
+                            Edit Dates
+                          </button>
+                          {isHeadAdmin && bEnrolledCount === 0 && (
+                            <button
+                              type="button"
+                              className="text-btn"
+                              onClick={() =>
+                                save("admin/delete", {
+                                  entity: "batches",
+                                  id: b.id,
+                                })
+                              }
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {currentBatch && (
+        <>
+          {/* Card 1: Course & Trainer Assignment */}
+          <div className="two-col">
+            <form
+              className="panel form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!coursePickId) return;
+                await save("admin/batch-course", {
+                  batch_id: currentBatch.id,
+                  course_id: coursePickId,
+                });
+              }}
+            >
+              <div className="row between wrap gap">
+                <div>
+                  <h3>1. Tagged Course &amp; Immutable Fee</h3>
+                  <p className="help-note">
+                    Tagging a course sets the immutable fee for all students in{" "}
+                    <b>{currentBatch.name}</b>.
+                  </p>
+                </div>
+                {taggedCourse ? (
+                  <span className="badge green">
+                    {taggedCourse.title} ·{" "}
+                    {fmtMoney(taggedCourse.fee, taggedCourse.currency)}
+                  </span>
+                ) : (
+                  <span className="badge amber">Unassigned</span>
+                )}
+              </div>
+
+              <label>
+                Course
+                <select
+                  value={coursePickId}
+                  disabled={isCourseLocked}
+                  onChange={(e) => setCoursePickId(e.target.value)}
+                >
+                  <option value="unassigned">Unassigned (Tag a course)</option>
+                  {allCourses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title} — {fmtMoney(c.fee, c.currency)} (Immutable)
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {isCourseLocked ? (
+                <p className="info-strip">
+                  <b>Locked (Students Enrolled):</b> Course cannot be changed
+                  because {batchEnrollments.length}{" "}
+                  {batchEnrollments.length === 1 ? "student is" : "students are"}{" "}
+                  already enrolled in this batch.
+                </p>
+              ) : (
+                <button
+                  className="button"
+                  disabled={pending || !coursePickId}
+                >
+                  Tag Course to Batch / Group
+                </button>
+              )}
+            </form>
+
+            <form
+              className="panel form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await save("admin/batch-trainer", {
+                  batch_id: currentBatch.id,
+                  trainer_id: trainerPickId,
+                });
+              }}
+            >
+              <div className="row between wrap gap">
+                <div>
+                  <h3>2. Assigned Trainer</h3>
+                  <p className="help-note">
+                    Assign a Trainer to <b>{currentBatch.name}</b>. Trainers
+                    only see and manage their assigned batches.
+                  </p>
+                </div>
+                {currentCfg.trainer_id ? (
+                  <span className="badge purple">
+                    {allStaff.find((t) => t.id === currentCfg.trainer_id)
+                      ?.name || "Assigned"}
+                  </span>
+                ) : (
+                  <span className="badge">No specific trainer</span>
+                )}
+              </div>
+
+              <label>
+                Trainer / Instructor
+                <select
+                  value={trainerPickId}
+                  disabled={!isHeadAdmin}
+                  onChange={(e) => setTrainerPickId(e.target.value)}
+                >
+                  <option value="">Unassigned (Open to Staff)</option>
+                  {allStaff.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.email} · {t.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {isHeadAdmin ? (
+                <button className="button" disabled={pending}>
+                  Save Trainer
+                </button>
+              ) : (
+                <p className="help-note">
+                  Assigned by Head / Administrator. You can connect and sync
+                  your Google Drive folder below.
+                </p>
+              )}
+            </form>
+          </div>
+
+          {/* Card 2: Trainer Google Drive Folder & Materials Sync */}
+          <form
+            className="panel form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!driveInput.trim()) return;
+              await save("admin/automation/source", {
+                batch_id: currentBatch.id,
+                folder_input: driveInput.trim(),
+                enabled: true,
+              });
+            }}
+          >
+            <div className="row between wrap gap">
+              <div>
+                <h3>
+                  3. Trainer Google Drive Folder &amp; Materials Sync —{" "}
+                  {currentBatch.name}
+                </h3>
+                <p className="help-note">
+                  Connect the Google Drive folder containing class notes, PPTs,
+                  diagrams, labs, and recordings. Approved materials
+                  immediately load for all students enrolled in this batch.
+                </p>
+              </div>
+              {currentSource && (
+                <span className="badge blue">
+                  Status: {currentSource.status || "connected"}
+                </span>
+              )}
+            </div>
+
+            <Field
+              label="Google Drive Folder Name or Link"
+              value={driveInput}
+              onChange={(e) => setDriveInput(e.target.value)}
+              placeholder="https://drive.google.com/drive/folders/... or exact folder name"
+              required
+            />
+
+            <div className="row gap wrap">
+              <button
+                className="button"
+                disabled={pending || !driveInput.trim()}
+              >
+                Save Drive Folder
+              </button>
+              {currentSource && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={pending}
+                  onClick={() =>
+                    save("admin/automation/sync", {
+                      source_id: currentSource.id,
+                    })
+                  }
+                >
+                  Sync Up Now
+                </button>
+              )}
+              {onNavigateTab && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => onNavigateTab("automation")}
+                >
+                  Open Drive Sync &amp; Inbox
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* Card 3: Add & Manage Students in This Batch / Group */}
+          <form
+            className="panel form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!selectedUserIds.length) return;
+              const res = await save("admin/group-members", {
+                batch_id: currentBatch.id,
+                action: "add",
+                user_ids: selectedUserIds,
+              });
+              if (res?.ok) {
+                setSelectedUserIds([]);
+              }
+            }}
+          >
+            <div className="row between wrap gap">
+              <div>
+                <h3>
+                  4. Add &amp; Manage Students in {currentBatch.name}
+                </h3>
+                <p className="help-note">
+                  Select active students from the Students directory. Enrolling
+                  a student automatically assigns the tagged Course’s immutable
+                  fee (
+                  <b>
+                    {taggedCourse
+                      ? fmtMoney(taggedCourse.fee, taggedCourse.currency)
+                      : fmtMoney(0, "INR")}
+                  </b>
+                  ) and grants instant access to published course &amp; batch
+                  materials.
+                </p>
+              </div>
+              <span className="badge blue">
+                {batchEnrollments.length} Enrolled
+              </span>
+            </div>
+
+            <div className="row between wrap gap">
+              <input
+                type="search"
+                aria-label="Search students to add to batch"
+                placeholder="Search active students by name or email…"
+                value={studentSearch}
+                onChange={(e) => setStudentSearch(e.target.value)}
+                style={{ flex: "1 1 240px" }}
+              />
+              <div className="row gap">
+                <button
+                  type="button"
+                  className="text-btn"
+                  disabled={!availableStudents.length}
+                  onClick={() =>
+                    setSelectedUserIds(availableStudents.map((u) => u.id))
+                  }
+                >
+                  Select all available ({availableStudents.length})
+                </button>
+                <button
+                  type="button"
+                  className="text-btn"
+                  disabled={!selectedUserIds.length}
+                  onClick={() => setSelectedUserIds([])}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            {allStudents.length === 0 ? (
+              <p className="help-note">
+                No active students yet. Create student accounts in the{" "}
+                <b>Students</b> tab first.
+              </p>
+            ) : filteredStudents.length === 0 ? (
+              <p className="help-note">
+                No students match “{studentSearch}”.
+              </p>
+            ) : (
+              <div className="material-picker">
+                {filteredStudents.map((u) => {
+                  const inBatch = enrolledUserIds.has(u.id);
+                  const checked = inBatch || selectedUserIds.includes(u.id);
+                  return (
+                    <label className="row between gap" key={u.id}>
+                      <span className="row gap">
+                        <input
+                          type="checkbox"
+                          disabled={inBatch}
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedUserIds((prev) =>
+                              e.target.checked
+                                ? [...prev, u.id]
+                                : prev.filter((id) => id !== u.id),
+                            )
+                          }
+                        />
+                        <span>
+                          <b>{u.name}</b> · <small>{u.email}</small>
+                          {u.phone ? <small> · {u.phone}</small> : null}
+                        </span>
+                      </span>
+                      {inBatch && <span className="badge green">In batch</span>}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <button
+              className="button"
+              disabled={pending || !selectedUserIds.length}
+            >
+              Add Selected Students to Batch / Group
+              {selectedUserIds.length > 0
+                ? ` (${selectedUserIds.length})`
+                : ""}
+            </button>
+          </form>
+
+          <section className="panel">
+            <div className="row between wrap gap">
+              <h3>
+                Enrolled Students in {currentBatch.name} (
+                {batchEnrollments.length})
+              </h3>
+              {taggedCourse && (
+                <span className="badge green">
+                  Immutable Course Fee:{" "}
+                  {fmtMoney(taggedCourse.fee, taggedCourse.currency)}
+                </span>
+              )}
+            </div>
+            {batchEnrollments.length === 0 ? (
+              <p className="help-note">
+                No students enrolled in {currentBatch.name} yet.
+              </p>
+            ) : (
+              batchEnrollments.map((enr) => {
+                const person = (data.users || []).find(
+                  (u) => u.id === enr.user_id,
+                );
+                return (
+                  <div className="session-row" key={enr.id}>
+                    <div className="grow">
+                      <b>{person?.name || enr.user_id}</b>
+                      <p>
+                        {person?.email || ""} · Fee:{" "}
+                        {fmtMoney(
+                          enr.fee,
+                          taggedCourse?.currency || "INR",
+                        )}
+                      </p>
+                    </div>
+                    {person?.email && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={pending}
+                        onClick={() =>
+                          save("admin/group-members", {
+                            batch_id: currentBatch.id,
+                            action: "remove",
+                            emails: [person.email],
+                          })
+                        }
+                      >
+                        Remove from Batch / Group
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </section>
+        </>
+      )}
     </>
   );
 }

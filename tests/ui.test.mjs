@@ -70,15 +70,24 @@ test("student and administrator DOM workflows render and assessment interaction 
     await settle(() => button("Switch to student view").click());
     await settle(() => button("Skip").click());
     assert.match(document.body.textContent, /Welcome back, Campus/);
+    assert.ok(
+      document.querySelector(".batch-select"),
+      "Expected top-right batch switcher in Student View",
+    );
     await settle(() => button("Admin portal").click());
     assert.match(document.body.textContent, /Make room for what’s next/);
+    assert.equal(
+      document.querySelector(".batch-select"),
+      null,
+      "Expected top-right batch switcher to be hidden in Admin Mode",
+    );
     // Verify all 6 Admin/Trainer Workspaces render in the sidebar
     for (const wsLabel of [
       "Overview",
+      "Students & Team",
       "Curriculum & Batches",
       "Classroom & Content",
       "Assessments & Labs",
-      "Students & Team",
       "Queries & Activity",
     ]) {
       assert.ok(
@@ -103,12 +112,13 @@ test("student and administrator DOM workflows render and assessment interaction 
       document.querySelector('[aria-label="Close dialog"]').click(),
     );
     await settle(() => button("Curriculum & Batches").click());
-    assert.match(document.body.textContent, /Manage your batches/);
-    await settle(() => button("Create batch").click());
-    assert.ok(document.querySelector('input[type="date"]'));
-    await settle(() =>
-      document.querySelector('[aria-label="Close dialog"]').click(),
+    assert.match(
+      document.body.textContent,
+      /Batches \/ Groups — Unified Cohort Hub/,
     );
+    await settle(() => button("+ Create Batch / Group").click());
+    assert.ok(document.querySelector('input[type="date"]'));
+    await settle(() => button("Close Form").click());
     await settle(() => button("Switch to student view").click());
     await settle(() =>
       [...document.querySelectorAll("nav button")]
@@ -526,96 +536,68 @@ test("Students & Team cleanly separates Students, Trainers & Admins, and Batch G
     const skipBtn = button("Skip");
     if (skipBtn) await settle(() => skipBtn.click());
 
-    // Open Students & Team workspace
+    // Open Students & Team workspace -> Verify exact 5 Central Management tabs
     await settle(() => button("Students & Team").click());
     const subTabs = [...document.querySelectorAll(".admin-tabs button")].map(
       (b) => b.textContent.trim(),
     );
     assert.deepEqual(subTabs, [
       "Students",
-      "Trainers & Admins",
-      "Groups & Members",
-      "Create Group",
-      "Fees & Payments",
+      "Courses",
+      "Batches / Groups",
+      "Fee Payment Updation",
+      "Creating Trainer & Admins",
     ]);
 
-    // Students tab shows ONLY students, not trainers/admins
+    // Tab 1: Students shows ONLY students, with Archive and Delete Permanently actions
     assert.match(document.body.textContent, /Rohan Learner/);
     assert.doesNotMatch(document.body.textContent, /Meera Instructor/);
     assert.ok(button("Create Student"), "Expected Create Student button");
+    assert.ok(button("Archive"), "Expected Archive button for active student");
+    assert.ok(
+      button("Delete Permanently"),
+      "Expected Delete Permanently button for Head/Admin",
+    );
 
-    // Switch to Trainers & Admins tab -> shows ONLY staff, not students
-    await settle(() => button("Trainers & Admins").click());
+    // Tab 2: Courses shows Immutable Course Fee with Locked badge and Clone Course action
+    await settle(() => button("Courses").click());
+    assert.match(document.body.textContent, /DevOps Engineering Bootcamp/);
+    assert.match(document.body.textContent, /Locked/);
+    assert.ok(button("Clone Course"), "Expected Clone Course button");
+    assert.ok(
+      button("Edit Syllabus / Details"),
+      "Expected Edit Syllabus / Details button",
+    );
+
+    // Tab 3: Batches / Groups Unified Cohort Hub
+    await settle(() => button("Batches / Groups").click());
+    assert.match(
+      document.body.textContent,
+      /Batches \/ Groups — Unified Cohort Hub/,
+    );
+    assert.match(document.body.textContent, /1\. Tagged Course & Immutable Fee/);
+    assert.match(document.body.textContent, /2\. Assigned Trainer/);
+    assert.match(
+      document.body.textContent,
+      /3\. Trainer Google Drive Folder & Materials Sync/,
+    );
+    assert.match(document.body.textContent, /4\. Add & Manage Students/);
+    assert.match(document.body.textContent, /Rohan Learner/);
+
+    // Tab 4: Fee Payment Updation
+    await settle(() => button("Fee Payment Updation").click());
+    assert.match(document.body.textContent, /Student Fee Ledger/);
+    assert.match(document.body.textContent, /Recorded Payments History/);
+    assert.ok(button("Record payment"), "Expected Record payment button");
+
+    // Tab 5: Creating Trainer & Admins
+    await settle(() => button("Creating Trainer & Admins").click());
     assert.match(document.body.textContent, /Meera Instructor/);
     assert.match(document.body.textContent, /Campus Owner/);
     assert.doesNotMatch(document.body.textContent, /Rohan Learner/);
     assert.ok(
       button("Create Trainer / Admin"),
       "Expected Create Trainer / Admin button",
-    );
-
-    // Switch to Groups & Members tab -> no duplicate Batch dropdown in .feature-tools header and no unwanted clutter
-    await settle(() => button("Groups & Members").click());
-    assert.equal(
-      document.querySelector(".feature-tools > .row select"),
-      null,
-      "Expected no duplicate Batch dropdown in AdminTools header",
-    );
-    assert.match(document.body.textContent, /Select Group/);
-    assert.match(document.body.textContent, /Evening Cohort Group/);
-    assert.match(document.body.textContent, /Attached Course for Batch/);
-    assert.match(document.body.textContent, /Assign \/ Change Course/);
-    assert.match(document.body.textContent, /Add Students to Group/);
-    assert.match(document.body.textContent, /Current Group Members/);
-    assert.match(document.body.textContent, /Rohan Learner/);
-    assert.doesNotMatch(
-      document.body.textContent,
-      /Bulk CSV \/ Multi-Line Student Onboarding/,
-    );
-    assert.doesNotMatch(
-      document.body.textContent,
-      /Authentication & Domain Readiness/,
-    );
-    assert.ok(
-      button("Students only"),
-      "Expected Students only role toggle button",
-    );
-    assert.ok(
-      button("All users (incl. Trainers & Admins)"),
-      "Expected All users role toggle button",
-    );
-    // Toggle All users -> Meera Instructor becomes selectable too
-    await settle(() => button("All users (incl. Trainers & Admins)").click());
-    assert.match(document.body.textContent, /Meera Instructor/);
-
-    // Switch to dedicated Create Group sub-tab -> verify 3 clean vertically stacked panels
-    await settle(() =>
-      [...document.querySelectorAll(".admin-tabs button")]
-        .find((b) => b.textContent.trim() === "Create Group")
-        .click(),
-    );
-    assert.equal(
-      document.querySelector(".feature-tools > .row select"),
-      null,
-      "Expected no duplicate Batch dropdown in AdminTools header on Create Group tab",
-    );
-    assert.match(document.body.textContent, /1\. Create Group/);
-    assert.match(document.body.textContent, /Group Name/);
-    assert.match(document.body.textContent, /2\. Add Students to Group/);
-    assert.match(document.body.textContent, /3\. Assign Course to Batch/);
-    assert.match(document.body.textContent, /Assign Course to Batch/);
-    assert.match(document.body.textContent, /Rohan Learner/);
-    assert.doesNotMatch(
-      document.body.textContent,
-      /Bulk CSV \/ Multi-Line Student Onboarding/,
-    );
-    assert.doesNotMatch(
-      document.body.textContent,
-      /Authentication & Domain Readiness/,
-    );
-    assert.ok(
-      document.querySelector("form.panel select"),
-      "Expected Batch selector inside Create Group form",
     );
   } finally {
     globalThis.fetch = originalFetch;

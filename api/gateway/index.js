@@ -83668,9 +83668,28 @@ var staff = (u) => {
 var admin = (u) => {
   if (!u || u.role !== "admin") fail(403, "Administrator access required.");
 };
+function isBatchAssignedToTrainer(batchRow, user) {
+  if (!user) return false;
+  if (user.role === "admin") return true;
+  if (user.role === "trainer") {
+    let cfg = {};
+    try {
+      cfg = JSON.parse(batchRow?.config || "{}");
+    } catch {
+    }
+    const explicitAssigned = cfg.trainer_id === user.id || Array.isArray(cfg.trainer_ids) && cfg.trainer_ids.includes(user.id);
+    if (explicitAssigned) return true;
+    const hasAnyTrainerAssigned = Boolean(cfg.trainer_id && String(cfg.trainer_id).trim()) || Array.isArray(cfg.trainer_ids) && cfg.trainer_ids.length > 0;
+    return !hasAnyTrainerAssigned;
+  }
+  return false;
+}
 async function member(db, u, id2) {
   const b = await one(db, "SELECT * FROM batches WHERE id=?", id2);
   if (!b) fail(404, "Batch not found.");
+  if (u?.role === "trainer" && !isBatchAssignedToTrainer(b, u)) {
+    fail(403, "You are not assigned as trainer for this batch.");
+  }
   if (!isStaff(u) && !await one(
     db,
     "SELECT id FROM enrollments WHERE user_id=? AND batch_id=?",
@@ -84843,6 +84862,838 @@ async function setAdminPassword(db, u, d) {
   return json({ ok: true, role: finalRole });
 }
 
+// server/automation.js
+var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
+var uuid = () => crypto.randomUUID();
+var fail2 = (status, message2) => {
+  const e = new Error(message2);
+  e.status = status;
+  throw e;
+};
+var one2 = (db, q, ...v) => db.prepare(q).bind(...v).first();
+var all = async (db, q, ...v) => (await db.prepare(q).bind(...v).all()).results;
+var run2 = (db, q, ...v) => db.prepare(q).bind(...v).run();
+var response = (v) => Response.json(v, { headers: { "Cache-Control": "no-store" } });
+var text = (v, label, max = 500) => {
+  if (typeof v !== "string" || !v.trim() || v.length > max)
+    fail2(400, `${label} is required (max ${max} characters).`);
+  return v.trim();
+};
+var fileId = (v) => typeof v === "string" && /^[a-zA-Z0-9_-]{10,200}$/.test(v);
+var STUDENT_CONTENT_KINDS = [
+  "notes",
+  "slides",
+  "lab",
+  "guide",
+  "recording",
+  "image",
+  "sop",
+  "test_link"
+];
+var DEFAULT_EXCLUDED_FOLDERS = [
+  "do_not_share",
+  "trainer_only",
+  "lab_answers",
+  "student_submissions"
+];
+function parseSourceConfig(raw) {
+  let parsed = {};
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = {};
+    }
+  } else if (raw && typeof raw === "object") {
+    parsed = raw;
+  }
+  const excluded_folders = Array.isArray(parsed.excluded_folders) ? [
+    ...new Set(
+      parsed.excluded_folders.map(
+        (x) => String(x || "").trim().toLowerCase().replace(/\s+/g, "_")
+      ).filter(Boolean)
+    )
+  ] : [...DEFAULT_EXCLUDED_FOLDERS];
+  const excluded_extensions = Array.isArray(parsed.excluded_extensions) ? [
+    ...new Set(
+      parsed.excluded_extensions.map(
+        (x) => String(x || "").trim().toLowerCase().replace(/^\.+/, "")
+      ).filter(Boolean)
+    )
+  ] : [];
+  const auto_daily_test = parsed.auto_daily_test === void 0 ? true : Boolean(parsed.auto_daily_test);
+  return {
+    excluded_folders,
+    excluded_extensions,
+    auto_daily_test
+  };
+}
+function folderInput(value) {
+  value = text(value, "Drive folder", 300);
+  if (/^https?:/i.test(value)) {
+    let url3;
+    try {
+      url3 = new URL(value);
+    } catch {
+      fail2(400, "Enter a Google Drive folder link or exact folder name.");
+    }
+    const match = url3.pathname.match(
+      /^\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)\/?$/
+    );
+    if (url3.protocol !== "https:" || url3.hostname !== "drive.google.com" || !match || !fileId(match[1]))
+      fail2(400, "Use a Google Drive folder link.");
+    return { input: value, id: match[1] };
+  }
+  return { input: value, id: null };
+}
+function classifyMaterial(name, path, mime = "", sourceConfig = {}) {
+  const cfg = parseSourceConfig(sourceConfig);
+  const lowerName = String(name || "").toLowerCase();
+  const lowerPath = String(path || "").toLowerCase();
+  const s = (lowerPath + "/" + lowerName).toLowerCase();
+  const segments = lowerPath.split("/").map((seg) => seg.trim().replace(/\s+/g, "_")).filter(Boolean);
+  if (segments.some((seg) => cfg.excluded_folders.includes(seg))) {
+    return "private";
+  }
+  if (cfg.excluded_extensions.length && cfg.excluded_extensions.some((ext) => lowerName.endsWith("." + ext))) {
+    return "private";
+  }
+  if (/(^|[\s/_.-])(answers?|solutions?|rubrics?|results?|responses?|grading|instructor|trainer|trainer_only|do_not_share|keys?)([\s/_.-]|$)/.test(
+    s
+  ) || mime === "application/vnd.google-apps.spreadsheet")
+    return "private";
+  if (/(^|[\s/_.-])(draft|temp|unfinished|working)([\s/_.-]|$)/.test(s))
+    return "private";
+  if (mime === "application/vnd.google-apps.form" || /knowledge_tests|quiz|assessment|test_questions/.test(s))
+    return "test_link";
+  if (/recording/.test(s) || mime.startsWith("video/") || mime.startsWith("audio/"))
+    return "recording";
+  if (/lab_questions|(^|[ /_-])labs?([ /_.-]|$)/.test(s)) return "lab";
+  if (/resource_creation|guide|runbook|cheatsheet/.test(s)) return "guide";
+  if (/sop|checklist/.test(s)) return "sop";
+  if (/\.pptx?$/.test(s) || mime === "application/vnd.google-apps.presentation")
+    return "slides";
+  if (/\.(png|jpe?g|webp|svg)$/.test(s) || mime.startsWith("image/"))
+    return "image";
+  if (/notes|\.(pdf|docx?|md|txt|ya?ml|sh|py|json|zip|csv|xlsx)$/.test(s) || mime === "application/vnd.google-apps.document")
+    return "notes";
+  return "private";
+}
+function driveUrl(value, id2) {
+  let u;
+  try {
+    u = new URL(value);
+  } catch {
+    fail2(400, "Invalid Drive URL.");
+  }
+  if (u.protocol !== "https:" || !["drive.google.com", "docs.google.com"].includes(u.hostname) || !u.pathname.split("/").includes(id2))
+    fail2(400, "URL must identify the imported Drive file.");
+  return u.href;
+}
+function lesson(name, path = "") {
+  const combined = `${path}/${name}`;
+  const m = combined.match(/(?:day|lesson|topic|module)[ _-]*0*(\d{1,3})/i);
+  return m ? Number(m[1]) : 1;
+}
+function extractClassDate(item) {
+  if (typeof item.class_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.class_date)) {
+    return item.class_date;
+  }
+  const combined = `${item.source_path || ""} ${item.name || ""}`;
+  const isoMatch = combined.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (isoMatch) return isoMatch[1];
+  const ts = item.modified_time || item.revision || "";
+  if (typeof ts === "string" && /^\d{4}-\d{2}-\d{2}T/.test(ts)) {
+    return istDateInfo(ts).dateKey;
+  }
+  return istDateInfo().dateKey;
+}
+async function saveSource(db, batchId, input, enabled2 = true, configInput = null) {
+  if (!await one2(db, "SELECT id FROM batches WHERE id=?", batchId))
+    fail2(400, "Choose an existing batch.");
+  const parsed = folderInput(input), old = await one2(
+    db,
+    "SELECT * FROM automation_sources WHERE batch_id=?",
+    batchId
+  );
+  const mergedConfig = JSON.stringify(
+    parseSourceConfig(configInput !== null ? configInput : old?.config)
+  );
+  if (old) {
+    const changed = old.folder_input !== parsed.input;
+    await run2(
+      db,
+      `UPDATE automation_sources SET folder_input=?,folder_id=?,folder_name=?,enabled=?,status=?,last_error=?,sync_requested=1,generation=generation+?,config=? WHERE id=?`,
+      parsed.input,
+      changed ? parsed.id : old.folder_id,
+      changed ? null : old.folder_name,
+      enabled2 ? 1 : 0,
+      changed ? "pending" : old.status,
+      changed ? null : old.last_error,
+      changed ? 1 : 0,
+      mergedConfig,
+      old.id
+    );
+    if (changed) {
+      await db.batch([
+        db.prepare(
+          "UPDATE import_runs SET status='failed',finished=?,message='Source folder changed; scan cancelled.' WHERE source_id=? AND status='running'"
+        ).bind(now2(), old.id),
+        db.prepare(
+          "UPDATE import_items SET status='superseded',review_note='Source folder changed before review.' WHERE source_id=? AND generation=? AND status='pending'"
+        ).bind(old.id, old.generation)
+      ]);
+    }
+    return old.id;
+  }
+  const id2 = uuid();
+  await run2(
+    db,
+    "INSERT INTO automation_sources (id,batch_id,folder_input,folder_id,enabled,config,created) VALUES (?,?,?,?,?,?,?)",
+    id2,
+    batchId,
+    parsed.input,
+    parsed.id,
+    enabled2 ? 1 : 0,
+    mergedConfig,
+    now2()
+  );
+  return id2;
+}
+async function audit(db, actor, action5, entity) {
+  await run2(
+    db,
+    "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)",
+    uuid(),
+    actor,
+    action5,
+    entity,
+    now2()
+  );
+}
+async function automationState(db, u = null) {
+  let sources = await all(
+    db,
+    "SELECT s.*,b.name batch_name,b.course_id,b.config batch_config FROM automation_sources s JOIN batches b ON b.id=s.batch_id ORDER BY s.created DESC"
+  );
+  let items = await all(
+    db,
+    "SELECT i.*,s.batch_id,b.name batch_name,b.config batch_config FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500"
+  );
+  let runs = await all(
+    db,
+    "SELECT r.*,s.batch_id,b.name batch_name,b.config batch_config FROM import_runs r JOIN automation_sources s ON s.id=r.source_id JOIN batches b ON b.id=s.batch_id ORDER BY r.started DESC LIMIT 100"
+  );
+  if (u && u.role === "trainer") {
+    sources = sources.filter(
+      (s) => isBatchAssignedToTrainer({ config: s.batch_config }, u)
+    );
+    items = items.filter(
+      (i) => isBatchAssignedToTrainer({ config: i.batch_config }, u)
+    );
+    runs = runs.filter(
+      (r) => isBatchAssignedToTrainer({ config: r.batch_config }, u)
+    );
+  }
+  return {
+    sources: sources.map(({ batch_config, ...rest }) => rest),
+    items: items.map(({ batch_config, ...rest }) => rest),
+    runs: runs.map(({ batch_config, ...rest }) => rest)
+  };
+}
+async function adminAutomation(req, env, u) {
+  staff(u);
+  const db = env.DB, p = new URL(req.url).pathname;
+  const runtime = { importer_configured: !!env.IMPORTER_TOKEN_SHA256 };
+  if (p.endsWith("/state") && req.method === "GET")
+    return response({ ...await automationState(db, u), ...runtime });
+  if (req.method !== "POST") fail2(405, "Method not allowed.");
+  const d = await req.json();
+  if (p.endsWith("/source")) {
+    await member(db, u, d.batch_id);
+    const id2 = await saveSource(
+      db,
+      d.batch_id,
+      d.folder_input,
+      d.enabled !== false,
+      d.config !== void 0 ? d.config : null
+    );
+    await audit(db, u.id, "save:automation_source", id2);
+    return response({ id: id2 });
+  }
+  if (p.endsWith("/queue") || p.endsWith("/sync")) {
+    const source = await one2(
+      db,
+      "SELECT * FROM automation_sources WHERE id=?",
+      d.source_id
+    );
+    if (!source) fail2(404, "Source not found.");
+    await member(db, u, source.batch_id);
+    if (!source.enabled)
+      fail2(400, "Enable this source before requesting a scan.");
+    await run2(
+      db,
+      "UPDATE automation_sources SET sync_requested=1 WHERE id=?",
+      source.id
+    );
+    const dispatched = p.endsWith("/sync") ? await wakeEngine(env, source.id) : false;
+    return response({
+      ok: true,
+      dispatched,
+      message: dispatched ? "Azure accepted an immediate scan. Check Run history for completion." : "Queued for the next scheduled scan. Configure the Azure engine endpoint to enable immediate Sync Up."
+    });
+  }
+  if (p.endsWith("/review")) {
+    const i = await one2(
+      db,
+      "SELECT i.*,s.batch_id,s.generation current_generation,b.course_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id WHERE i.id=?",
+      d.id
+    );
+    if (!i) fail2(404, "Import not found.");
+    if (i.generation !== i.current_generation)
+      fail2(409, "The source folder changed. Review a current import.");
+    const requestedKind = d.kind || d.override_kind || null;
+    const hasValidOverride = requestedKind && STUDENT_CONTENT_KINDS.includes(requestedKind);
+    if (d.action === "reject") {
+      if (i.status !== "pending" && i.status !== "restricted")
+        fail2(409, "This revision has already been reviewed or is restricted.");
+      await run2(
+        db,
+        "UPDATE import_items SET status='rejected',kind=COALESCE(?,kind),review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?",
+        requestedKind === "private" ? "private" : null,
+        String(d.note || "").slice(0, 2e3),
+        u.id,
+        now2(),
+        i.id
+      );
+      await audit(db, u.id, "reject:import", i.id);
+      return response({ ok: true });
+    }
+    if (i.status !== "pending" && !(i.status === "restricted" && hasValidOverride))
+      fail2(409, "This revision has already been reviewed or is restricted.");
+    if (d.action !== "approve") fail2(400, "Choose approve or reject.");
+    if (d.confirmed_student_safe !== true)
+      fail2(
+        400,
+        "Review the file and confirm that it is safe to share with students."
+      );
+    const effectiveKind = hasValidOverride ? requestedKind : i.kind;
+    if (effectiveKind === "private")
+      fail2(
+        403,
+        "Instructor material and result workbooks cannot be published to students."
+      );
+    const newer = await one2(
+      db,
+      "SELECT id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND created>?",
+      i.source_id,
+      i.generation,
+      i.drive_file_id,
+      i.created
+    );
+    if (newer)
+      fail2(409, "A newer revision is available. Review the latest revision.");
+    const order = Number(d.topic_order || i.topic_order);
+    if (!Number.isInteger(order) || order < 1 || order > 100)
+      fail2(400, "Topic number must be between 1 and 100.");
+    let url3 = i.source_url;
+    if (effectiveKind === "test_link") {
+      try {
+        const parsed = new URL(d.student_url);
+        const isDocsForm = parsed.protocol === "https:" && parsed.hostname === "docs.google.com" && /^\/forms\/d\/(?:e\/)?[\w-]+\/viewform\/?$/.test(parsed.pathname);
+        const isShortForm = parsed.protocol === "https:" && parsed.hostname === "forms.gle" && /^\/[\w-]{6,64}\/?$/.test(parsed.pathname);
+        if (!isDocsForm && !isShortForm) throw 0;
+        url3 = parsed.href;
+      } catch {
+        fail2(
+          400,
+          "Paste a published Google Form student link (https://forms.gle/... or https://docs.google.com/forms/.../viewform)."
+        );
+      }
+    }
+    const previous = await one2(
+      db,
+      "SELECT content_id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND content_id IS NOT NULL ORDER BY reviewed_at DESC LIMIT 1",
+      i.source_id,
+      i.generation,
+      i.drive_file_id
+    );
+    const cid = previous?.content_id || uuid(), title = text(d.title || i.title, "Title", 200), topic = text(d.topic || i.topic, "Topic", 200);
+    const instructions = String(d.body || "").slice(0, 3e4);
+    const timestamp = now2();
+    await db.batch([
+      db.prepare(
+        "INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,url,starts_at,duration,file_id,published,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,topic=excluded.topic,topic_order=excluded.topic_order,body=excluded.body,url=excluded.url,file_id=excluded.file_id,published=1"
+      ).bind(
+        cid,
+        i.course_id,
+        i.batch_id,
+        effectiveKind,
+        title,
+        topic,
+        order,
+        instructions,
+        i.file_id && effectiveKind !== "test_link" ? "" : url3,
+        "",
+        60,
+        effectiveKind === "test_link" ? null : i.file_id,
+        1,
+        timestamp
+      ),
+      db.prepare(
+        "UPDATE import_items SET status='superseded' WHERE source_id=? AND generation=? AND drive_file_id=? AND status='published'"
+      ).bind(i.source_id, i.generation, i.drive_file_id),
+      db.prepare(
+        "UPDATE import_items SET status='published',kind=?,content_id=?,title=?,topic=?,topic_order=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?"
+      ).bind(
+        effectiveKind,
+        cid,
+        title,
+        topic,
+        order,
+        String(d.note || "").slice(0, 2e3),
+        u.id,
+        timestamp,
+        i.id
+      ),
+      db.prepare(
+        "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)"
+      ).bind(uuid(), u.id, "publish:import", i.id, timestamp)
+    ]);
+    return response({ ok: true, content_id: cid });
+  }
+  if (p.endsWith("/approve-batch")) {
+    if (d.confirmed_student_safe !== true)
+      fail2(
+        400,
+        "Confirm that the selected items are safe to publish to students."
+      );
+    let candidates = [];
+    if (Array.isArray(d.item_ids) && d.item_ids.length) {
+      for (const itemId of [...new Set(d.item_ids)].slice(0, 100)) {
+        const row = await one2(
+          db,
+          "SELECT i.*,s.batch_id,s.generation current_generation,b.course_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id WHERE i.id=?",
+          itemId
+        );
+        if (row) candidates.push(row);
+      }
+    } else if (d.batch_id) {
+      candidates = await all(
+        db,
+        "SELECT i.*,s.batch_id,s.generation current_generation,b.course_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id WHERE s.batch_id=? AND i.status='pending' AND i.generation=s.generation ORDER BY i.created ASC",
+        d.batch_id
+      );
+      if (d.class_date) {
+        candidates = candidates.filter((c) => c.class_date === d.class_date);
+      }
+    } else {
+      fail2(400, "Specify batch_id or item_ids for bunch approval.");
+    }
+    const eligible = candidates.filter(
+      (i) => i.status === "pending" && i.generation === i.current_generation && STUDENT_CONTENT_KINDS.includes(i.kind) && i.kind !== "test_link"
+    );
+    if (!eligible.length)
+      fail2(400, "No pending student-safe items matched for bunch approval.");
+    const contentIds = [];
+    const timestamp = now2();
+    for (const i of eligible) {
+      const newer = await one2(
+        db,
+        "SELECT id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND created>?",
+        i.source_id,
+        i.generation,
+        i.drive_file_id,
+        i.created
+      );
+      if (newer) continue;
+      const previous = await one2(
+        db,
+        "SELECT content_id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND content_id IS NOT NULL ORDER BY reviewed_at DESC LIMIT 1",
+        i.source_id,
+        i.generation,
+        i.drive_file_id
+      );
+      const cid = previous?.content_id || uuid();
+      const order = Number(d.topic_order || i.topic_order) || 1;
+      const topic = String(
+        d.topic || (i.topic === "Needs topic review" ? `Topic ${order}` : i.topic)
+      ).slice(0, 200);
+      const title = String(i.title || "Class material").slice(0, 200);
+      await db.batch([
+        db.prepare(
+          "INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,url,starts_at,duration,file_id,published,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,topic=excluded.topic,topic_order=excluded.topic_order,url=excluded.url,file_id=excluded.file_id,published=1"
+        ).bind(
+          cid,
+          i.course_id,
+          i.batch_id,
+          i.kind,
+          title,
+          topic,
+          Math.min(100, Math.max(1, order)),
+          "",
+          i.file_id ? "" : i.source_url,
+          "",
+          60,
+          i.file_id,
+          1,
+          timestamp
+        ),
+        db.prepare(
+          "UPDATE import_items SET status='superseded' WHERE source_id=? AND generation=? AND drive_file_id=? AND status='published'"
+        ).bind(i.source_id, i.generation, i.drive_file_id),
+        db.prepare(
+          "UPDATE import_items SET status='published',content_id=?,topic=?,topic_order=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?"
+        ).bind(
+          cid,
+          topic,
+          Math.min(100, Math.max(1, order)),
+          String(d.note || "Bunch approved").slice(0, 2e3),
+          u.id,
+          timestamp,
+          i.id
+        )
+      ]);
+      contentIds.push(cid);
+    }
+    await audit(
+      db,
+      u.id,
+      "approve_batch:import",
+      d.batch_id || eligible[0].batch_id
+    );
+    return response({
+      ok: true,
+      approved_count: contentIds.length,
+      content_ids: contentIds
+    });
+  }
+  if (p.endsWith("/reject-batch")) {
+    if (!Array.isArray(d.item_ids) || !d.item_ids.length || d.item_ids.length > 100)
+      fail2(400, "Select between 1 and 100 items to reject.");
+    const uniqueIds = [
+      ...new Set(d.item_ids.filter((id2) => typeof id2 === "string" && id2.trim()))
+    ];
+    if (!uniqueIds.length)
+      fail2(400, "Select at least one valid item to reject.");
+    const eligible = [];
+    for (const itemId of uniqueIds) {
+      const row = await one2(
+        db,
+        "SELECT id,status FROM import_items WHERE id=? AND status IN ('pending','restricted')",
+        itemId
+      );
+      if (row) eligible.push(row);
+    }
+    const reviewNote = String(d.note || "Bulk rejected").slice(0, 2e3);
+    const timestamp = now2();
+    if (eligible.length) {
+      await db.batch([
+        ...eligible.map(
+          (row) => db.prepare(
+            "UPDATE import_items SET status='rejected',review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND status IN ('pending','restricted')"
+          ).bind(reviewNote, u.id, timestamp, row.id)
+        ),
+        db.prepare(
+          "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)"
+        ).bind(
+          uuid(),
+          u.id,
+          "reject_batch:import",
+          `${eligible.length} items`,
+          timestamp
+        )
+      ]);
+    } else {
+      await audit(db, u.id, "reject_batch:import", "0 items");
+    }
+    return response({ ok: true, rejected_count: eligible.length });
+  }
+  fail2(404, "Automation action not found.");
+}
+async function authenticate(req, env) {
+  const token = req.headers.get("X-Arks-Importer-Token");
+  if (!env.IMPORTER_TOKEN_SHA256 || !token || token.length > 8e3)
+    fail2(401, "Automation credentials are missing or invalid.");
+  const hash2 = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))
+    )
+  ).map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (hash2.length !== env.IMPORTER_TOKEN_SHA256.length)
+    fail2(401, "Automation credentials are invalid.");
+  let diff = 0;
+  for (let i = 0; i < hash2.length; i++)
+    diff |= hash2.charCodeAt(i) ^ env.IMPORTER_TOKEN_SHA256.charCodeAt(i);
+  if (diff) fail2(401, "Automation credentials are invalid.");
+}
+async function activeRun(db, id2) {
+  const r = await one2(
+    db,
+    "SELECT r.*,s.folder_id,s.enabled,s.config source_config,s.generation current_generation FROM import_runs r JOIN automation_sources s ON s.id=r.source_id WHERE r.id=?",
+    id2
+  );
+  if (!r || r.status !== "running" || !r.enabled || r.generation !== r.current_generation || Date.now() - Date.parse(r.started) > 50 * 6e4)
+    fail2(409, "The scan is no longer active. Claim a new scan.");
+  return r;
+}
+async function serviceAutomation(req, env) {
+  await authenticate(req, env);
+  if (new URL(req.url).pathname === "/api/automation/job-file")
+    return engineFile(req, env);
+  const jobResponse = await engineRoutes(req, env);
+  if (jobResponse) return jobResponse;
+  const p = new URL(req.url).pathname, db = env.DB;
+  if (req.method === "GET" && p.endsWith("/sources"))
+    return response({
+      sources: (await automationState(db)).sources,
+      policy: "Import drafts only. Never publish, change grades or modify student records.",
+      version: 2
+    });
+  if (req.method === "GET" && p.endsWith("/state"))
+    return response(await automationState(db));
+  if (req.method !== "POST") fail2(405, "Method not allowed.");
+  if (p.endsWith("/upload")) {
+    const form = await req.formData(), itemId = form.get("item_id"), file = form.get("file");
+    await activeRun(db, form.get("run_id"));
+    const item = await one2(db, "SELECT * FROM import_items WHERE id=?", itemId), r = await activeRun(db, form.get("run_id"));
+    if (!item || item.source_id !== r.source_id || item.generation !== r.generation)
+      fail2(400, "File must belong to this scan.");
+    if (item.status !== "pending" || item.kind === "private")
+      fail2(409, "This item cannot receive a student attachment.");
+    if (!file || typeof file === "string" || file.size < 1 || file.size > 20 * 1024 * 1024)
+      fail2(400, "File must be between 1 byte and 20 MB.");
+    if (!/\.(pdf|pptx|ppt|docx|doc|txt|md|png|jpg|jpeg|webp|svg|zip|xlsx|csv|yaml|yml|sh|py|json)$/i.test(
+      file.name
+    ))
+      fail2(400, "Unsupported attachment format.");
+    if (item.file_id)
+      return response({ file_id: item.file_id, duplicate: true });
+    const fid = uuid();
+    await env.BUCKET.put(fid, await file.arrayBuffer());
+    try {
+      await db.batch([
+        db.prepare(
+          "INSERT INTO files (id,owner_id,name,mime,size,created) VALUES (?,?,?,?,?,?)"
+        ).bind(
+          fid,
+          "automation",
+          file.name.slice(0, 200),
+          file.type || "application/octet-stream",
+          file.size,
+          now2()
+        ),
+        db.prepare(
+          "UPDATE import_items SET file_id=?,warning=? WHERE id=? AND file_id IS NULL"
+        ).bind(
+          fid,
+          "Review the imported document, including any presenter notes, before releasing it.",
+          item.id
+        )
+      ]);
+    } catch (e) {
+      await env.BUCKET.delete(fid);
+      throw e;
+    }
+    return response({ file_id: fid });
+  }
+  const d = await req.json();
+  if (p.endsWith("/prepare")) {
+    const name = text(d.batch_name, "Batch name", 200);
+    const courses = await all(
+      db,
+      "SELECT id FROM courses WHERE id=?",
+      d.course_id
+    );
+    if (!courses.length)
+      fail2(
+        409,
+        "Open the campus once as owner to initialize the course before configuring automation."
+      );
+    let b = await one2(
+      db,
+      "SELECT * FROM batches WHERE name=? AND course_id=?",
+      name,
+      d.course_id
+    );
+    if (!b) {
+      b = { id: uuid() };
+      await run2(
+        db,
+        "INSERT INTO batches (id,course_id,name,start_date,end_date,timezone,covered,status) VALUES (?,?,?,?,?,?,?,?)",
+        b.id,
+        d.course_id,
+        name,
+        "",
+        "",
+        "Asia/Kolkata",
+        0,
+        "upcoming"
+      );
+    }
+    const source_id = await saveSource(db, b.id, d.folder_input, true);
+    await audit(db, "automation", "configure:batch_source", source_id);
+    return response({ batch_id: b.id, source_id });
+  }
+  if (p.endsWith("/claim")) {
+    const s = await one2(
+      db,
+      "SELECT * FROM automation_sources WHERE id=?",
+      d.source_id
+    );
+    if (!s || !s.enabled) fail2(400, "Source is not enabled.");
+    const cutoff = new Date(Date.now() - 50 * 6e4).toISOString();
+    await run2(
+      db,
+      "UPDATE import_runs SET status='failed',finished=?,message='Scan lease expired; safe to retry.' WHERE source_id=? AND status='running' AND started<?",
+      now2(),
+      s.id,
+      cutoff
+    );
+    const id2 = uuid(), created = await run2(
+      db,
+      "INSERT INTO import_runs (id,source_id,generation,status,started) SELECT ?,?,?,'running',? WHERE NOT EXISTS (SELECT 1 FROM import_runs WHERE source_id=? AND status='running')",
+      id2,
+      s.id,
+      s.generation,
+      now2(),
+      s.id
+    );
+    if (created.meta?.changes === 0)
+      fail2(409, "A scan is already in progress.");
+    await run2(
+      db,
+      "UPDATE automation_sources SET status='scanning',last_error=NULL,sync_requested=0 WHERE id=?",
+      s.id
+    );
+    return response({ run_id: id2, source: s });
+  }
+  if (p.endsWith("/resolve")) {
+    const r = await activeRun(db, d.run_id);
+    if (!fileId(d.folder_id)) fail2(400, "Invalid Drive folder ID.");
+    const s = await one2(
+      db,
+      "SELECT * FROM automation_sources WHERE id=?",
+      r.source_id
+    );
+    if (s.folder_id && s.folder_id !== d.folder_id)
+      fail2(400, "Folder does not match the configured source.");
+    if (!s.folder_id && s.folder_input !== d.folder_name)
+      fail2(400, "Folder name must exactly match the configured name.");
+    await run2(
+      db,
+      "UPDATE automation_sources SET folder_id=?,folder_name=? WHERE id=?",
+      d.folder_id,
+      text(d.folder_name, "Folder name", 300),
+      s.id
+    );
+    return response({ ok: true });
+  }
+  if (p.endsWith("/ingest")) {
+    const r = await activeRun(db, d.run_id);
+    if (!r.folder_id) fail2(409, "Resolve the source folder before importing.");
+    if (!Array.isArray(d.items) || d.items.length > 50)
+      fail2(400, "Send at most 50 items per request.");
+    const sourceCfg = parseSourceConfig(r.source_config);
+    const output = [];
+    for (const v of d.items) {
+      if (!fileId(v.drive_file_id)) fail2(400, "Invalid source file ID.");
+      if (!Array.isArray(v.ancestor_ids) || !v.ancestor_ids.includes(r.folder_id))
+        fail2(400, "File must be inside the configured source folder.");
+      const name = text(v.name, "Filename", 300), path = text(v.source_path, "Source path", 1e3), mime = text(v.mime, "MIME type", 150), revision = text(v.revision, "Revision", 200), kind = classifyMaterial(name, path, mime, sourceCfg), url3 = driveUrl(v.url, v.drive_file_id), order = lesson(name, path), classDate = extractClassDate(v), size = Number(v.size || 0);
+      if (!Number.isSafeInteger(size) || size < 0)
+        fail2(400, "Invalid file size.");
+      const warning = kind === "private" ? "Instructor-only, excluded folder/type, draft, or result data. Override category only if confirmed safe for students." : kind === "test_link" ? "A published student Google Form link is required. Prompts and answer keys must remain private." : "Drive links retain their existing sharing permissions. A copied attachment can be opened within the portal after approval.";
+      const old = await one2(
+        db,
+        "SELECT id,status,file_id,class_date FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
+        r.source_id,
+        r.generation,
+        v.drive_file_id,
+        revision
+      );
+      if (old) {
+        if (old.status === "restricted" && kind !== "private") {
+          await run2(
+            db,
+            "UPDATE import_items SET kind=?, status='pending', warning=? WHERE id=?",
+            kind,
+            warning,
+            old.id
+          );
+          output.push({
+            ...old,
+            status: "pending",
+            kind,
+            reclassified: true
+          });
+          continue;
+        }
+        output.push({ ...old, duplicate: true });
+        continue;
+      }
+      const id2 = uuid();
+      await run2(
+        db,
+        "INSERT OR IGNORE INTO import_items (id,source_id,generation,drive_file_id,revision,title,kind,topic,topic_order,source_path,source_url,mime,size,status,warning,class_date,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        id2,
+        r.source_id,
+        r.generation,
+        v.drive_file_id,
+        revision,
+        name.replace(/\.[^.]+$/, ""),
+        kind,
+        order === 1 && !/day|lesson|topic|module/i.test(`${path}/${name}`) ? "Needs topic review" : `Day ${order}`,
+        Math.min(100, Math.max(1, order)),
+        path,
+        url3,
+        mime,
+        size,
+        kind === "private" ? "restricted" : "pending",
+        warning,
+        classDate,
+        now2()
+      );
+      const saved = await one2(
+        db,
+        "SELECT id,status,file_id,class_date FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
+        r.source_id,
+        r.generation,
+        v.drive_file_id,
+        revision
+      );
+      output.push(saved);
+    }
+    return response({ items: output });
+  }
+  if (p.endsWith("/finish")) {
+    const r = await activeRun(db, d.run_id);
+    const status = d.status === "succeeded" ? "succeeded" : d.status === "partial" ? "partial" : "failed", message2 = String(d.message || "").slice(0, 3e3);
+    await db.batch([
+      db.prepare(
+        "UPDATE import_runs SET status=?,finished=?,message=?,discovered=? WHERE id=?"
+      ).bind(
+        status,
+        now2(),
+        message2,
+        Number.isInteger(d.discovered) ? Math.max(0, d.discovered) : 0,
+        r.id
+      ),
+      db.prepare(
+        "UPDATE automation_sources SET status=?,last_sync=?,last_error=? WHERE id=? AND generation=?"
+      ).bind(
+        status === "succeeded" ? "ready" : status,
+        now2(),
+        status === "succeeded" ? null : message2,
+        r.source_id,
+        r.generation
+      )
+    ]);
+    return response({ ok: true });
+  }
+  fail2(404, "Automation endpoint not found.");
+}
+
 // server/features.js
 var import_pdf_lib = __toESM(require_cjs(), 1);
 var ELIGIBLE_LEARNING_KINDS = [
@@ -85265,6 +86116,8 @@ function safeConfig(d) {
   const folder = d.submission_folder || "";
   if (folder && !/^[\w-]{10,200}$/.test(folder))
     fail(400, "Enter the destination Drive folder ID.");
+  const trainerId = String(d.trainer_id || "").trim();
+  const trainerIds = Array.isArray(d.trainer_ids) ? [...new Set(d.trainer_ids.map((x) => String(x || "").trim()).filter(Boolean))] : trainerId ? [trainerId] : [];
   return {
     support_email: email,
     whatsapp_url: whatsapp,
@@ -85273,24 +86126,69 @@ function safeConfig(d) {
     submission_folder: folder,
     pass_mark: Math.min(100, Math.max(1, Number(d.pass_mark) || 70)),
     sop_content_id: d.sop_content_id || "",
-    require_google_group: !!d.require_google_group
+    require_google_group: !!d.require_google_group,
+    trainer_id: trainerId,
+    trainer_ids: trainerIds
   };
+}
+async function ensureUnassignedCourse(db) {
+  await run(
+    db,
+    `INSERT OR IGNORE INTO courses (id,title,description,syllabus,fee,currency) VALUES ('unassigned','Unassigned','Pending course assignment','[{"title":"Pending","detail":"Tag a course to this batch"}]',0,'INR')`
+  );
+}
+async function ensureDefaultBatchGroup(db, batchId, batchName) {
+  let g = await one(
+    db,
+    "SELECT * FROM access_groups WHERE batch_id=? ORDER BY id LIMIT 1",
+    batchId
+  );
+  if (!g) {
+    const gid = uid();
+    const gname = String(batchName || batchId).trim().slice(0, 200) || "Batch Group";
+    await run(
+      db,
+      "INSERT INTO access_groups (id,name,google_group,batch_id) VALUES (?,?,?,?)",
+      gid,
+      gname,
+      "",
+      batchId
+    );
+    g = await one(db, "SELECT * FROM access_groups WHERE id=?", gid);
+  }
+  return g;
 }
 async function featureRoutes(req, env, u) {
   const db = env.DB, p = new URL(req.url).pathname;
   if (p === "/api/admin/features" && req.method === "GET") {
     staff(u);
+    let allBatches = await rows(db, "SELECT id,config FROM batches");
+    if (u.role === "trainer") {
+      allBatches = allBatches.filter((b) => isBatchAssignedToTrainer(b, u));
+    }
+    const allowedBatchIds = new Set(allBatches.map((b) => b.id));
+    let groups = await rows(db, "SELECT * FROM access_groups");
+    let members = await rows(db, "SELECT * FROM group_members");
+    let jobs = await rows(
+      db,
+      "SELECT id,kind,batch_id,entity_id,status,error,created,finished FROM engine_jobs ORDER BY created DESC LIMIT 100"
+    );
+    let drive_sops = await rows(
+      db,
+      "SELECT i.id,i.title,i.kind,i.status,i.file_id,i.source_url,s.batch_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id WHERE i.status IN ('pending','published') AND (i.kind='sop' OR lower(i.title) LIKE '%sop%' OR lower(i.title) LIKE '%syllabus%' OR lower(i.title) LIKE '%roadmap%' OR lower(i.title) LIKE '%curriculum%') ORDER BY i.created DESC LIMIT 50"
+    );
+    if (u.role === "trainer") {
+      groups = groups.filter((g) => allowedBatchIds.has(g.batch_id));
+      const allowedGroupIds = new Set(groups.map((g) => g.id));
+      members = members.filter((m) => allowedGroupIds.has(m.group_id));
+      jobs = jobs.filter((j) => !j.batch_id || allowedBatchIds.has(j.batch_id));
+      drive_sops = drive_sops.filter((s) => allowedBatchIds.has(s.batch_id));
+    }
     return json({
-      groups: await rows(db, "SELECT * FROM access_groups"),
-      members: await rows(db, "SELECT * FROM group_members"),
-      jobs: await rows(
-        db,
-        "SELECT id,kind,batch_id,entity_id,status,error,created,finished FROM engine_jobs ORDER BY created DESC LIMIT 100"
-      ),
-      drive_sops: await rows(
-        db,
-        "SELECT i.id,i.title,i.kind,i.status,i.file_id,i.source_url,s.batch_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id WHERE i.status IN ('pending','published') AND (i.kind='sop' OR lower(i.title) LIKE '%sop%' OR lower(i.title) LIKE '%syllabus%' OR lower(i.title) LIKE '%roadmap%' OR lower(i.title) LIKE '%curriculum%') ORDER BY i.created DESC LIMIT 50"
-      ),
+      groups,
+      members,
+      jobs,
+      drive_sops,
       engine_ready: !!(env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY),
       google_ready: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
       auth_mode: env.AUTH_MODE || "google"
@@ -85301,13 +86199,20 @@ async function featureRoutes(req, env, u) {
   if (p === "/api/admin/batch-config" && req.method === "POST") {
     staff(u);
     const d = await req.json();
-    await member(db, u, d.batch_id);
+    const b = await member(db, u, d.batch_id);
+    const oldCfg = JSON.parse(b.config || "{}");
+    const mergedCfg = safeConfig({
+      ...oldCfg,
+      ...d,
+      trainer_id: d.trainer_id !== void 0 ? d.trainer_id : oldCfg.trainer_id || "",
+      trainer_ids: d.trainer_ids !== void 0 ? d.trainer_ids : oldCfg.trainer_ids
+    });
     if (d.covered !== void 0) {
       const cov = Math.max(0, Math.min(100, Math.floor(Number(d.covered) || 0)));
       await run(
         db,
         "UPDATE batches SET config=?, covered=? WHERE id=?",
-        JSON.stringify(safeConfig(d)),
+        JSON.stringify(mergedCfg),
         cov,
         d.batch_id
       );
@@ -85315,23 +86220,118 @@ async function featureRoutes(req, env, u) {
       await run(
         db,
         "UPDATE batches SET config=? WHERE id=?",
-        JSON.stringify(safeConfig(d)),
+        JSON.stringify(mergedCfg),
         d.batch_id
       );
     }
     return json({ ok: true });
   }
+  if (p === "/api/admin/batch-trainer" && req.method === "POST") {
+    staff(u);
+    const d = await req.json();
+    const batchId = String(d.batch_id || "").trim();
+    const b = await one(db, "SELECT * FROM batches WHERE id=?", batchId);
+    if (!b) fail(404, "Batch not found.");
+    const oldCfg = JSON.parse(b.config || "{}");
+    let nextTrainerId = oldCfg.trainer_id || "";
+    let nextTrainerIds = Array.isArray(oldCfg.trainer_ids) ? oldCfg.trainer_ids : nextTrainerId ? [nextTrainerId] : [];
+    if (d.trainer_id !== void 0) {
+      admin(u);
+      const tid = String(d.trainer_id || "").trim();
+      if (tid) {
+        const trainerUser = await one(
+          db,
+          "SELECT id,role FROM users WHERE id=?",
+          tid
+        );
+        if (!trainerUser || !["trainer", "admin"].includes(trainerUser.role))
+          fail(400, "Choose a valid trainer or administrator.");
+      }
+      nextTrainerId = tid;
+      nextTrainerIds = Array.isArray(d.trainer_ids) ? d.trainer_ids.map((x) => String(x || "").trim()).filter(Boolean) : tid ? [tid] : [];
+    } else {
+      await member(db, u, batchId);
+    }
+    const updatedCfg = safeConfig({
+      ...oldCfg,
+      trainer_id: nextTrainerId,
+      trainer_ids: nextTrainerIds
+    });
+    await run(
+      db,
+      "UPDATE batches SET config=? WHERE id=?",
+      JSON.stringify(updatedCfg),
+      batchId
+    );
+    if (typeof d.drive_folder === "string" && d.drive_folder.trim()) {
+      await saveSource(
+        db,
+        batchId,
+        d.drive_folder.trim(),
+        true,
+        d.drive_config !== void 0 ? d.drive_config : null
+      );
+    }
+    await run(
+      db,
+      "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)",
+      uid(),
+      u.id,
+      "assign_trainer:batch",
+      batchId,
+      now()
+    );
+    return json({
+      ok: true,
+      batch_id: batchId,
+      trainer_id: nextTrainerId,
+      message: "Batch trainer and folder settings saved."
+    });
+  }
   if (p === "/api/admin/batch-course" && req.method === "POST") {
     staff(u);
     const d = await req.json();
     const batchId = String(d.batch_id || "").trim();
-    const courseId = String(d.course_id || "").trim();
-    if (!batchId || !courseId || !await one(db, "SELECT id FROM batches WHERE id=?", batchId) || !await one(db, "SELECT id FROM courses WHERE id=?", courseId))
+    let courseId = String(d.course_id || "").trim();
+    if (!courseId || courseId === "unassigned") {
+      await ensureUnassignedCourse(db);
+      courseId = "unassigned";
+    }
+    const b = await one(db, "SELECT * FROM batches WHERE id=?", batchId);
+    const courseRow = await one(db, "SELECT * FROM courses WHERE id=?", courseId);
+    if (!batchId || !b || !courseRow)
       fail(400, "Choose a valid batch and course.");
+    await member(db, u, batchId);
+    if (b.course_id && b.course_id !== "unassigned" && b.course_id !== courseId) {
+      const enrolledCount = await one(
+        db,
+        "SELECT COUNT(*) n FROM enrollments WHERE batch_id=?",
+        batchId
+      );
+      if (Number(enrolledCount?.n) > 0) {
+        fail(
+          400,
+          "Course is locked because students are already enrolled in this batch."
+        );
+      }
+    }
     await run(
       db,
       "UPDATE batches SET course_id=? WHERE id=?",
       courseId,
+      batchId
+    );
+    const newFee = Math.max(0, Number(courseRow.fee) || 0);
+    await run(
+      db,
+      "UPDATE enrollments SET fee=? WHERE batch_id=?",
+      newFee,
+      batchId
+    );
+    await run(
+      db,
+      "UPDATE invitations SET fee=? WHERE batch_id=?",
+      newFee,
       batchId
     );
     await run(
@@ -85347,6 +86347,7 @@ async function featureRoutes(req, env, u) {
       ok: true,
       batch_id: batchId,
       course_id: courseId,
+      fee: newFee,
       message: "Course assigned to batch."
     });
   }
@@ -85406,11 +86407,23 @@ async function featureRoutes(req, env, u) {
     const d = await req.json();
     const action5 = d.action === "add" || d.action === "remove" ? d.action : null;
     if (!action5) fail(400, "Action must be add or remove.");
-    const g = await one(
-      db,
-      "SELECT * FROM access_groups WHERE id=?",
-      String(d.group_id || "")
-    );
+    let g = null;
+    if (d.group_id) {
+      g = await one(
+        db,
+        "SELECT * FROM access_groups WHERE id=?",
+        String(d.group_id || "")
+      );
+      if (!g) fail(404, "Batch group not found.");
+    } else if (d.batch_id) {
+      const bRow = await one(
+        db,
+        "SELECT * FROM batches WHERE id=?",
+        String(d.batch_id || "")
+      );
+      if (!bRow) fail(404, "Batch not found.");
+      g = await ensureDefaultBatchGroup(db, bRow.id, bRow.name);
+    }
     if (!g) fail(404, "Batch group not found.");
     await member(db, u, g.batch_id);
     const emailSet = /* @__PURE__ */ new Set();
@@ -85469,17 +86482,12 @@ async function featureRoutes(req, env, u) {
     if (resolvedEmails.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))
       fail(400, "Enter valid member email addresses.");
     if (action5 === "add") {
-      let fee = 0;
-      if (d.fee !== void 0 && d.fee !== null && d.fee !== "") {
-        fee = Math.max(0, Math.floor(Number(d.fee) || 0));
-      } else {
-        const courseRow = await one(
-          db,
-          "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
-          g.batch_id
-        );
-        fee = Math.max(0, Number(courseRow?.fee) || 0);
-      }
+      const courseRow = await one(
+        db,
+        "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
+        g.batch_id
+      );
+      const fee = Math.max(0, Number(courseRow?.fee) || 0);
       for (const email of resolvedEmails) {
         await run(
           db,
@@ -85526,12 +86534,57 @@ async function featureRoutes(req, env, u) {
         }
       }
     } else {
+      const allBatchGroups = await rows(
+        db,
+        "SELECT id FROM access_groups WHERE batch_id=?",
+        g.batch_id
+      );
       for (const email of resolvedEmails) {
+        if (d.batch_id && !d.group_id) {
+          for (const bg of allBatchGroups) {
+            await run(
+              db,
+              "DELETE FROM group_members WHERE group_id=? AND lower(email)=?",
+              bg.id,
+              email
+            );
+          }
+        } else {
+          await run(
+            db,
+            "DELETE FROM group_members WHERE group_id=? AND lower(email)=?",
+            g.id,
+            email
+          );
+        }
+        const person = await one(
+          db,
+          "SELECT id FROM users WHERE lower(email)=?",
+          email
+        );
+        if (person) {
+          const enr = await one(
+            db,
+            "SELECT id FROM enrollments WHERE user_id=? AND batch_id=?",
+            person.id,
+            g.batch_id
+          );
+          if (enr) {
+            const hasPaid = await one(
+              db,
+              "SELECT id FROM payments WHERE enrollment_id=?",
+              enr.id
+            );
+            if (!hasPaid) {
+              await run(db, "DELETE FROM enrollments WHERE id=?", enr.id);
+            }
+          }
+        }
         await run(
           db,
-          "DELETE FROM group_members WHERE group_id=? AND lower(email)=?",
-          g.id,
-          email
+          "DELETE FROM invitations WHERE lower(email)=? AND batch_id=?",
+          email,
+          g.batch_id
         );
       }
       if (g.google_group) {
@@ -85557,7 +86610,7 @@ async function featureRoutes(req, env, u) {
       g.id,
       now()
     );
-    return json({ ok: true, count: resolvedEmails.length });
+    return json({ ok: true, count: resolvedEmails.length, group_id: g.id });
   }
   if (p === "/api/admin/access" && req.method === "POST") {
     admin(u);
@@ -85627,17 +86680,12 @@ async function featureRoutes(req, env, u) {
     const emails = [...emailSet];
     if (emails.length > 2e3 || emails.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))
       fail(400, "Enter valid member email addresses.");
-    let fee = 0;
-    if (d.fee !== void 0 && d.fee !== null && d.fee !== "") {
-      fee = Math.max(0, Math.floor(Number(d.fee) || 0));
-    } else {
-      const courseRow = await one(
-        db,
-        "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
-        d.batch_id
-      );
-      fee = Math.max(0, Number(courseRow?.fee) || 0);
-    }
+    const courseRow = await one(
+      db,
+      "SELECT c.fee FROM courses c JOIN batches b ON b.course_id=c.id WHERE b.id=?",
+      d.batch_id
+    );
+    const fee = Math.max(0, Number(courseRow?.fee) || 0);
     const old = await one(db, "SELECT * FROM access_groups WHERE id=?", group);
     if (old && old.batch_id !== d.batch_id)
       fail(400, "Create a new group to change its batch.");
@@ -86296,822 +87344,6 @@ async function resultPdf(a) {
   });
 }
 
-// server/automation.js
-var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
-var uuid = () => crypto.randomUUID();
-var fail2 = (status, message2) => {
-  const e = new Error(message2);
-  e.status = status;
-  throw e;
-};
-var one2 = (db, q, ...v) => db.prepare(q).bind(...v).first();
-var all = async (db, q, ...v) => (await db.prepare(q).bind(...v).all()).results;
-var run2 = (db, q, ...v) => db.prepare(q).bind(...v).run();
-var response = (v) => Response.json(v, { headers: { "Cache-Control": "no-store" } });
-var text = (v, label, max = 500) => {
-  if (typeof v !== "string" || !v.trim() || v.length > max)
-    fail2(400, `${label} is required (max ${max} characters).`);
-  return v.trim();
-};
-var fileId = (v) => typeof v === "string" && /^[a-zA-Z0-9_-]{10,200}$/.test(v);
-var STUDENT_CONTENT_KINDS = [
-  "notes",
-  "slides",
-  "lab",
-  "guide",
-  "recording",
-  "image",
-  "sop",
-  "test_link"
-];
-var DEFAULT_EXCLUDED_FOLDERS = [
-  "do_not_share",
-  "trainer_only",
-  "lab_answers",
-  "student_submissions"
-];
-function parseSourceConfig(raw) {
-  let parsed = {};
-  if (typeof raw === "string" && raw.trim()) {
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      parsed = {};
-    }
-  } else if (raw && typeof raw === "object") {
-    parsed = raw;
-  }
-  const excluded_folders = Array.isArray(parsed.excluded_folders) ? [
-    ...new Set(
-      parsed.excluded_folders.map(
-        (x) => String(x || "").trim().toLowerCase().replace(/\s+/g, "_")
-      ).filter(Boolean)
-    )
-  ] : [...DEFAULT_EXCLUDED_FOLDERS];
-  const excluded_extensions = Array.isArray(parsed.excluded_extensions) ? [
-    ...new Set(
-      parsed.excluded_extensions.map(
-        (x) => String(x || "").trim().toLowerCase().replace(/^\.+/, "")
-      ).filter(Boolean)
-    )
-  ] : [];
-  const auto_daily_test = parsed.auto_daily_test === void 0 ? true : Boolean(parsed.auto_daily_test);
-  return {
-    excluded_folders,
-    excluded_extensions,
-    auto_daily_test
-  };
-}
-function folderInput(value) {
-  value = text(value, "Drive folder", 300);
-  if (/^https?:/i.test(value)) {
-    let url3;
-    try {
-      url3 = new URL(value);
-    } catch {
-      fail2(400, "Enter a Google Drive folder link or exact folder name.");
-    }
-    const match = url3.pathname.match(
-      /^\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)\/?$/
-    );
-    if (url3.protocol !== "https:" || url3.hostname !== "drive.google.com" || !match || !fileId(match[1]))
-      fail2(400, "Use a Google Drive folder link.");
-    return { input: value, id: match[1] };
-  }
-  return { input: value, id: null };
-}
-function classifyMaterial(name, path, mime = "", sourceConfig = {}) {
-  const cfg = parseSourceConfig(sourceConfig);
-  const lowerName = String(name || "").toLowerCase();
-  const lowerPath = String(path || "").toLowerCase();
-  const s = (lowerPath + "/" + lowerName).toLowerCase();
-  const segments = lowerPath.split("/").map((seg) => seg.trim().replace(/\s+/g, "_")).filter(Boolean);
-  if (segments.some((seg) => cfg.excluded_folders.includes(seg))) {
-    return "private";
-  }
-  if (cfg.excluded_extensions.length && cfg.excluded_extensions.some((ext) => lowerName.endsWith("." + ext))) {
-    return "private";
-  }
-  if (/(^|[\s/_.-])(answers?|solutions?|rubrics?|results?|responses?|grading|instructor|trainer|trainer_only|do_not_share|keys?)([\s/_.-]|$)/.test(
-    s
-  ) || mime === "application/vnd.google-apps.spreadsheet")
-    return "private";
-  if (/(^|[\s/_.-])(draft|temp|unfinished|working)([\s/_.-]|$)/.test(s))
-    return "private";
-  if (mime === "application/vnd.google-apps.form" || /knowledge_tests|quiz|assessment|test_questions/.test(s))
-    return "test_link";
-  if (/recording/.test(s) || mime.startsWith("video/") || mime.startsWith("audio/"))
-    return "recording";
-  if (/lab_questions|(^|[ /_-])labs?([ /_.-]|$)/.test(s)) return "lab";
-  if (/resource_creation|guide|runbook|cheatsheet/.test(s)) return "guide";
-  if (/sop|checklist/.test(s)) return "sop";
-  if (/\.pptx?$/.test(s) || mime === "application/vnd.google-apps.presentation")
-    return "slides";
-  if (/\.(png|jpe?g|webp|svg)$/.test(s) || mime.startsWith("image/"))
-    return "image";
-  if (/notes|\.(pdf|docx?|md|txt|ya?ml|sh|py|json|zip|csv|xlsx)$/.test(s) || mime === "application/vnd.google-apps.document")
-    return "notes";
-  return "private";
-}
-function driveUrl(value, id2) {
-  let u;
-  try {
-    u = new URL(value);
-  } catch {
-    fail2(400, "Invalid Drive URL.");
-  }
-  if (u.protocol !== "https:" || !["drive.google.com", "docs.google.com"].includes(u.hostname) || !u.pathname.split("/").includes(id2))
-    fail2(400, "URL must identify the imported Drive file.");
-  return u.href;
-}
-function lesson(name, path = "") {
-  const combined = `${path}/${name}`;
-  const m = combined.match(/(?:day|lesson|topic|module)[ _-]*0*(\d{1,3})/i);
-  return m ? Number(m[1]) : 1;
-}
-function extractClassDate(item) {
-  if (typeof item.class_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.class_date)) {
-    return item.class_date;
-  }
-  const combined = `${item.source_path || ""} ${item.name || ""}`;
-  const isoMatch = combined.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  if (isoMatch) return isoMatch[1];
-  const ts = item.modified_time || item.revision || "";
-  if (typeof ts === "string" && /^\d{4}-\d{2}-\d{2}T/.test(ts)) {
-    return istDateInfo(ts).dateKey;
-  }
-  return istDateInfo().dateKey;
-}
-async function saveSource(db, batchId, input, enabled2 = true, configInput = null) {
-  if (!await one2(db, "SELECT id FROM batches WHERE id=?", batchId))
-    fail2(400, "Choose an existing batch.");
-  const parsed = folderInput(input), old = await one2(
-    db,
-    "SELECT * FROM automation_sources WHERE batch_id=?",
-    batchId
-  );
-  const mergedConfig = JSON.stringify(
-    parseSourceConfig(configInput !== null ? configInput : old?.config)
-  );
-  if (old) {
-    const changed = old.folder_input !== parsed.input;
-    await run2(
-      db,
-      `UPDATE automation_sources SET folder_input=?,folder_id=?,folder_name=?,enabled=?,status=?,last_error=?,sync_requested=1,generation=generation+?,config=? WHERE id=?`,
-      parsed.input,
-      changed ? parsed.id : old.folder_id,
-      changed ? null : old.folder_name,
-      enabled2 ? 1 : 0,
-      changed ? "pending" : old.status,
-      changed ? null : old.last_error,
-      changed ? 1 : 0,
-      mergedConfig,
-      old.id
-    );
-    if (changed) {
-      await db.batch([
-        db.prepare(
-          "UPDATE import_runs SET status='failed',finished=?,message='Source folder changed; scan cancelled.' WHERE source_id=? AND status='running'"
-        ).bind(now2(), old.id),
-        db.prepare(
-          "UPDATE import_items SET status='superseded',review_note='Source folder changed before review.' WHERE source_id=? AND generation=? AND status='pending'"
-        ).bind(old.id, old.generation)
-      ]);
-    }
-    return old.id;
-  }
-  const id2 = uuid();
-  await run2(
-    db,
-    "INSERT INTO automation_sources (id,batch_id,folder_input,folder_id,enabled,config,created) VALUES (?,?,?,?,?,?,?)",
-    id2,
-    batchId,
-    parsed.input,
-    parsed.id,
-    enabled2 ? 1 : 0,
-    mergedConfig,
-    now2()
-  );
-  return id2;
-}
-async function audit(db, actor, action5, entity) {
-  await run2(
-    db,
-    "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)",
-    uuid(),
-    actor,
-    action5,
-    entity,
-    now2()
-  );
-}
-async function automationState(db) {
-  return {
-    sources: await all(
-      db,
-      "SELECT s.*,b.name batch_name,b.course_id FROM automation_sources s JOIN batches b ON b.id=s.batch_id ORDER BY s.created DESC"
-    ),
-    items: await all(
-      db,
-      "SELECT i.*,s.batch_id,b.name batch_name FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500"
-    ),
-    runs: await all(
-      db,
-      "SELECT r.*,b.name batch_name FROM import_runs r JOIN automation_sources s ON s.id=r.source_id JOIN batches b ON b.id=s.batch_id ORDER BY r.started DESC LIMIT 100"
-    )
-  };
-}
-async function adminAutomation(req, env, u) {
-  staff(u);
-  const db = env.DB, p = new URL(req.url).pathname;
-  const runtime = { importer_configured: !!env.IMPORTER_TOKEN_SHA256 };
-  if (p.endsWith("/state") && req.method === "GET")
-    return response({ ...await automationState(db), ...runtime });
-  if (req.method !== "POST") fail2(405, "Method not allowed.");
-  const d = await req.json();
-  if (p.endsWith("/source")) {
-    const id2 = await saveSource(
-      db,
-      d.batch_id,
-      d.folder_input,
-      d.enabled !== false,
-      d.config !== void 0 ? d.config : null
-    );
-    await audit(db, u.id, "save:automation_source", id2);
-    return response({ id: id2 });
-  }
-  if (p.endsWith("/queue") || p.endsWith("/sync")) {
-    const source = await one2(
-      db,
-      "SELECT * FROM automation_sources WHERE id=?",
-      d.source_id
-    );
-    if (!source) fail2(404, "Source not found.");
-    if (!source.enabled)
-      fail2(400, "Enable this source before requesting a scan.");
-    await run2(
-      db,
-      "UPDATE automation_sources SET sync_requested=1 WHERE id=?",
-      source.id
-    );
-    const dispatched = p.endsWith("/sync") ? await wakeEngine(env, source.id) : false;
-    return response({
-      ok: true,
-      dispatched,
-      message: dispatched ? "Azure accepted an immediate scan. Check Run history for completion." : "Queued for the next scheduled scan. Configure the Azure engine endpoint to enable immediate Sync Up."
-    });
-  }
-  if (p.endsWith("/review")) {
-    const i = await one2(
-      db,
-      "SELECT i.*,s.batch_id,s.generation current_generation,b.course_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id WHERE i.id=?",
-      d.id
-    );
-    if (!i) fail2(404, "Import not found.");
-    if (i.generation !== i.current_generation)
-      fail2(409, "The source folder changed. Review a current import.");
-    const requestedKind = d.kind || d.override_kind || null;
-    const hasValidOverride = requestedKind && STUDENT_CONTENT_KINDS.includes(requestedKind);
-    if (d.action === "reject") {
-      if (i.status !== "pending" && i.status !== "restricted")
-        fail2(409, "This revision has already been reviewed or is restricted.");
-      await run2(
-        db,
-        "UPDATE import_items SET status='rejected',kind=COALESCE(?,kind),review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?",
-        requestedKind === "private" ? "private" : null,
-        String(d.note || "").slice(0, 2e3),
-        u.id,
-        now2(),
-        i.id
-      );
-      await audit(db, u.id, "reject:import", i.id);
-      return response({ ok: true });
-    }
-    if (i.status !== "pending" && !(i.status === "restricted" && hasValidOverride))
-      fail2(409, "This revision has already been reviewed or is restricted.");
-    if (d.action !== "approve") fail2(400, "Choose approve or reject.");
-    if (d.confirmed_student_safe !== true)
-      fail2(
-        400,
-        "Review the file and confirm that it is safe to share with students."
-      );
-    const effectiveKind = hasValidOverride ? requestedKind : i.kind;
-    if (effectiveKind === "private")
-      fail2(
-        403,
-        "Instructor material and result workbooks cannot be published to students."
-      );
-    const newer = await one2(
-      db,
-      "SELECT id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND created>?",
-      i.source_id,
-      i.generation,
-      i.drive_file_id,
-      i.created
-    );
-    if (newer)
-      fail2(409, "A newer revision is available. Review the latest revision.");
-    const order = Number(d.topic_order || i.topic_order);
-    if (!Number.isInteger(order) || order < 1 || order > 100)
-      fail2(400, "Topic number must be between 1 and 100.");
-    let url3 = i.source_url;
-    if (effectiveKind === "test_link") {
-      try {
-        const parsed = new URL(d.student_url);
-        const isDocsForm = parsed.protocol === "https:" && parsed.hostname === "docs.google.com" && /^\/forms\/d\/(?:e\/)?[\w-]+\/viewform\/?$/.test(parsed.pathname);
-        const isShortForm = parsed.protocol === "https:" && parsed.hostname === "forms.gle" && /^\/[\w-]{6,64}\/?$/.test(parsed.pathname);
-        if (!isDocsForm && !isShortForm) throw 0;
-        url3 = parsed.href;
-      } catch {
-        fail2(
-          400,
-          "Paste a published Google Form student link (https://forms.gle/... or https://docs.google.com/forms/.../viewform)."
-        );
-      }
-    }
-    const previous = await one2(
-      db,
-      "SELECT content_id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND content_id IS NOT NULL ORDER BY reviewed_at DESC LIMIT 1",
-      i.source_id,
-      i.generation,
-      i.drive_file_id
-    );
-    const cid = previous?.content_id || uuid(), title = text(d.title || i.title, "Title", 200), topic = text(d.topic || i.topic, "Topic", 200);
-    const instructions = String(d.body || "").slice(0, 3e4);
-    const timestamp = now2();
-    await db.batch([
-      db.prepare(
-        "INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,url,starts_at,duration,file_id,published,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,topic=excluded.topic,topic_order=excluded.topic_order,body=excluded.body,url=excluded.url,file_id=excluded.file_id,published=1"
-      ).bind(
-        cid,
-        i.course_id,
-        i.batch_id,
-        effectiveKind,
-        title,
-        topic,
-        order,
-        instructions,
-        i.file_id && effectiveKind !== "test_link" ? "" : url3,
-        "",
-        60,
-        effectiveKind === "test_link" ? null : i.file_id,
-        1,
-        timestamp
-      ),
-      db.prepare(
-        "UPDATE import_items SET status='superseded' WHERE source_id=? AND generation=? AND drive_file_id=? AND status='published'"
-      ).bind(i.source_id, i.generation, i.drive_file_id),
-      db.prepare(
-        "UPDATE import_items SET status='published',kind=?,content_id=?,title=?,topic=?,topic_order=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?"
-      ).bind(
-        effectiveKind,
-        cid,
-        title,
-        topic,
-        order,
-        String(d.note || "").slice(0, 2e3),
-        u.id,
-        timestamp,
-        i.id
-      ),
-      db.prepare(
-        "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)"
-      ).bind(uuid(), u.id, "publish:import", i.id, timestamp)
-    ]);
-    return response({ ok: true, content_id: cid });
-  }
-  if (p.endsWith("/approve-batch")) {
-    if (d.confirmed_student_safe !== true)
-      fail2(
-        400,
-        "Confirm that the selected items are safe to publish to students."
-      );
-    let candidates = [];
-    if (Array.isArray(d.item_ids) && d.item_ids.length) {
-      for (const itemId of [...new Set(d.item_ids)].slice(0, 100)) {
-        const row = await one2(
-          db,
-          "SELECT i.*,s.batch_id,s.generation current_generation,b.course_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id WHERE i.id=?",
-          itemId
-        );
-        if (row) candidates.push(row);
-      }
-    } else if (d.batch_id) {
-      candidates = await all(
-        db,
-        "SELECT i.*,s.batch_id,s.generation current_generation,b.course_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id WHERE s.batch_id=? AND i.status='pending' AND i.generation=s.generation ORDER BY i.created ASC",
-        d.batch_id
-      );
-      if (d.class_date) {
-        candidates = candidates.filter((c) => c.class_date === d.class_date);
-      }
-    } else {
-      fail2(400, "Specify batch_id or item_ids for bunch approval.");
-    }
-    const eligible = candidates.filter(
-      (i) => i.status === "pending" && i.generation === i.current_generation && STUDENT_CONTENT_KINDS.includes(i.kind) && i.kind !== "test_link"
-    );
-    if (!eligible.length)
-      fail2(400, "No pending student-safe items matched for bunch approval.");
-    const contentIds = [];
-    const timestamp = now2();
-    for (const i of eligible) {
-      const newer = await one2(
-        db,
-        "SELECT id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND created>?",
-        i.source_id,
-        i.generation,
-        i.drive_file_id,
-        i.created
-      );
-      if (newer) continue;
-      const previous = await one2(
-        db,
-        "SELECT content_id FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND content_id IS NOT NULL ORDER BY reviewed_at DESC LIMIT 1",
-        i.source_id,
-        i.generation,
-        i.drive_file_id
-      );
-      const cid = previous?.content_id || uuid();
-      const order = Number(d.topic_order || i.topic_order) || 1;
-      const topic = String(
-        d.topic || (i.topic === "Needs topic review" ? `Topic ${order}` : i.topic)
-      ).slice(0, 200);
-      const title = String(i.title || "Class material").slice(0, 200);
-      await db.batch([
-        db.prepare(
-          "INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,url,starts_at,duration,file_id,published,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,topic=excluded.topic,topic_order=excluded.topic_order,url=excluded.url,file_id=excluded.file_id,published=1"
-        ).bind(
-          cid,
-          i.course_id,
-          i.batch_id,
-          i.kind,
-          title,
-          topic,
-          Math.min(100, Math.max(1, order)),
-          "",
-          i.file_id ? "" : i.source_url,
-          "",
-          60,
-          i.file_id,
-          1,
-          timestamp
-        ),
-        db.prepare(
-          "UPDATE import_items SET status='superseded' WHERE source_id=? AND generation=? AND drive_file_id=? AND status='published'"
-        ).bind(i.source_id, i.generation, i.drive_file_id),
-        db.prepare(
-          "UPDATE import_items SET status='published',content_id=?,topic=?,topic_order=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?"
-        ).bind(
-          cid,
-          topic,
-          Math.min(100, Math.max(1, order)),
-          String(d.note || "Bunch approved").slice(0, 2e3),
-          u.id,
-          timestamp,
-          i.id
-        )
-      ]);
-      contentIds.push(cid);
-    }
-    await audit(
-      db,
-      u.id,
-      "approve_batch:import",
-      d.batch_id || eligible[0].batch_id
-    );
-    return response({
-      ok: true,
-      approved_count: contentIds.length,
-      content_ids: contentIds
-    });
-  }
-  if (p.endsWith("/reject-batch")) {
-    if (!Array.isArray(d.item_ids) || !d.item_ids.length || d.item_ids.length > 100)
-      fail2(400, "Select between 1 and 100 items to reject.");
-    const uniqueIds = [
-      ...new Set(d.item_ids.filter((id2) => typeof id2 === "string" && id2.trim()))
-    ];
-    if (!uniqueIds.length)
-      fail2(400, "Select at least one valid item to reject.");
-    const eligible = [];
-    for (const itemId of uniqueIds) {
-      const row = await one2(
-        db,
-        "SELECT id,status FROM import_items WHERE id=? AND status IN ('pending','restricted')",
-        itemId
-      );
-      if (row) eligible.push(row);
-    }
-    const reviewNote = String(d.note || "Bulk rejected").slice(0, 2e3);
-    const timestamp = now2();
-    if (eligible.length) {
-      await db.batch([
-        ...eligible.map(
-          (row) => db.prepare(
-            "UPDATE import_items SET status='rejected',review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND status IN ('pending','restricted')"
-          ).bind(reviewNote, u.id, timestamp, row.id)
-        ),
-        db.prepare(
-          "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)"
-        ).bind(
-          uuid(),
-          u.id,
-          "reject_batch:import",
-          `${eligible.length} items`,
-          timestamp
-        )
-      ]);
-    } else {
-      await audit(db, u.id, "reject_batch:import", "0 items");
-    }
-    return response({ ok: true, rejected_count: eligible.length });
-  }
-  fail2(404, "Automation action not found.");
-}
-async function authenticate(req, env) {
-  const token = req.headers.get("X-Arks-Importer-Token");
-  if (!env.IMPORTER_TOKEN_SHA256 || !token || token.length > 8e3)
-    fail2(401, "Automation credentials are missing or invalid.");
-  const hash2 = Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))
-    )
-  ).map((b) => b.toString(16).padStart(2, "0")).join("");
-  if (hash2.length !== env.IMPORTER_TOKEN_SHA256.length)
-    fail2(401, "Automation credentials are invalid.");
-  let diff = 0;
-  for (let i = 0; i < hash2.length; i++)
-    diff |= hash2.charCodeAt(i) ^ env.IMPORTER_TOKEN_SHA256.charCodeAt(i);
-  if (diff) fail2(401, "Automation credentials are invalid.");
-}
-async function activeRun(db, id2) {
-  const r = await one2(
-    db,
-    "SELECT r.*,s.folder_id,s.enabled,s.config source_config,s.generation current_generation FROM import_runs r JOIN automation_sources s ON s.id=r.source_id WHERE r.id=?",
-    id2
-  );
-  if (!r || r.status !== "running" || !r.enabled || r.generation !== r.current_generation || Date.now() - Date.parse(r.started) > 50 * 6e4)
-    fail2(409, "The scan is no longer active. Claim a new scan.");
-  return r;
-}
-async function serviceAutomation(req, env) {
-  await authenticate(req, env);
-  if (new URL(req.url).pathname === "/api/automation/job-file")
-    return engineFile(req, env);
-  const jobResponse = await engineRoutes(req, env);
-  if (jobResponse) return jobResponse;
-  const p = new URL(req.url).pathname, db = env.DB;
-  if (req.method === "GET" && p.endsWith("/sources"))
-    return response({
-      sources: (await automationState(db)).sources,
-      policy: "Import drafts only. Never publish, change grades or modify student records.",
-      version: 2
-    });
-  if (req.method === "GET" && p.endsWith("/state"))
-    return response(await automationState(db));
-  if (req.method !== "POST") fail2(405, "Method not allowed.");
-  if (p.endsWith("/upload")) {
-    const form = await req.formData(), itemId = form.get("item_id"), file = form.get("file");
-    await activeRun(db, form.get("run_id"));
-    const item = await one2(db, "SELECT * FROM import_items WHERE id=?", itemId), r = await activeRun(db, form.get("run_id"));
-    if (!item || item.source_id !== r.source_id || item.generation !== r.generation)
-      fail2(400, "File must belong to this scan.");
-    if (item.status !== "pending" || item.kind === "private")
-      fail2(409, "This item cannot receive a student attachment.");
-    if (!file || typeof file === "string" || file.size < 1 || file.size > 20 * 1024 * 1024)
-      fail2(400, "File must be between 1 byte and 20 MB.");
-    if (!/\.(pdf|pptx|ppt|docx|doc|txt|md|png|jpg|jpeg|webp|svg|zip|xlsx|csv|yaml|yml|sh|py|json)$/i.test(
-      file.name
-    ))
-      fail2(400, "Unsupported attachment format.");
-    if (item.file_id)
-      return response({ file_id: item.file_id, duplicate: true });
-    const fid = uuid();
-    await env.BUCKET.put(fid, await file.arrayBuffer());
-    try {
-      await db.batch([
-        db.prepare(
-          "INSERT INTO files (id,owner_id,name,mime,size,created) VALUES (?,?,?,?,?,?)"
-        ).bind(
-          fid,
-          "automation",
-          file.name.slice(0, 200),
-          file.type || "application/octet-stream",
-          file.size,
-          now2()
-        ),
-        db.prepare(
-          "UPDATE import_items SET file_id=?,warning=? WHERE id=? AND file_id IS NULL"
-        ).bind(
-          fid,
-          "Review the imported document, including any presenter notes, before releasing it.",
-          item.id
-        )
-      ]);
-    } catch (e) {
-      await env.BUCKET.delete(fid);
-      throw e;
-    }
-    return response({ file_id: fid });
-  }
-  const d = await req.json();
-  if (p.endsWith("/prepare")) {
-    const name = text(d.batch_name, "Batch name", 200);
-    const courses = await all(
-      db,
-      "SELECT id FROM courses WHERE id=?",
-      d.course_id
-    );
-    if (!courses.length)
-      fail2(
-        409,
-        "Open the campus once as owner to initialize the course before configuring automation."
-      );
-    let b = await one2(
-      db,
-      "SELECT * FROM batches WHERE name=? AND course_id=?",
-      name,
-      d.course_id
-    );
-    if (!b) {
-      b = { id: uuid() };
-      await run2(
-        db,
-        "INSERT INTO batches (id,course_id,name,start_date,end_date,timezone,covered,status) VALUES (?,?,?,?,?,?,?,?)",
-        b.id,
-        d.course_id,
-        name,
-        "",
-        "",
-        "Asia/Kolkata",
-        0,
-        "upcoming"
-      );
-    }
-    const source_id = await saveSource(db, b.id, d.folder_input, true);
-    await audit(db, "automation", "configure:batch_source", source_id);
-    return response({ batch_id: b.id, source_id });
-  }
-  if (p.endsWith("/claim")) {
-    const s = await one2(
-      db,
-      "SELECT * FROM automation_sources WHERE id=?",
-      d.source_id
-    );
-    if (!s || !s.enabled) fail2(400, "Source is not enabled.");
-    const cutoff = new Date(Date.now() - 50 * 6e4).toISOString();
-    await run2(
-      db,
-      "UPDATE import_runs SET status='failed',finished=?,message='Scan lease expired; safe to retry.' WHERE source_id=? AND status='running' AND started<?",
-      now2(),
-      s.id,
-      cutoff
-    );
-    const id2 = uuid(), created = await run2(
-      db,
-      "INSERT INTO import_runs (id,source_id,generation,status,started) SELECT ?,?,?,'running',? WHERE NOT EXISTS (SELECT 1 FROM import_runs WHERE source_id=? AND status='running')",
-      id2,
-      s.id,
-      s.generation,
-      now2(),
-      s.id
-    );
-    if (created.meta?.changes === 0)
-      fail2(409, "A scan is already in progress.");
-    await run2(
-      db,
-      "UPDATE automation_sources SET status='scanning',last_error=NULL,sync_requested=0 WHERE id=?",
-      s.id
-    );
-    return response({ run_id: id2, source: s });
-  }
-  if (p.endsWith("/resolve")) {
-    const r = await activeRun(db, d.run_id);
-    if (!fileId(d.folder_id)) fail2(400, "Invalid Drive folder ID.");
-    const s = await one2(
-      db,
-      "SELECT * FROM automation_sources WHERE id=?",
-      r.source_id
-    );
-    if (s.folder_id && s.folder_id !== d.folder_id)
-      fail2(400, "Folder does not match the configured source.");
-    if (!s.folder_id && s.folder_input !== d.folder_name)
-      fail2(400, "Folder name must exactly match the configured name.");
-    await run2(
-      db,
-      "UPDATE automation_sources SET folder_id=?,folder_name=? WHERE id=?",
-      d.folder_id,
-      text(d.folder_name, "Folder name", 300),
-      s.id
-    );
-    return response({ ok: true });
-  }
-  if (p.endsWith("/ingest")) {
-    const r = await activeRun(db, d.run_id);
-    if (!r.folder_id) fail2(409, "Resolve the source folder before importing.");
-    if (!Array.isArray(d.items) || d.items.length > 50)
-      fail2(400, "Send at most 50 items per request.");
-    const sourceCfg = parseSourceConfig(r.source_config);
-    const output = [];
-    for (const v of d.items) {
-      if (!fileId(v.drive_file_id)) fail2(400, "Invalid source file ID.");
-      if (!Array.isArray(v.ancestor_ids) || !v.ancestor_ids.includes(r.folder_id))
-        fail2(400, "File must be inside the configured source folder.");
-      const name = text(v.name, "Filename", 300), path = text(v.source_path, "Source path", 1e3), mime = text(v.mime, "MIME type", 150), revision = text(v.revision, "Revision", 200), kind = classifyMaterial(name, path, mime, sourceCfg), url3 = driveUrl(v.url, v.drive_file_id), order = lesson(name, path), classDate = extractClassDate(v), size = Number(v.size || 0);
-      if (!Number.isSafeInteger(size) || size < 0)
-        fail2(400, "Invalid file size.");
-      const warning = kind === "private" ? "Instructor-only, excluded folder/type, draft, or result data. Override category only if confirmed safe for students." : kind === "test_link" ? "A published student Google Form link is required. Prompts and answer keys must remain private." : "Drive links retain their existing sharing permissions. A copied attachment can be opened within the portal after approval.";
-      const old = await one2(
-        db,
-        "SELECT id,status,file_id,class_date FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
-        r.source_id,
-        r.generation,
-        v.drive_file_id,
-        revision
-      );
-      if (old) {
-        if (old.status === "restricted" && kind !== "private") {
-          await run2(
-            db,
-            "UPDATE import_items SET kind=?, status='pending', warning=? WHERE id=?",
-            kind,
-            warning,
-            old.id
-          );
-          output.push({
-            ...old,
-            status: "pending",
-            kind,
-            reclassified: true
-          });
-          continue;
-        }
-        output.push({ ...old, duplicate: true });
-        continue;
-      }
-      const id2 = uuid();
-      await run2(
-        db,
-        "INSERT OR IGNORE INTO import_items (id,source_id,generation,drive_file_id,revision,title,kind,topic,topic_order,source_path,source_url,mime,size,status,warning,class_date,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        id2,
-        r.source_id,
-        r.generation,
-        v.drive_file_id,
-        revision,
-        name.replace(/\.[^.]+$/, ""),
-        kind,
-        order === 1 && !/day|lesson|topic|module/i.test(`${path}/${name}`) ? "Needs topic review" : `Day ${order}`,
-        Math.min(100, Math.max(1, order)),
-        path,
-        url3,
-        mime,
-        size,
-        kind === "private" ? "restricted" : "pending",
-        warning,
-        classDate,
-        now2()
-      );
-      const saved = await one2(
-        db,
-        "SELECT id,status,file_id,class_date FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
-        r.source_id,
-        r.generation,
-        v.drive_file_id,
-        revision
-      );
-      output.push(saved);
-    }
-    return response({ items: output });
-  }
-  if (p.endsWith("/finish")) {
-    const r = await activeRun(db, d.run_id);
-    const status = d.status === "succeeded" ? "succeeded" : d.status === "partial" ? "partial" : "failed", message2 = String(d.message || "").slice(0, 3e3);
-    await db.batch([
-      db.prepare(
-        "UPDATE import_runs SET status=?,finished=?,message=?,discovered=? WHERE id=?"
-      ).bind(
-        status,
-        now2(),
-        message2,
-        Number.isInteger(d.discovered) ? Math.max(0, d.discovered) : 0,
-        r.id
-      ),
-      db.prepare(
-        "UPDATE automation_sources SET status=?,last_sync=?,last_error=? WHERE id=? AND generation=?"
-      ).bind(
-        status === "succeeded" ? "ready" : status,
-        now2(),
-        status === "succeeded" ? null : message2,
-        r.source_id,
-        r.generation
-      )
-    ]);
-    return response({ ok: true });
-  }
-  fail2(404, "Automation endpoint not found.");
-}
-
 // server/seed.js
 var syllabus = [
   {
@@ -87472,6 +87704,9 @@ async function handle(req, env) {
       "SELECT b.* FROM batches b JOIN enrollments e ON e.batch_id=b.id WHERE e.user_id=? ORDER BY b.start_date DESC",
       u.id
     );
+    if (u.role === "trainer") {
+      batches = batches.filter((b) => isBatchAssignedToTrainer(b, u));
+    }
     const courses = isStaff(u) ? await rows2(db, "SELECT * FROM courses") : await rows2(
       db,
       "SELECT DISTINCT c.* FROM courses c JOIN batches b ON b.course_id=c.id JOIN enrollments e ON e.batch_id=b.id WHERE e.user_id=?",
@@ -88072,6 +88307,28 @@ async function adminApi(req, db, u, p) {
         `SELECT ${n === "attempts" ? "id,test_id,user_id,batch_id,started,submitted,score,total,grading_status,summary" : "*"} FROM ${n} LIMIT 5000`
       );
     }
+    if (u.role === "trainer") {
+      data.batches = data.batches.filter((b) => isBatchAssignedToTrainer(b, u));
+      const allowedBatchIds = new Set(data.batches.map((b) => b.id));
+      for (const table2 of [
+        "invitations",
+        "enrollments",
+        "submissions",
+        "tickets",
+        "attempts",
+        "completions",
+        "automation_sources",
+        "access_groups"
+      ]) {
+        data[table2] = data[table2].filter(
+          (r) => allowedBatchIds.has(r.batch_id)
+        );
+      }
+      const allowedGroupIds = new Set(data.access_groups.map((g) => g.id));
+      data.group_members = data.group_members.filter(
+        (m) => allowedGroupIds.has(m.group_id)
+      );
+    }
     data.audit = await rows2(
       db,
       "SELECT * FROM audit ORDER BY created DESC LIMIT 100"
@@ -88086,6 +88343,7 @@ async function adminApi(req, db, u, p) {
     let fields;
     if (kind === "courses") {
       admin(u);
+      const old = await one3(db, "SELECT * FROM courses WHERE id=?", key);
       let syllabus2;
       try {
         syllabus2 = JSON.parse(v.syllabus);
@@ -88094,12 +88352,24 @@ async function adminApi(req, db, u, p) {
       } catch {
         fail3(400, "Syllabus must be a JSON list of title and detail objects.");
       }
-      if (!/^[A-Z]{3}$/.test((v.currency || "INR").toUpperCase()))
+      if (old) {
+        if (v.fee !== void 0 && integer(v.fee, "fee") !== Number(old.fee)) {
+          fail3(
+            400,
+            "Course fee is immutable after creation. Clone the course to create a new fee structure."
+          );
+        }
+        if (v.currency && String(v.currency).toUpperCase() !== String(old.currency).toUpperCase()) {
+          fail3(400, "Course currency is immutable after creation.");
+        }
+      }
+      const nextCurrency = old ? String(old.currency).toUpperCase() : (v.currency || "INR").toUpperCase();
+      if (!/^[A-Z]{3}$/.test(nextCurrency))
         fail3(400, "Use a valid three-letter currency.");
       try {
         new Intl.NumberFormat("en", {
           style: "currency",
-          currency: v.currency || "INR"
+          currency: nextCurrency
         }).format(0);
       } catch {
         fail3(400, "Invalid currency.");
@@ -88108,12 +88378,36 @@ async function adminApi(req, db, u, p) {
         title: required(v.title, "Title"),
         description: required(v.description, "Description", 5e3),
         syllabus: JSON.stringify(syllabus2),
-        fee: integer(v.fee, "fee"),
-        currency: required(v.currency || "INR", "Currency", 3).toUpperCase()
+        fee: old ? Number(old.fee) : integer(v.fee, "fee"),
+        currency: old ? old.currency : required(v.currency || "INR", "Currency", 3).toUpperCase()
       };
     } else if (kind === "batches") {
-      if (!await one3(db, "SELECT id FROM courses WHERE id=?", v.course_id))
-        fail3(400, "Choose a course.");
+      const old = await one3(db, "SELECT * FROM batches WHERE id=?", key);
+      if (old) await member(db, u, key);
+      let courseId = String(v.course_id || "").trim();
+      if (!courseId || courseId === "unassigned") {
+        await ensureUnassignedCourse(db);
+        courseId = "unassigned";
+      }
+      const courseRow = await one3(
+        db,
+        "SELECT * FROM courses WHERE id=?",
+        courseId
+      );
+      if (!courseRow) fail3(400, "Choose a course.");
+      if (old && old.course_id && old.course_id !== "unassigned" && old.course_id !== courseId) {
+        const enrolledCount = await one3(
+          db,
+          "SELECT COUNT(*) n FROM enrollments WHERE batch_id=?",
+          key
+        );
+        if (Number(enrolledCount?.n) > 0) {
+          fail3(
+            400,
+            "Course is locked because students are already enrolled in this batch."
+          );
+        }
+      }
       try {
         Intl.DateTimeFormat("en", { timeZone: v.timezone }).format();
       } catch {
@@ -88121,27 +88415,42 @@ async function adminApi(req, db, u, p) {
       }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(v.start_date) || !/^\d{4}-\d{2}-\d{2}$/.test(v.end_date) || v.end_date < v.start_date)
         fail3(400, "Choose valid batch dates.");
+      const oldCfg = JSON.parse(old?.config || "{}");
+      const nextCfg = safeConfig({
+        ...oldCfg,
+        ...v.config && typeof v.config === "object" ? v.config : {},
+        trainer_id: v.trainer_id !== void 0 ? String(v.trainer_id || "").trim() : oldCfg.trainer_id || "",
+        trainer_ids: v.trainer_ids !== void 0 ? v.trainer_ids : v.trainer_id !== void 0 ? v.trainer_id ? [String(v.trainer_id).trim()] : [] : oldCfg.trainer_ids
+      });
       fields = {
-        course_id: v.course_id,
+        course_id: courseId,
         name: required(v.name, "Name"),
         start_date: v.start_date,
         end_date: v.end_date,
         timezone: v.timezone,
-        covered: integer(v.covered, "covered topics", 0, 100),
-        status: ["active", "upcoming", "archived"].includes(v.status) ? v.status : "active"
+        covered: integer(v.covered ?? old?.covered ?? 0, "covered topics", 0, 100),
+        status: ["active", "upcoming", "archived"].includes(v.status) ? v.status : "active",
+        config: JSON.stringify(nextCfg)
       };
     } else if (kind === "invitations") {
       const email = required(v.email, "Email").toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
         fail3(400, "Enter a valid email.");
-      await member(db, u, v.batch_id);
+      const bRow = await member(db, u, v.batch_id);
       const targetRole = ["admin", "trainer", "student"].includes(v.role) ? v.role : "student";
       if (targetRole !== "student") admin(u);
+      const courseRow = await one3(
+        db,
+        "SELECT fee FROM courses WHERE id=?",
+        bRow.course_id
+      );
+      const courseFee = Number(courseRow?.fee) || 0;
+      const resolvedFee = courseFee > 0 ? courseFee : v.fee !== void 0 ? integer(v.fee, "fee") : 0;
       fields = {
         email,
         batch_id: v.batch_id,
         role: targetRole,
-        fee: integer(v.fee, "fee")
+        fee: resolvedFee
       };
       const exists = await one3(
         db,
@@ -88277,20 +88586,72 @@ async function adminApi(req, db, u, p) {
           );
       }
     }
-    if (kind === "batches" && typeof v.drive_folder === "string" && v.drive_folder.trim())
-      await saveSource(
+    if (kind === "batches") {
+      await ensureDefaultBatchGroup(db, key, fields.name);
+      const taggedCourse = await one3(
         db,
-        key,
-        v.drive_folder,
-        true,
-        v.drive_config !== void 0 ? v.drive_config : null
+        "SELECT fee FROM courses WHERE id=?",
+        fields.course_id
       );
+      const taggedFee = Math.max(0, Number(taggedCourse?.fee) || 0);
+      await run3(
+        db,
+        "UPDATE enrollments SET fee=? WHERE batch_id=?",
+        taggedFee,
+        key
+      );
+      await run3(
+        db,
+        "UPDATE invitations SET fee=? WHERE batch_id=?",
+        taggedFee,
+        key
+      );
+      if (typeof v.drive_folder === "string" && v.drive_folder.trim()) {
+        await saveSource(
+          db,
+          key,
+          v.drive_folder,
+          true,
+          v.drive_config !== void 0 ? v.drive_config : null
+        );
+      }
+    }
     await log2(db, u, `save:${kind}`, key);
     return json2({ id: key });
   }
   if (action5 === "delete") {
     const kind = d.entity, targetId = required(d.id, "ID");
-    if (kind === "courses") {
+    if (kind === "users") {
+      admin(u);
+      const owner = await one3(db, "SELECT value FROM settings WHERE key='owner'");
+      if (targetId === u.id || targetId === owner?.value)
+        fail3(400, "You cannot delete yourself or the campus owner.");
+      const target = await one3(db, "SELECT * FROM users WHERE id=?", targetId);
+      if (!target) fail3(404, "User not found.");
+      await run3(db, "DELETE FROM auth_sessions WHERE user_id=?", target.id);
+      await run3(db, "DELETE FROM admin_credentials WHERE user_id=?", target.id);
+      await run3(
+        db,
+        "DELETE FROM group_members WHERE lower(email)=lower(?)",
+        target.email
+      );
+      await run3(
+        db,
+        "DELETE FROM invitations WHERE lower(email)=lower(?)",
+        target.email
+      );
+      await run3(db, "DELETE FROM completions WHERE user_id=?", target.id);
+      await run3(db, "DELETE FROM submissions WHERE user_id=?", target.id);
+      await run3(db, "DELETE FROM tickets WHERE user_id=?", target.id);
+      await run3(db, "DELETE FROM attempts WHERE user_id=?", target.id);
+      await run3(
+        db,
+        "DELETE FROM payments WHERE enrollment_id IN (SELECT id FROM enrollments WHERE user_id=?)",
+        target.id
+      );
+      await run3(db, "DELETE FROM enrollments WHERE user_id=?", target.id);
+      await run3(db, "DELETE FROM users WHERE id=?", target.id);
+    } else if (kind === "courses") {
       admin(u);
       if (await one3(db, "SELECT id FROM batches WHERE course_id=?", targetId))
         fail3(400, "Delete or archive batches in this course before deleting it.");
@@ -88298,6 +88659,7 @@ async function adminApi(req, db, u, p) {
       await run3(db, "DELETE FROM tests WHERE course_id=?", targetId);
       await run3(db, "DELETE FROM courses WHERE id=?", targetId);
     } else if (kind === "batches") {
+      await member(db, u, targetId);
       if (await one3(db, "SELECT id FROM enrollments WHERE batch_id=?", targetId))
         fail3(400, "Remove student enrollments before deleting this batch.");
       const sources = await rows2(
@@ -88361,6 +88723,7 @@ async function adminApi(req, db, u, p) {
       required(d.attempt_id, "Attempt ID")
     );
     if (!a) fail3(404, "Attempt not found.");
+    await member(db, u, a.batch_id);
     if (d.mode === "reset") {
       await run3(
         db,
@@ -88392,8 +88755,14 @@ async function adminApi(req, db, u, p) {
   }
   if (action5 === "bulk-invite") {
     const batchId = required(d.batch_id, "Batch");
-    await member(db, u, batchId);
-    const defaultFee = integer(d.fee || 0, "fee");
+    const bRow = await member(db, u, batchId);
+    const courseRow = await one3(
+      db,
+      "SELECT fee FROM courses WHERE id=?",
+      bRow.course_id
+    );
+    const courseFee = Number(courseRow?.fee) || 0;
+    const defaultFee = courseFee > 0 ? courseFee : integer(d.fee || 0, "fee");
     let entries = [];
     if (Array.isArray(d.entries)) {
       entries = d.entries;
@@ -88416,7 +88785,7 @@ async function adminApi(req, db, u, p) {
       const email = String(entry.email || "").trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
         fail3(400, `Invalid email address: ${email || "empty"}`);
-      const fee = Number.isSafeInteger(Number(entry.fee)) ? Math.max(0, Number(entry.fee)) : defaultFee;
+      const fee = courseFee > 0 ? courseFee : Number.isSafeInteger(Number(entry.fee)) ? Math.max(0, Number(entry.fee)) : defaultFee;
       await run3(
         db,
         "INSERT INTO invitations (id,email,batch_id,role,fee) VALUES (?,?,?,'student',?) ON CONFLICT(email,batch_id) DO UPDATE SET fee=excluded.fee",

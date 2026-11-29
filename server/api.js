@@ -6,9 +6,24 @@ import {
   written,
   objectiveCorrect,
 } from "../shared/assessment.js";
-import { member, admin, staff, isStaff, verifyOrigin } from "./common.js";
+import {
+  member,
+  admin,
+  staff,
+  isStaff,
+  isBatchAssignedToTrainer,
+  verifyOrigin,
+} from "./common.js";
 import { authRoutes, sessionUser } from "./auth.js";
-import { featureRoutes, queueJob, wakeEngine, sanitizeSummary } from "./features.js";
+import {
+  featureRoutes,
+  queueJob,
+  wakeEngine,
+  sanitizeSummary,
+  safeConfig,
+  ensureUnassignedCourse,
+  ensureDefaultBatchGroup,
+} from "./features.js";
 import {
   serviceAutomation,
   adminAutomation,
@@ -227,6 +242,9 @@ async function handle(req, env) {
           "SELECT b.* FROM batches b JOIN enrollments e ON e.batch_id=b.id WHERE e.user_id=? ORDER BY b.start_date DESC",
           u.id,
         );
+    if (u.role === "trainer") {
+      batches = batches.filter((b) => isBatchAssignedToTrainer(b, u));
+    }
     const courses = isStaff(u)
       ? await rows(db, "SELECT * FROM courses")
       : await rows(
@@ -868,6 +886,28 @@ async function adminApi(req, db, u, p) {
         } FROM ${n} LIMIT 5000`,
       );
     }
+    if (u.role === "trainer") {
+      data.batches = data.batches.filter((b) => isBatchAssignedToTrainer(b, u));
+      const allowedBatchIds = new Set(data.batches.map((b) => b.id));
+      for (const table of [
+        "invitations",
+        "enrollments",
+        "submissions",
+        "tickets",
+        "attempts",
+        "completions",
+        "automation_sources",
+        "access_groups",
+      ]) {
+        data[table] = data[table].filter((r) =>
+          allowedBatchIds.has(r.batch_id),
+        );
+      }
+      const allowedGroupIds = new Set(data.access_groups.map((g) => g.id));
+      data.group_members = data.group_members.filter((m) =>
+        allowedGroupIds.has(m.group_id),
+      );
+    }
     data.audit = await rows(
       db,
       "SELECT * FROM audit ORDER BY created DESC LIMIT 100",
@@ -884,6 +924,7 @@ async function adminApi(req, db, u, p) {
     let fields;
     if (kind === "courses") {
       admin(u);
+      const old = await one(db, "SELECT * FROM courses WHERE id=?", key);
       let syllabus;
       try {
         syllabus = JSON.parse(v.syllabus);
@@ -897,12 +938,32 @@ async function adminApi(req, db, u, p) {
       } catch {
         fail(400, "Syllabus must be a JSON list of title and detail objects.");
       }
-      if (!/^[A-Z]{3}$/.test((v.currency || "INR").toUpperCase()))
+      if (old) {
+        if (
+          v.fee !== undefined &&
+          integer(v.fee, "fee") !== Number(old.fee)
+        ) {
+          fail(
+            400,
+            "Course fee is immutable after creation. Clone the course to create a new fee structure.",
+          );
+        }
+        if (
+          v.currency &&
+          String(v.currency).toUpperCase() !== String(old.currency).toUpperCase()
+        ) {
+          fail(400, "Course currency is immutable after creation.");
+        }
+      }
+      const nextCurrency = old
+        ? String(old.currency).toUpperCase()
+        : (v.currency || "INR").toUpperCase();
+      if (!/^[A-Z]{3}$/.test(nextCurrency))
         fail(400, "Use a valid three-letter currency.");
       try {
         new Intl.NumberFormat("en", {
           style: "currency",
-          currency: v.currency || "INR",
+          currency: nextCurrency,
         }).format(0);
       } catch {
         fail(400, "Invalid currency.");
@@ -911,12 +972,43 @@ async function adminApi(req, db, u, p) {
         title: required(v.title, "Title"),
         description: required(v.description, "Description", 5000),
         syllabus: JSON.stringify(syllabus),
-        fee: integer(v.fee, "fee"),
-        currency: required(v.currency || "INR", "Currency", 3).toUpperCase(),
+        fee: old ? Number(old.fee) : integer(v.fee, "fee"),
+        currency: old
+          ? old.currency
+          : required(v.currency || "INR", "Currency", 3).toUpperCase(),
       };
     } else if (kind === "batches") {
-      if (!(await one(db, "SELECT id FROM courses WHERE id=?", v.course_id)))
-        fail(400, "Choose a course.");
+      const old = await one(db, "SELECT * FROM batches WHERE id=?", key);
+      if (old) await member(db, u, key);
+      let courseId = String(v.course_id || "").trim();
+      if (!courseId || courseId === "unassigned") {
+        await ensureUnassignedCourse(db);
+        courseId = "unassigned";
+      }
+      const courseRow = await one(
+        db,
+        "SELECT * FROM courses WHERE id=?",
+        courseId,
+      );
+      if (!courseRow) fail(400, "Choose a course.");
+      if (
+        old &&
+        old.course_id &&
+        old.course_id !== "unassigned" &&
+        old.course_id !== courseId
+      ) {
+        const enrolledCount = await one(
+          db,
+          "SELECT COUNT(*) n FROM enrollments WHERE batch_id=?",
+          key,
+        );
+        if (Number(enrolledCount?.n) > 0) {
+          fail(
+            400,
+            "Course is locked because students are already enrolled in this batch.",
+          );
+        }
+      }
       try {
         Intl.DateTimeFormat("en", { timeZone: v.timezone }).format();
       } catch {
@@ -928,31 +1020,61 @@ async function adminApi(req, db, u, p) {
         v.end_date < v.start_date
       )
         fail(400, "Choose valid batch dates.");
+      const oldCfg = JSON.parse(old?.config || "{}");
+      const nextCfg = safeConfig({
+        ...oldCfg,
+        ...(v.config && typeof v.config === "object" ? v.config : {}),
+        trainer_id:
+          v.trainer_id !== undefined
+            ? String(v.trainer_id || "").trim()
+            : oldCfg.trainer_id || "",
+        trainer_ids:
+          v.trainer_ids !== undefined
+            ? v.trainer_ids
+            : v.trainer_id !== undefined
+              ? v.trainer_id
+                ? [String(v.trainer_id).trim()]
+                : []
+              : oldCfg.trainer_ids,
+      });
       fields = {
-        course_id: v.course_id,
+        course_id: courseId,
         name: required(v.name, "Name"),
         start_date: v.start_date,
         end_date: v.end_date,
         timezone: v.timezone,
-        covered: integer(v.covered, "covered topics", 0, 100),
+        covered: integer(v.covered ?? old?.covered ?? 0, "covered topics", 0, 100),
         status: ["active", "upcoming", "archived"].includes(v.status)
           ? v.status
           : "active",
+        config: JSON.stringify(nextCfg),
       };
     } else if (kind === "invitations") {
       const email = required(v.email, "Email").toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
         fail(400, "Enter a valid email.");
-      await member(db, u, v.batch_id);
+      const bRow = await member(db, u, v.batch_id);
       const targetRole = ["admin", "trainer", "student"].includes(v.role)
         ? v.role
         : "student";
       if (targetRole !== "student") admin(u);
+      const courseRow = await one(
+        db,
+        "SELECT fee FROM courses WHERE id=?",
+        bRow.course_id,
+      );
+      const courseFee = Number(courseRow?.fee) || 0;
+      const resolvedFee =
+        courseFee > 0
+          ? courseFee
+          : v.fee !== undefined
+            ? integer(v.fee, "fee")
+            : 0;
       fields = {
         email,
         batch_id: v.batch_id,
         role: targetRole,
-        fee: integer(v.fee, "fee"),
+        fee: resolvedFee,
       };
       const exists = await one(
         db,
@@ -1111,25 +1233,73 @@ async function adminApi(req, db, u, p) {
           );
       }
     }
-    if (
-      kind === "batches" &&
-      typeof v.drive_folder === "string" &&
-      v.drive_folder.trim()
-    )
-      await saveSource(
+    if (kind === "batches") {
+      await ensureDefaultBatchGroup(db, key, fields.name);
+      const taggedCourse = await one(
         db,
-        key,
-        v.drive_folder,
-        true,
-        v.drive_config !== undefined ? v.drive_config : null,
+        "SELECT fee FROM courses WHERE id=?",
+        fields.course_id,
       );
+      const taggedFee = Math.max(0, Number(taggedCourse?.fee) || 0);
+      await run(
+        db,
+        "UPDATE enrollments SET fee=? WHERE batch_id=?",
+        taggedFee,
+        key,
+      );
+      await run(
+        db,
+        "UPDATE invitations SET fee=? WHERE batch_id=?",
+        taggedFee,
+        key,
+      );
+      if (typeof v.drive_folder === "string" && v.drive_folder.trim()) {
+        await saveSource(
+          db,
+          key,
+          v.drive_folder,
+          true,
+          v.drive_config !== undefined ? v.drive_config : null,
+        );
+      }
+    }
     await log(db, u, `save:${kind}`, key);
     return json({ id: key });
   }
   if (action === "delete") {
     const kind = d.entity,
       targetId = required(d.id, "ID");
-    if (kind === "courses") {
+    if (kind === "users") {
+      admin(u);
+      const owner = await one(db, "SELECT value FROM settings WHERE key='owner'");
+      if (targetId === u.id || targetId === owner?.value)
+        fail(400, "You cannot delete yourself or the campus owner.");
+      const target = await one(db, "SELECT * FROM users WHERE id=?", targetId);
+      if (!target) fail(404, "User not found.");
+      await run(db, "DELETE FROM auth_sessions WHERE user_id=?", target.id);
+      await run(db, "DELETE FROM admin_credentials WHERE user_id=?", target.id);
+      await run(
+        db,
+        "DELETE FROM group_members WHERE lower(email)=lower(?)",
+        target.email,
+      );
+      await run(
+        db,
+        "DELETE FROM invitations WHERE lower(email)=lower(?)",
+        target.email,
+      );
+      await run(db, "DELETE FROM completions WHERE user_id=?", target.id);
+      await run(db, "DELETE FROM submissions WHERE user_id=?", target.id);
+      await run(db, "DELETE FROM tickets WHERE user_id=?", target.id);
+      await run(db, "DELETE FROM attempts WHERE user_id=?", target.id);
+      await run(
+        db,
+        "DELETE FROM payments WHERE enrollment_id IN (SELECT id FROM enrollments WHERE user_id=?)",
+        target.id,
+      );
+      await run(db, "DELETE FROM enrollments WHERE user_id=?", target.id);
+      await run(db, "DELETE FROM users WHERE id=?", target.id);
+    } else if (kind === "courses") {
       admin(u);
       if (
         await one(db, "SELECT id FROM batches WHERE course_id=?", targetId)
@@ -1139,6 +1309,7 @@ async function adminApi(req, db, u, p) {
       await run(db, "DELETE FROM tests WHERE course_id=?", targetId);
       await run(db, "DELETE FROM courses WHERE id=?", targetId);
     } else if (kind === "batches") {
+      await member(db, u, targetId);
       if (
         await one(db, "SELECT id FROM enrollments WHERE batch_id=?", targetId)
       )
@@ -1206,6 +1377,7 @@ async function adminApi(req, db, u, p) {
       required(d.attempt_id, "Attempt ID"),
     );
     if (!a) fail(404, "Attempt not found.");
+    await member(db, u, a.batch_id);
     if (d.mode === "reset") {
       await run(
         db,
@@ -1247,8 +1419,15 @@ async function adminApi(req, db, u, p) {
   }
   if (action === "bulk-invite") {
     const batchId = required(d.batch_id, "Batch");
-    await member(db, u, batchId);
-    const defaultFee = integer(d.fee || 0, "fee");
+    const bRow = await member(db, u, batchId);
+    const courseRow = await one(
+      db,
+      "SELECT fee FROM courses WHERE id=?",
+      bRow.course_id,
+    );
+    const courseFee = Number(courseRow?.fee) || 0;
+    const defaultFee =
+      courseFee > 0 ? courseFee : integer(d.fee || 0, "fee");
     let entries = [];
     if (Array.isArray(d.entries)) {
       entries = d.entries;
@@ -1274,9 +1453,12 @@ async function adminApi(req, db, u, p) {
         .toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
         fail(400, `Invalid email address: ${email || "empty"}`);
-      const fee = Number.isSafeInteger(Number(entry.fee))
-        ? Math.max(0, Number(entry.fee))
-        : defaultFee;
+      const fee =
+        courseFee > 0
+          ? courseFee
+          : Number.isSafeInteger(Number(entry.fee))
+            ? Math.max(0, Number(entry.fee))
+            : defaultFee;
       await run(
         db,
         "INSERT INTO invitations (id,email,batch_id,role,fee) VALUES (?,?,?,'student',?) ON CONFLICT(email,batch_id) DO UPDATE SET fee=excluded.fee",

@@ -37,9 +37,32 @@ export const admin = (u) => {
   if (!u || u.role !== "admin") fail(403, "Administrator access required.");
 };
 
+export function isBatchAssignedToTrainer(batchRow, user) {
+  if (!user) return false;
+  if (user.role === "admin") return true;
+  if (user.role === "trainer") {
+    let cfg = {};
+    try {
+      cfg = JSON.parse(batchRow?.config || "{}");
+    } catch {}
+    const explicitAssigned =
+      cfg.trainer_id === user.id ||
+      (Array.isArray(cfg.trainer_ids) && cfg.trainer_ids.includes(user.id));
+    if (explicitAssigned) return true;
+    const hasAnyTrainerAssigned =
+      Boolean(cfg.trainer_id && String(cfg.trainer_id).trim()) ||
+      (Array.isArray(cfg.trainer_ids) && cfg.trainer_ids.length > 0);
+    return !hasAnyTrainerAssigned;
+  }
+  return false;
+}
+
 export async function member(db, u, id) {
   const b = await one(db, "SELECT * FROM batches WHERE id=?", id);
   if (!b) fail(404, "Batch not found.");
+  if (u?.role === "trainer" && !isBatchAssignedToTrainer(b, u)) {
+    fail(403, "You are not assigned as trainer for this batch.");
+  }
   if (
     !isStaff(u) &&
     !(await one(

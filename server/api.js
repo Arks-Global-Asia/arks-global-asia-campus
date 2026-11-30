@@ -1,6 +1,17 @@
 import { pushRoutes, notifyCampus } from "./push.js";
-import { assessmentPerformance } from "./performance.js";
-import { assessmentInterruptions, checkExamLease, examRoutes, markInterrupted, sessionCutoff } from "./exam.js";
+import { emitCampusNotification, listUserNotifications } from "./notifications.js";
+import {
+  detectResourceFormat,
+  expectedLabFileName,
+  matchesLabFileName,
+  sanitizeStudentFolderName,
+} from "../shared/formats.js";
+import { hasDirectDeepSeek, dispatchDirectEngineJob } from "./deepseek.js";
+import {
+  assessmentPerformance,
+  studentBatchPerformance,
+} from "./performance.js";
+import { assessmentInterruptions, attemptOverview, checkExamLease, examRoutes, isMissingExamColumn, markInterrupted, sessionCutoff } from "./exam.js";
 import {
   validQuestion,
   normalizeQuestions,
@@ -142,6 +153,9 @@ export async function cascadeDeleteBatch(db, targetId) {
   await run(db, "DELETE FROM enrollments WHERE batch_id=?", targetId);
   await run(db, "DELETE FROM content WHERE batch_id=?", targetId);
   await run(db, "DELETE FROM tests WHERE batch_id=?", targetId);
+  try {
+    await run(db, "DELETE FROM campus_notifications WHERE batch_id=?", targetId);
+  } catch {}
   await run(db, "DELETE FROM batches WHERE id=?", targetId);
 }
 export async function purgeTestSandboxBatchIfRealBatchExists(db) {
@@ -193,7 +207,7 @@ async function visibleContent(db, u, cid, batch) {
     !c ||
     c.course_id !== b.course_id ||
     (c.batch_id && c.batch_id !== batch) ||
-    (!c.published && !isStaff(u))
+    ((!c.published || detectResourceFormat(c).group === "form") && !isStaff(u))
   )
     fail(404, "Resource not found.");
   return c;
@@ -265,6 +279,8 @@ export async function api(req, env) {
   } catch (e) {
     if (e instanceof SyntaxError)
       e = new HttpError(400, "Invalid request data.");
+    if (new URL(req.url).pathname.startsWith("/api/tests/") && isMissingExamColumn(e))
+      e = new HttpError(503, "Assessments are temporarily unavailable while the campus database is being updated.");
     if (!e.status) console.error(e);
     const headers = !e.status
       ? { "X-Arks-Err": String(e?.code || e?.name || "ERR").slice(0, 32) }
@@ -373,8 +389,7 @@ async function handle(req, env) {
       b.course_id,
       batch,
     );
-    await run(db, "UPDATE attempts SET interruption=? WHERE user_id=? AND batch_id=? AND submitted IS NULL AND interruption IS NULL AND exam_session IS NOT NULL AND exam_seen<?",
-      assessmentInterruptions.connection, u.id, batch, sessionCutoff());
+    const overview = await attemptOverview(db, { userId: u.id, batchId: batch });
     const tests = await rows(
       db,
       "SELECT id,title,kind,topic_order,duration,ai_generated,batch_id FROM tests WHERE course_id=? AND published=1 AND (batch_id IS NULL OR batch_id=?)",
@@ -382,7 +397,7 @@ async function handle(req, env) {
       batch,
     );
     return json({
-      content: content.map((c) =>
+      content: content.filter((c) => isStaff(u) || detectResourceFormat(c).group !== "form").map((c) =>
         c.kind === "test_link" && c.topic_order > b.covered
           ? { ...c, url: "", file_id: null }
           : c,
@@ -396,7 +411,7 @@ async function handle(req, env) {
       ),
       submissions: await rows(
         db,
-        "SELECT * FROM submissions WHERE user_id=? AND batch_id=? ORDER BY created DESC",
+        "SELECT s.*, f.name AS file_name, f.mime AS file_mime FROM submissions s LEFT JOIN files f ON f.id = s.file_id WHERE s.user_id=? AND s.batch_id=? ORDER BY s.created DESC",
         u.id,
         batch,
       ),
@@ -406,12 +421,8 @@ async function handle(req, env) {
         u.id,
         batch,
       ),
-      attempts: await rows(
-        db,
-        "SELECT id,test_id,started,submitted,score,total,grading_status,summary,interruption,retry_status FROM attempts WHERE user_id=? AND batch_id=? ORDER BY started DESC",
-        u.id,
-        batch,
-      ),
+      attempts: overview.attempts,
+      assessment_schema_ready: overview.ready,
       enrollment: await one(
         db,
         "SELECT * FROM enrollments WHERE user_id=? AND batch_id=?",
@@ -424,6 +435,11 @@ async function handle(req, env) {
         u.id,
         batch,
       ),
+      notifications: await listUserNotifications(db, u, {
+        batchIds: [batch],
+        courseIds: [b.course_id],
+        limit: 25,
+      }),
     });
   }
   if (p === "/api/complete" && req.method === "POST") {
@@ -457,10 +473,33 @@ async function handle(req, env) {
     if (c.kind !== "lab") fail(400, "Select a lab.");
     await checkFile(db, u, d.file_id);
     const submissionBatch = await member(db, u, d.batch_id);
+    let standardizedName = "";
     if (d.file_id) {
-      const f = await one(db, "SELECT name FROM files WHERE id=?", d.file_id);
-      if (!/\.(pdf|docx)$/i.test(f.name))
+      const f = await one(db, "SELECT * FROM files WHERE id=?", d.file_id);
+      if (!f || !/\.(pdf|docx)$/i.test(f.name))
         fail(400, "Lab submissions require PDF or DOCX.");
+      const ext = /\.docx$/i.test(f.name) ? "docx" : "pdf";
+      standardizedName = expectedLabFileName(
+        u.name,
+        c.topic_order,
+        c.topic || c.title,
+        ext,
+      );
+      if (
+        !matchesLabFileName(f.name, u.name, c.topic_order, c.topic || c.title) &&
+        d.auto_rename !== true
+      ) {
+        fail(
+          400,
+          `Please name your file "${standardizedName}" (or select auto-rename) before submitting.`,
+        );
+      }
+      await run(
+        db,
+        "UPDATE files SET name=? WHERE id=?",
+        standardizedName,
+        f.id,
+      );
     }
     const submissionId = id();
     await run(
@@ -478,25 +517,50 @@ async function handle(req, env) {
       d.file_id || null,
       now(),
     );
-    if (
-      d.file_id &&
-      JSON.parse(submissionBatch.config || "{}").submission_folder
-    ) {
-      const f = await one(db, "SELECT name FROM files WHERE id=?", d.file_id);
-      if (!/\.(pdf|docx)$/i.test(f.name))
-        fail(400, "Drive lab submissions require PDF or DOCX.");
-      await queueJob(db, "drive_submission", d.batch_id, submissionId, {});
-      await run(
-        db,
-        "UPDATE submissions SET drive_status='pending' WHERE id=?",
-        submissionId,
-      );
-      if (env.AZURE_ENGINE_URL)
-        try {
-          await wakeEngine(env);
-        } catch {}
+    if (d.file_id) {
+      const destFolder =
+        JSON.parse(submissionBatch.config || "{}").submission_folder ||
+        (
+          await one(
+            db,
+            "SELECT folder_id FROM automation_sources WHERE batch_id=? AND enabled=1",
+            d.batch_id,
+          )
+        )?.folder_id ||
+        "";
+      if (destFolder) {
+        await queueJob(db, "drive_submission", d.batch_id, submissionId, {
+          student_name: u.name,
+          student_folder: sanitizeStudentFolderName(u.name),
+          standardized_name: standardizedName,
+          folder_id: destFolder,
+        });
+        await run(
+          db,
+          "UPDATE submissions SET drive_status='pending' WHERE id=?",
+          submissionId,
+        );
+        if (env.AZURE_ENGINE_URL) {
+          try {
+            await wakeEngine(env);
+          } catch {}
+        }
+      }
     }
-    return json({ ok: true });
+    await emitCampusNotification(db, env, {
+      audience: "staff",
+      batchId: d.batch_id,
+      courseId: submissionBatch.course_id,
+      kind: "lab_submitted",
+      title: `Lab submitted by ${u.name}: ${c.title}`,
+      body: d.file_id
+        ? `${standardizedName} · Ready for review.`
+        : "Lab solution submitted for review.",
+      linkTab: "submissions",
+      entityId: submissionId,
+      pushTarget: { staffBatchId: d.batch_id },
+    });
+    return json({ ok: true, id: submissionId, file_name: standardizedName || null });
   }
   if (p === "/api/tickets" && req.method === "POST") {
     const d = await req.json();
@@ -591,6 +655,7 @@ async function handle(req, env) {
     if (!t) fail(404, "Test not found.");
     if (t.topic_order > b.covered)
       fail(403, "Your instructor has not yet released this topic.");
+    await rows(db, "SELECT exam_session,exam_seen,interruption,retry_status,retry_explanation FROM attempts WHERE 1=0");
     const studentExam = !isStaff(u);
     const session = studentExam ? required(d.session, "Assessment session", 80) : null;
     const existing = await one(
@@ -751,24 +816,34 @@ async function handle(req, env) {
       "SELECT ai_generated FROM tests WHERE id=?",
       a.test_id,
     );
-    const evaluate = assessment?.ai_generated || qs.some(written) ||
-      (a.exam_session && env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY);
+    const hasAiEngine = Boolean(
+      hasDirectDeepSeek(env) || (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY),
+    );
+    const needsAsyncScore = Boolean(assessment?.ai_generated || qs.some(written));
+    const evaluate = Boolean(needsAsyncScore || hasAiEngine);
+    const initialGradingStatus = evaluate ? "pending" : "complete";
     const submitted = now();
     const statements = [db.prepare(
       "UPDATE attempts SET submitted=?,answers=?,score=?,total=100,summary=?,feedback=?,grading_status=? WHERE id=? AND submitted IS NULL AND interruption IS NULL AND (exam_session IS NULL OR exam_session=?)",
     ).bind(submitted, JSON.stringify(answers), score, JSON.stringify(baselineSummary),
-      JSON.stringify(baselineFeedback), evaluate ? "pending" : "complete", a.id, d.session || null)];
+      JSON.stringify(baselineFeedback), initialGradingStatus, a.id, d.session || null)];
     if (evaluate) statements.push(db.prepare(
-      "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created) SELECT ?,'evaluate_test',?,?,'{}',? WHERE EXISTS (SELECT 1 FROM attempts WHERE id=? AND submitted=? AND grading_status='pending') ON CONFLICT DO NOTHING",
+      "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created) SELECT ?,'evaluate_test',?,?,'{}',? WHERE EXISTS (SELECT 1 FROM attempts WHERE id=? AND submitted=?) ON CONFLICT DO NOTHING",
     ).bind("evaluation-" + a.id, a.batch_id, a.id, submitted, a.id, submitted));
     await db.batch(statements);
-    const saved = await one(db, "SELECT * FROM attempts WHERE id=?", a.id);
+    let saved = await one(db, "SELECT * FROM attempts WHERE id=?", a.id);
     if (!saved?.submitted) fail(409, "This assessment session ended before submission.");
     if (evaluate && saved.submitted === submitted) {
-      if (env.AZURE_ENGINE_URL)
+      let woke = false;
+      if (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY) {
         try {
-          await wakeEngine(env);
+          woke = await wakeEngine(env);
         } catch {}
+      }
+      if (!woke && hasDirectDeepSeek(env)) {
+        await dispatchDirectEngineJob(db, env, "evaluation-" + a.id);
+        saved = (await one(db, "SELECT * FROM attempts WHERE id=?", a.id)) || saved;
+      }
     }
     return json({
       id: a.id,
@@ -781,6 +856,15 @@ async function handle(req, env) {
       answers: JSON.parse(saved.answers),
       expired,
     });
+  }
+  if (p === "/api/student/performance" && req.method === "GET") {
+    const urlObj = new URL(req.url);
+    return studentBatchPerformance(
+      db,
+      u,
+      urlObj.searchParams.get("batch"),
+      urlObj.searchParams.get("user_id") || null,
+    );
   }
   if (p.startsWith("/api/performance/") && req.method === "GET")
     return assessmentPerformance(db, u, p.split("/").pop());
@@ -994,14 +1078,21 @@ async function adminApi(req, db, u, p, env) {
         data[n] = [];
         continue;
       }
-      data[n] = await rows(
-        db,
-        `SELECT ${
-          n === "attempts"
-            ? "id,test_id,user_id,batch_id,started,submitted,score,total,grading_status,summary,interruption,retry_status,retry_explanation"
-            : "*"
-        } FROM ${n} LIMIT 5000`,
-      );
+      if (n === "attempts") {
+        const overview = await attemptOverview(db);
+        data.attempts = overview.attempts;
+        data.assessment_schema_ready = overview.ready;
+      } else if (n === "content") {
+        data.content = await rows(
+          db,
+          "SELECT c.*, f.name AS file_name, f.mime AS file_mime, (SELECT MAX(NULLIF(i.class_date, '')) FROM import_items i WHERE i.content_id=c.id AND i.status='published') AS class_date FROM content c LEFT JOIN files f ON f.id = c.file_id ORDER BY c.created DESC LIMIT 5000",
+        );
+      } else if (n === "submissions") {
+        data.submissions = await rows(
+          db,
+          "SELECT s.*, f.name AS file_name, f.mime AS file_mime FROM submissions s LEFT JOIN files f ON f.id = s.file_id ORDER BY s.created DESC LIMIT 5000",
+        );
+      } else data[n] = await rows(db, `SELECT * FROM ${n} LIMIT 5000`);
     }
     if (u.role === "trainer") {
       data.batches = data.batches.filter((b) => isBatchAssignedToTrainer(b, u));
@@ -1035,11 +1126,57 @@ async function adminApi(req, db, u, p, env) {
       db,
       "SELECT * FROM audit ORDER BY created DESC LIMIT 100",
     ) : [];
+    data.notifications = await listUserNotifications(db, u, {
+      batchIds: data.batches.filter((b) => isBatchAssignedToTrainer(b, u, false)).map((b) => b.id),
+      courseIds: data.courses.map((c) => c.id),
+      limit: 30,
+    });
     return json(data);
   }
   if (req.method !== "POST") fail(405, "Method not allowed.");
   const d = await req.json();
   const action = p.split("/").pop();
+  if (action === "publish-test") {
+    const test = await one(
+      db,
+      "SELECT * FROM tests WHERE id=?",
+      required(d.test_id, "Assessment ID"),
+    );
+    if (!test) fail(404, "Assessment not found.");
+    await requireTeachingScope(db, u, test);
+    const nextPublished =
+      d.published === false || Number(d.published) === 0 ? 0 : 1;
+    const changed = await run(
+      db,
+      "UPDATE tests SET published=? WHERE id=? AND published<>?",
+      nextPublished,
+      test.id,
+      nextPublished,
+    );
+    if (!changed.meta?.changes) return json({ ok: true, id: test.id, published: nextPublished });
+    await log(
+      db,
+      u,
+      nextPublished ? "publish:tests" : "unpublish:tests",
+      test.id,
+    );
+    if (nextPublished === 1) {
+      await emitCampusNotification(db, env, {
+        audience: "student",
+        batchId: test.batch_id,
+        courseId: test.course_id,
+        kind: "test_published",
+        title: `New assessment published: ${test.title}`,
+        body: `${test.duration} min · 100 pts · Available in Assessments.`,
+        linkTab: "tests",
+        entityId: test.id,
+        pushTarget: test.batch_id
+          ? { batchId: test.batch_id }
+          : { courseId: test.course_id },
+      });
+    }
+    return json({ ok: true, id: test.id, published: nextPublished });
+  }
   if (action === "unpublish-content") {
     const ids = Array.isArray(d.ids) ? [...new Set(d.ids)] : [];
     if (!ids.length || ids.length > 100) fail(400, "Select 1–100 resources to unpublish.");
@@ -1062,6 +1199,7 @@ async function adminApi(req, db, u, p, env) {
       v = d.values || {},
       key = v.id || id();
     let fields;
+    let wasTestPublished = false;
     if (kind === "courses") {
       admin(u);
       const old = await one(db, "SELECT * FROM courses WHERE id=?", key);
@@ -1306,6 +1444,7 @@ async function adminApi(req, db, u, p, env) {
         fail(400, "Choose a course.");
       const old = await one(db, "SELECT * FROM tests WHERE id=?", key);
       if (old) await requireTeachingScope(db, u, old);
+      wasTestPublished = Boolean(old && Number(old.published) === 1);
       await requireTeachingScope(db, u, { ...v, batch_id: v.batch_id === undefined ? old?.batch_id : v.batch_id });
       fields = {
         course_id: v.course_id,
@@ -1421,8 +1560,28 @@ async function adminApi(req, db, u, p, env) {
       }
     }
     await log(db, u, `save:${kind}`, key);
-    if (["content", "tests"].includes(kind) && fields.published)
-      await notifyCampus(env, fields.batch_id ? { batchId: fields.batch_id } : { courseId: fields.course_id });
+    if (kind === "tests" && fields.published && !wasTestPublished) {
+      await emitCampusNotification(db, env, {
+        audience: "student",
+        batchId: fields.batch_id,
+        courseId: fields.course_id,
+        kind: "test_published",
+        title: `New assessment published: ${fields.title}`,
+        body: `${fields.duration} min · 100 pts · Available in Assessments.`,
+        linkTab: "tests",
+        entityId: key,
+        pushTarget: fields.batch_id
+          ? { batchId: fields.batch_id }
+          : { courseId: fields.course_id },
+      });
+    } else if (["content", "tests"].includes(kind) && fields.published) {
+      await notifyCampus(
+        env,
+        fields.batch_id
+          ? { batchId: fields.batch_id }
+          : { courseId: fields.course_id },
+      );
+    }
     return json({ id: key });
   }
   if (action === "delete") {
@@ -1524,16 +1683,84 @@ async function adminApi(req, db, u, p, env) {
     );
     if (!a) fail(404, "Attempt not found.");
     await member(db, u, a.batch_id);
-    if (["approve-retry", "deny-retry"].includes(d.mode)) {
-      const status = d.mode === "approve-retry" ? "approved" : "denied";
-      const decision = await run(db, "UPDATE attempts SET retry_status=? WHERE id=? AND retry_status='pending' AND interruption IS NOT NULL", status, a.id);
-      if (!decision.meta?.changes) fail(409, "This retry request was already reviewed.");
-      await log(db, u, "retry:" + status, a.id);
-      await notifyCampus(env, { userId: a.user_id });
-      return json({ ok: true });
+    if (d.mode === "approve-retry") {
+      if (!a.interruption || a.retry_status !== "pending" || a.submitted)
+        fail(409, "This retry request was already reviewed.");
+      const testRow = await one(
+        db,
+        "SELECT title, course_id FROM tests WHERE id=?",
+        a.test_id,
+      );
+      const approved = await run(db, "UPDATE attempts SET retry_status='approved' WHERE id=? AND interruption IS NOT NULL AND retry_status='pending' AND submitted IS NULL", a.id);
+      if (!approved.meta?.changes) fail(409, "This retry request is unavailable or has already been reviewed.");
+      await log(db, u, "retry:approved", a.id);
+      await emitCampusNotification(db, env, {
+        audience: "user",
+        userId: a.user_id,
+        batchId: a.batch_id,
+        courseId: testRow?.course_id || null,
+        kind: "retry_approved",
+        title: `Retry approved: ${testRow?.title || "Assessment"}`,
+        body: "Your instructor approved your retry request. You may now start the assessment again.",
+        linkTab: "tests",
+        entityId: a.test_id,
+        pushTarget: { userId: a.user_id },
+      });
+      return json({ ok: true, status: "approved" });
+    }
+    if (d.mode === "deny-retry") {
+      if (!a.interruption || a.retry_status !== "pending" || a.submitted)
+        fail(409, "This retry request was already reviewed.");
+      const testRow = await one(
+        db,
+        "SELECT title, course_id FROM tests WHERE id=?",
+        a.test_id,
+      );
+      let qs = [];
+      try {
+        qs = JSON.parse(a.snapshot || '{"questions":[]}').questions || [];
+      } catch {}
+      const zeroFeedback = qs.map((q) => ({
+        marks: 0,
+        max_marks: q.marks,
+        feedback:
+          "Attempt ended due to full-screen/focus disruption; retry request declined (0 points awarded).",
+      }));
+      const deniedSummary = {
+        strengths: [],
+        improvements: [
+          "Keep the assessment in uninterrupted full-screen mode until submission.",
+        ],
+        recommendations: [],
+      };
+      const finalized = await run(
+        db,
+        "UPDATE attempts SET submitted=?, exam_session=NULL, answers='[]', score=0, total=100, feedback=?, summary=?, grading_status='complete', retry_status='denied' WHERE id=? AND interruption IS NOT NULL AND retry_status='pending' AND submitted IS NULL",
+        now(),
+        JSON.stringify(zeroFeedback),
+        JSON.stringify(deniedSummary),
+        a.id,
+      );
+      if (!finalized.meta?.changes)
+        fail(409, "This retry request was already reviewed.");
+      await log(db, u, "retry:denied", a.id);
+      await emitCampusNotification(db, env, {
+        audience: "user",
+        userId: a.user_id,
+        batchId: a.batch_id,
+        courseId: testRow?.course_id || null,
+        kind: "retry_denied",
+        title: `Retry declined: ${testRow?.title || "Assessment"}`,
+        body: "Your retry request was declined. This attempt has been finalized with 0 / 100 points.",
+        linkTab: "tests",
+        entityId: a.id,
+        pushTarget: { userId: a.user_id },
+      });
+      return json({ ok: true, status: "denied", score: 0, total: 100 });
     }
     if (d.mode === "reset") {
-      if (a.interruption) fail(409, "Review the student’s retry request first.");
+      if (a.interruption)
+        fail(409, "Use Retry Requests to review interrupted assessments.");
       await run(
         db,
         "DELETE FROM engine_jobs WHERE kind='evaluate_test' AND entity_id=?",

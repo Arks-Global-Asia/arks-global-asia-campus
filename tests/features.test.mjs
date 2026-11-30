@@ -494,6 +494,7 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
     .first();
   const dailyPayload = JSON.parse(dailyJob.payload);
   assert.ok(dailyPayload.question_types.includes("code"));
+  assert.equal(dailyPayload.auto_publish, false);
 
   // 4. Sunday 9:00 AM IST never runs a daily test even if mode='daily' is requested on Sunday
   const sundayDailyCheck = await (
@@ -516,6 +517,26 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
   assert.equal(runWeekly.mode, "weekly");
   assert.equal(runWeekly.results[0].status, "queued");
   assert.ok(runWeekly.results[0].count >= 25);
+
+  // A manual request for the same historical Monday–Saturday window reuses its queued job.
+  const replay = await (
+    await call("admin/trigger-scheduled-tests", {
+      batch_id: "sandbox", mode: "weekly", week_start: "2026-11-16", week_end: "2026-11-21",
+    })
+  ).json();
+  assert.equal(replay.results[0].job_id, runWeekly.results[0].job_id);
+
+  await env.DB.prepare(
+    "INSERT INTO tests(id,course_id,title,kind,topic_order,duration,questions,published,batch_id) SELECT ?,course_id,'Edited daily draft','daily',topic_order,duration,questions,0,'sandbox' FROM tests WHERE id='daily-git'",
+  ).bind(runDaily.results[0].test_id).run();
+  const existing = await (
+    await call("admin/trigger-scheduled-tests", {
+      batch_id: "sandbox", mode: "daily", class_date: "2026-11-18", force_daily_on_sunday: true, regenerate: true,
+    })
+  ).json();
+  assert.equal(existing.results[0].reason, "already_generated");
+  assert.equal((await env.DB.prepare("SELECT title FROM tests WHERE id=?").bind(runDaily.results[0].test_id).first()).title, "Edited daily draft");
+  assert.equal((await call("admin/trigger-scheduled-tests", { batch_id: "sandbox", mode: "daily", class_date: "2026-02-30" })).status, 400);
 
   // 6. Sunday 9:00 AM IST on a week where NO classes were taught Monday-Saturday (e.g., 2026-11-08) skips Weekly Assessment
   await env.DB.prepare(

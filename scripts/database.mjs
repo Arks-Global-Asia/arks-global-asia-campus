@@ -24,6 +24,8 @@ export async function database(filename) {
       "CREATE UNIQUE INDEX IF NOT EXISTS attempts_exam_session ON attempts(user_id, test_id, batch_id) WHERE exam_session IS NOT NULL",
       "CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, subscription text NOT NULL)",
       "CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions(user_id)",
+      "CREATE TABLE IF NOT EXISTS campus_notifications (id text PRIMARY KEY NOT NULL, audience text NOT NULL, user_id text, batch_id text, course_id text, kind text NOT NULL, title text NOT NULL, body text DEFAULT '' NOT NULL, link_tab text DEFAULT '' NOT NULL, entity_id text DEFAULT '' NOT NULL, created text NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS campus_notifications_lookup ON campus_notifications (audience, batch_id, user_id, created)",
       "ALTER TABLE attempts ADD summary text DEFAULT '{}' NOT NULL",
       "ALTER TABLE tickets ADD category text DEFAULT 'academic' NOT NULL",
       "ALTER TABLE tickets ADD messages text DEFAULT '[]' NOT NULL",

@@ -1,4 +1,10 @@
 import { notifyCampus } from "./push.js";
+import { emitCampusNotification } from "./notifications.js";
+import { sanitizeStudentFolderName } from "../shared/formats.js";
+import {
+  hasDirectDeepSeek,
+  dispatchDirectEngineJob,
+} from "./deepseek.js";
 import { checklistRoadmap, wordBodyText } from "./sop.js";
 import {
   QUESTION_TYPES,
@@ -235,9 +241,9 @@ export async function queueJob(db, kind, batch, entity, payload) {
   );
   if (existing) return existing.id;
   const id = uid();
-  await run(
+  const inserted = await run(
     db,
-    "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created) VALUES (?,?,?,?,?,?)",
+    "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
     id,
     kind,
     batch,
@@ -245,15 +251,25 @@ export async function queueJob(db, kind, batch, entity, payload) {
     JSON.stringify(payload),
     now(),
   );
-  return id;
+  if (inserted.meta?.changes) return id;
+  const queued = await one(db, "SELECT id FROM engine_jobs WHERE kind=? AND entity_id=? ORDER BY created DESC LIMIT 1", kind, entity);
+  return queued?.id || id;
+}
+
+function validClassDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export async function scheduleAssessmentsForCampus(db, env, options = {}) {
   const info = istDateInfo(options.reference_date || new Date());
   const isSunday = info.dayOfWeek === 0;
   const mode = options.mode || (isSunday ? "weekly" : "daily");
+  if (!["daily", "weekly"].includes(mode)) fail(400, "Choose Daily or Weekly.");
+  if (options.class_date && !validClassDate(options.class_date)) fail(400, "Choose a valid class date.");
 
-  // Hard rule: Never run a Daily Test on Sunday unless explicitly forced by mode='daily' on a non-Sunday
+  // Hard rule: Never run a Daily Test on Sunday unless explicitly forced via Studio date-picker
   if (isSunday && mode === "daily" && !options.force_daily_on_sunday) {
     return {
       mode: "skipped_sunday_daily",
@@ -263,7 +279,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
     };
   }
 
-  const activeBatches = options.batch_id
+  let activeBatches = options.batch_id
     ? await rows(
         db,
         "SELECT * FROM batches WHERE id=? AND status='active'",
@@ -271,7 +287,14 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       )
     : await rows(db, "SELECT * FROM batches WHERE status='active'");
 
+  if (options.trainer_user && options.trainer_user.role === "trainer") {
+    activeBatches = activeBatches.filter((b) =>
+      isBatchAssignedToTrainer(b, options.trainer_user),
+    );
+  }
+
   const results = [];
+  const queuedJobIds = [];
   let queuedAny = false;
 
   for (const b of activeBatches) {
@@ -297,44 +320,69 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       }
     }
     if (mode === "weekly") {
-      const entityId = `weekly-${b.id}-${info.weekMondayKey}`;
-      const existingTest = await one(
-        db,
-        "SELECT id FROM tests WHERE id=?",
-        entityId,
+      const hasCustomStart = Boolean(options.week_start);
+      const hasCustomEnd = Boolean(options.week_end);
+      const weekStart = hasCustomStart
+        ? String(options.week_start).trim()
+        : info.weekMondayKey;
+      const weekEnd = hasCustomEnd
+        ? String(options.week_end).trim()
+        : info.weekSaturdayKey;
+      if (
+        !validClassDate(weekStart) || !validClassDate(weekEnd)
+      ) {
+        fail(400, "Choose valid week start and end dates (YYYY-MM-DD).");
+      }
+      if (weekStart > weekEnd) {
+        fail(400, "Start date must be on or before end date.");
+      }
+      const [sy, sm, sd] = weekStart.split("-").map(Number);
+      const [ey, em, ed] = weekEnd.split("-").map(Number);
+      const spanDays = Math.round(
+        (Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000,
       );
+      if (spanDays > 6) {
+        fail(400, "Choose a weekly date range of up to seven days.");
+      }
+
+      const rangeStartUtc = new Date(
+        Date.UTC(sy, sm - 1, sd, 0, 0, 0, 0) - 330 * 60 * 1000,
+      ).toISOString();
+      const rangeEndUtc = new Date(
+        Date.UTC(ey, em - 1, ed, 23, 59, 59, 999) - 330 * 60 * 1000,
+      ).toISOString();
+
+      const isCustomRange = spanDays !== 5 || new Date(weekStart + "T00:00:00Z").getUTCDay() !== 1;
+      const entityId = isCustomRange
+        ? `weekly-${b.id}-${weekStart}-to-${weekEnd}`
+        : `weekly-${b.id}-${weekStart}`;
+
+      const existingTest = await one(db, "SELECT id FROM tests WHERE id=?", entityId);
       if (existingTest) {
-        results.push({
-          batch_id: b.id,
-          batch_name: b.name,
-          kind: "weekly",
-          status: "skipped",
-          reason: "already_generated",
-          test_id: entityId,
-        });
+        results.push({ batch_id: b.id, batch_name: b.name, kind: "weekly", status: "skipped", reason: "already_generated", test_id: entityId });
         continue;
       }
 
-      // Find all approved learning materials published Monday 00:00 IST through Saturday 23:59:59 IST of this week
+      // Find all approved learning materials published within [weekStart, weekEnd] IST
       const weekMaterials = await rows(
         db,
         `SELECT c.* FROM content c
-         LEFT JOIN import_items i ON i.content_id = c.id AND i.status = 'published'
+         LEFT JOIN (SELECT content_id, MAX(NULLIF(class_date, '')) AS class_date FROM import_items WHERE status = 'published' GROUP BY content_id) i ON i.content_id = c.id
          WHERE c.course_id = ?
-           AND (c.batch_id = ? OR c.batch_id IS NULL)
-           AND c.published = 1
-           AND c.kind IN ('notes','slides','guide','lab','recording','image')
-           AND (
-             (i.class_date >= ? AND i.class_date <= ?)
-             OR (c.created >= ? AND c.created <= ?)
-           )
+          AND (c.batch_id = ? OR c.batch_id IS NULL)
+          AND c.published = 1
+          AND c.kind IN ('notes','slides','guide','lab','recording','image')
+          AND (
+            (i.class_date >= ? AND i.class_date <= ?)
+            OR (COALESCE(i.class_date, '') = '' AND c.created >= ? AND c.created <= ?)
+          )
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
         b.id,
-        info.weekMondayKey,
-        info.weekSaturdayKey,
-        info.mondayStartUtc,
-        info.saturdayEndUtc,
+        weekStart,
+        weekEnd,
+        rangeStartUtc,
+        rangeEndUtc,
       );
 
       const uniqueMaterials = [
@@ -348,6 +396,8 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
           kind: "weekly",
           status: "skipped",
           reason: "no_classes_this_week",
+          week_start: weekStart,
+          week_end: weekEnd,
         });
         continue;
       }
@@ -358,17 +408,18 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         ...uniqueMaterials.map((c) => Number(c.topic_order) || 1),
       );
       const jobId = await queueJob(db, "generate_test", b.id, entityId, {
-        title: `Weekly Assessment (${info.weekMondayKey} to ${info.weekSaturdayKey})`,
+        title: `Weekly Assessment (${weekStart} to ${weekEnd})`,
         kind: "weekly",
-        count: Number(options.count) >= 25 ? Number(options.count) : spec.count,
+        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 25 ? Math.min(100, Number(options.count)) : spec.count,
         question_types: spec.question_types,
         duration: spec.duration,
         course_id: b.course_id,
-        topic_order: Math.min(b.covered || maxTopicOrder, maxTopicOrder),
+        topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
         source_ids: uniqueMaterials.map((c) => c.id),
-        auto_publish: options.auto_publish !== false,
+        auto_publish: false,
       });
       queuedAny = true;
+      queuedJobIds.push(jobId);
       results.push({
         batch_id: b.id,
         batch_name: b.name,
@@ -376,50 +427,42 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         status: "queued",
         job_id: jobId,
         test_id: entityId,
-        count: Number(options.count) >= 25 ? Number(options.count) : spec.count,
+        week_start: weekStart,
+        week_end: weekEnd,
+        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 25 ? Math.min(100, Number(options.count)) : spec.count,
         source_count: uniqueMaterials.length,
       });
     } else {
-      // Monday-Saturday 9:00 AM IST Daily Assessment covering previous day's class materials
-      const targetClassDate = options.class_date || info.prevDateKey;
+      const targetClassDate = options.class_date
+        ? String(options.class_date).trim()
+        : info.prevDateKey;
       const entityId = `daily-${b.id}-${targetClassDate}`;
-      const existingTest = await one(
-        db,
-        "SELECT id FROM tests WHERE id=?",
-        entityId,
-      );
+      const existingTest = await one(db, "SELECT id FROM tests WHERE id=?", entityId);
       if (existingTest) {
-        results.push({
-          batch_id: b.id,
-          batch_name: b.name,
-          kind: "daily",
-          status: "skipped",
-          reason: "already_generated",
-          test_id: entityId,
-        });
+        results.push({ batch_id: b.id, batch_name: b.name, kind: "daily", status: "skipped", reason: "already_generated", test_id: entityId });
         continue;
       }
 
-      // Compute UTC window for targetClassDate (00:00:00 IST of targetClassDate through 09:00:00 IST next day)
+      // Use the selected calendar day in IST for materials without a tagged class date.
       const [y, m, d] = targetClassDate.split("-").map(Number);
       const windowStartUtc = new Date(
         Date.UTC(y, m - 1, d, 0, 0, 0, 0) - 330 * 60 * 1000,
       ).toISOString();
       const windowEndUtc = new Date(
-        Date.UTC(y, m - 1, d + 1, 9, 0, 0, 0) - 330 * 60 * 1000,
+        Date.UTC(y, m - 1, d, 23, 59, 59, 999) - 330 * 60 * 1000,
       ).toISOString();
 
       const dayMaterials = await rows(
         db,
         `SELECT c.* FROM content c
-         LEFT JOIN import_items i ON i.content_id = c.id AND i.status = 'published'
+         LEFT JOIN (SELECT content_id, MAX(NULLIF(class_date, '')) AS class_date FROM import_items WHERE status = 'published' GROUP BY content_id) i ON i.content_id = c.id
          WHERE c.course_id = ?
            AND (c.batch_id = ? OR c.batch_id IS NULL)
            AND c.published = 1
            AND c.kind IN ('notes','slides','guide','lab','recording','image')
            AND (
              i.class_date = ?
-             OR (c.created >= ? AND c.created <= ?)
+             OR (COALESCE(i.class_date, '') = '' AND c.created >= ? AND c.created <= ?)
            )
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
@@ -453,15 +496,16 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       const jobId = await queueJob(db, "generate_test", b.id, entityId, {
         title: `Daily Assessment — ${targetClassDate}`,
         kind: "daily",
-        count: Number(options.count) >= 20 ? Number(options.count) : spec.count,
+        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 20 ? Math.min(100, Number(options.count)) : spec.count,
         question_types: spec.question_types,
         duration: spec.duration,
         course_id: b.course_id,
-        topic_order: Math.min(b.covered || maxTopicOrder, maxTopicOrder),
+        topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
         source_ids: uniqueMaterials.map((c) => c.id),
-        auto_publish: options.auto_publish !== false,
+        auto_publish: false,
       });
       queuedAny = true;
+      queuedJobIds.push(jobId);
       results.push({
         batch_id: b.id,
         batch_name: b.name,
@@ -470,22 +514,44 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         job_id: jobId,
         test_id: entityId,
         class_date: targetClassDate,
-        count: Number(options.count) >= 20 ? Number(options.count) : spec.count,
+        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 20 ? Math.min(100, Number(options.count)) : spec.count,
         source_count: uniqueMaterials.length,
       });
     }
   }
 
-  if (queuedAny && env.AZURE_ENGINE_URL) {
-    try {
-      await wakeEngine(env);
-    } catch {}
+  if (queuedAny) {
+    let wokeAzure = false;
+    if (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY) {
+      try {
+        wokeAzure = await wakeEngine(env);
+      } catch {}
+    }
+    if (!wokeAzure && hasDirectDeepSeek(env)) {
+      for (const jobId of queuedJobIds) {
+        await dispatchDirectEngineJob(db, env, jobId);
+      }
+    }
   }
+
+  const queuedCount = results.filter((r) => r.status === "queued").length;
+  const skippedReason = results[0]?.reason || "";
+  const message =
+    queuedCount > 0
+      ? `Generated/queued ${queuedCount} ${mode} draft assessment${queuedCount > 1 ? "s" : ""}. Review & publish in Assessments.`
+      : skippedReason === "no_class_materials"
+        ? `No published class materials found for ${results[0]?.class_date || "selected date"}.`
+        : skippedReason === "no_classes_this_week"
+          ? `No published class materials found between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
+          : skippedReason === "already_generated"
+            ? "An assessment for this date/range already exists."
+            : "Schedule check completed.";
 
   return {
     mode,
     ist_date: info.dateKey,
     results,
+    message,
   };
 }
 
@@ -868,12 +934,16 @@ export async function featureRoutes(req, env, u) {
       jobs = jobs.filter((j) => !j.batch_id || allowedBatchIds.has(j.batch_id));
       drive_sops = drive_sops.filter((s) => allowedBatchIds.has(s.batch_id));
     }
+    const azureReady = !!(env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY);
+    const deepseekDirect = hasDirectDeepSeek(env);
     return json({
       groups,
       members,
       jobs,
       drive_sops,
-      engine_ready: !!(env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY),
+      engine_ready: azureReady || deepseekDirect,
+      azure_engine_ready: azureReady,
+      deepseek_direct: deepseekDirect,
       google_ready: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
       auth_mode: env.AUTH_MODE || "google",
     });
@@ -1593,8 +1663,13 @@ export async function featureRoutes(req, env, u) {
   }
   if (p === "/api/admin/generate-test" && req.method === "POST") {
     staff(u);
-    if (!env.AZURE_ENGINE_URL || !env.AZURE_ENGINE_KEY)
-      fail(503, "Configure the Azure engine before generating assessments.");
+    const azureReady = Boolean(env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY);
+    const deepseekDirect = hasDirectDeepSeek(env);
+    if (!azureReady && !deepseekDirect)
+      fail(
+        503,
+        "Configure DEEPSEEK_API_KEY or the Azure engine before generating assessments.",
+      );
     const d = await req.json(),
       b = await member(db, u, d.batch_id);
     if (!["daily", "weekly", "monthly"].includes(d.kind))
@@ -1642,21 +1717,37 @@ export async function featureRoutes(req, env, u) {
       course_id: b.course_id,
       topic_order: Math.max(...selected.map((c) => c.topic_order)),
       source_ids: ids,
-      auto_publish: Boolean(d.auto_publish),
+      auto_publish: false,
     });
     let dispatched = false;
-    try { dispatched = await wakeEngine(env); } catch {}
+    if (azureReady) {
+      try {
+        dispatched = await wakeEngine(env);
+      } catch {}
+    }
+    if (!dispatched && deepseekDirect) {
+      dispatched = await dispatchDirectEngineJob(db, env, id);
+    }
     return json({
-      id, dispatched,
+      id,
+      dispatched,
       message: dispatched
-        ? "Generation queued. Review the draft before publishing."
+        ? "Draft assessment generation started. Review & publish in Assessments when ready."
         : "The draft request is saved. The engine did not acknowledge it. Check the job status before submitting another request.",
     });
   }
   if (p === "/api/admin/trigger-scheduled-tests" && req.method === "POST") {
     staff(u);
     const d = await req.json();
-    const outcome = await scheduleAssessmentsForCampus(db, env, d);
+    await member(db, u, d.batch_id);
+    if ((d.mode === "daily" && !validClassDate(d.class_date)) || (d.mode === "weekly" && (!validClassDate(d.week_start) || !validClassDate(d.week_end))) || !["daily", "weekly"].includes(d.mode)) {
+      fail(400, "Choose the class date or both dates for the assessment week.");
+    }
+    const outcome = await scheduleAssessmentsForCampus(db, env, {
+      ...d,
+      auto_publish: false,
+      trainer_user: u,
+    });
     return json(outcome);
   }
   if (p === "/api/admin/extract-sop" && req.method === "POST") {
@@ -1796,8 +1887,13 @@ export async function featureRoutes(req, env, u) {
       "UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL WHERE id=? AND status='failed'",
       d.id,
     );
-    await wakeEngine(env);
-    return json({ ok: true });
+    let dispatched = false;
+    if (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY) {
+      dispatched = await wakeEngine(env);
+    } else if (hasDirectDeepSeek(env)) {
+      dispatched = await dispatchDirectEngineJob(db, env, d.id);
+    }
+    return json({ ok: true, dispatched });
   }
   if (p.startsWith("/api/result-pdf/") && req.method === "GET") {
     const a = await one(
@@ -1921,14 +2017,35 @@ export async function engineRoutes(req, env) {
         "SELECT * FROM submissions WHERE id=?",
         j.entity_id,
       );
-      payload.file = await one(db, "SELECT * FROM files WHERE id=?", s.file_id);
+      const fileRow = await one(db, "SELECT * FROM files WHERE id=?", s.file_id);
+      const studentUser = await one(
+        db,
+        "SELECT name FROM users WHERE id=?",
+        s.user_id,
+      );
       const b = await one(
         db,
         "SELECT config FROM batches WHERE id=?",
         s.batch_id,
       );
-      payload.folder_id = JSON.parse(b.config || "{}").submission_folder;
+      const srcRow = await one(
+        db,
+        "SELECT folder_id FROM automation_sources WHERE batch_id=? AND enabled=1",
+        s.batch_id,
+      );
+      const resolvedStudentName =
+        studentUser?.name || payload.student_name || s.user_id;
+      payload.file = fileRow;
+      payload.folder_id =
+        payload.folder_id ||
+        JSON.parse(b?.config || "{}").submission_folder ||
+        srcRow?.folder_id ||
+        "";
       payload.student_id = s.user_id;
+      payload.student_name = resolvedStudentName;
+      payload.student_folder = sanitizeStudentFolderName(resolvedStudentName);
+      payload.standardized_name =
+        fileRow?.name || payload.standardized_name || "";
       payload.submission_id = s.id;
     }
     return json({ ...j, payload });
@@ -1991,8 +2108,7 @@ export async function engineRoutes(req, env) {
         ))
       )
         fail(409, "Source approval changed.");
-    const publishFlag = payload.auto_publish ? 1 : 0;
-    await run(
+    const inserted = await run(
       db,
       "INSERT INTO tests(id,course_id,title,kind,topic_order,duration,questions,published,batch_id,source_ids,ai_generated) VALUES (?,?,?,?,?,?,?,?,?,?,1) ON CONFLICT(id) DO NOTHING",
       j.entity_id,
@@ -2002,11 +2118,23 @@ export async function engineRoutes(req, env) {
       payload.topic_order,
       payload.duration,
       JSON.stringify(qs),
-      publishFlag,
+      0,
       j.batch_id,
       JSON.stringify(payload.source_ids),
     );
-    if (publishFlag) await notifyCampus(env, { batchId: j.batch_id });
+    if (inserted.meta?.changes) {
+      await emitCampusNotification(db, env, {
+        audience: "staff",
+        batchId: j.batch_id,
+        courseId: payload.course_id,
+        kind: "draft_test_ready",
+        title: `Draft assessment ready for review: ${payload.title}`,
+        body: `${qs.length} questions · 100 pts · Review & publish in Assessments.`,
+        linkTab: "tests",
+        entityId: j.entity_id,
+        pushTarget: j.batch_id ? { staffBatchId: j.batch_id } : null,
+      });
+    }
   }
   if (j.kind === "evaluate_test") {
     const a = await one(db, "SELECT * FROM attempts WHERE id=?", j.entity_id),
@@ -2038,15 +2166,44 @@ export async function engineRoutes(req, env) {
       return { feedback: text, marks, max_marks: q.marks };
     });
     const diagnosticSummary = sanitizeSummary(result.summary, qs, feedback);
+    const roundedScore = Math.round(score * 100) / 100;
     await run(
       db,
       "UPDATE attempts SET feedback=?,summary=?,score=?,grading_status='complete' WHERE id=?",
       JSON.stringify(feedback),
       JSON.stringify(diagnosticSummary),
-      Math.round(score * 100) / 100,
+      roundedScore,
       j.entity_id,
     );
-    await notifyCampus(env, { userId: a.user_id });
+    const testRow = await one(
+      db,
+      "SELECT title, course_id FROM tests WHERE id=?",
+      a.test_id,
+    );
+    await emitCampusNotification(db, env, {
+      audience: "user",
+      userId: a.user_id,
+      batchId: a.batch_id,
+      courseId: testRow?.course_id || null,
+      kind: "test_evaluated",
+      title: `Assessment evaluated: ${testRow?.title || "Assessment"}`,
+      body: `Points: ${roundedScore} / 100 pts · Your DeepSeek coaching report is ready.`,
+      linkTab: "tests",
+      entityId: a.id,
+      pushTarget: { userId: a.user_id },
+    });
+    if (a.batch_id) {
+      await emitCampusNotification(db, env, {
+        audience: "staff",
+        batchId: a.batch_id,
+        courseId: testRow?.course_id || null,
+        kind: "test_evaluated",
+        title: `DeepSeek evaluation complete: ${testRow?.title || "Assessment"}`,
+        body: `Scored ${roundedScore} / 100 pts · Inspect diagnostics in Results & Grading.`,
+        linkTab: "reports",
+        entityId: a.id,
+      });
+    }
   }
   if (j.kind === "extract_sop") safeConfig({ roadmap: result.roadmap });
   if (j.kind === "drive_submission") {
@@ -2161,7 +2318,12 @@ async function resultPdf(a) {
   text(a.title, true);
   text("Student: " + a.name);
   text(
-    "Score: " + a.score + " / " + a.total + " | Status: " + a.grading_status,
+    "Points: " +
+      a.score +
+      " / " +
+      a.total +
+      " pts | Grading: " +
+      a.grading_status,
   );
   text("Submitted: " + a.submitted);
 

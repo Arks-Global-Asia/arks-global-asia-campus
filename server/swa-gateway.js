@@ -315,6 +315,20 @@ export const PG_SCHEMA_MIGRATIONS = [
   `CREATE UNIQUE INDEX IF NOT EXISTS attempts_exam_session ON attempts(user_id, test_id, batch_id) WHERE exam_session IS NOT NULL`,
   `CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, subscription text NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS push_subscriptions_user ON push_subscriptions(user_id)`,
+  `CREATE TABLE IF NOT EXISTS campus_notifications (
+    id text PRIMARY KEY NOT NULL,
+    audience text NOT NULL,
+    user_id text,
+    batch_id text,
+    course_id text,
+    kind text NOT NULL,
+    title text NOT NULL,
+    body text DEFAULT '' NOT NULL,
+    link_tab text DEFAULT '' NOT NULL,
+    entity_id text DEFAULT '' NOT NULL,
+    created text NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS campus_notifications_lookup ON campus_notifications (audience, batch_id, user_id, created)`,
   `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS feedback text`,
   `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS grading_status text DEFAULT 'complete' NOT NULL`,
   `ALTER TABLE attempts ADD COLUMN IF NOT EXISTS summary text DEFAULT '{}' NOT NULL`,
@@ -395,6 +409,13 @@ export function createPgDb(env = process.env) {
             try {
               await client.query(stmt);
             } catch {}
+          }
+          try {
+            await client.query("SELECT exam_session,exam_seen,interruption,retry_status,retry_explanation FROM attempts LIMIT 0");
+            await client.query("SELECT preview_file_id FROM content LIMIT 0");
+            await client.query("SELECT endpoint FROM push_subscriptions LIMIT 0");
+          } catch (error) {
+            console.warn("Campus PostgreSQL release schema is incomplete. Apply azure/campus_updates_postgres.sql as the table owner.", error.code || "UNKNOWN");
           }
         } catch (err) {
           pool.end().catch(() => {});

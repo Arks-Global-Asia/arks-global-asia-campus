@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'function'))
-from engine import extract, generate, evaluate, source_text
+from engine import extract, generate, evaluate, source_text, upload_submission
 from scanner import ScanError
 class EngineTests(unittest.TestCase):
     def test_office_yaml_script_extraction_and_image_metadata_in_source_text(self):
@@ -112,6 +112,109 @@ class EngineTests(unittest.TestCase):
         self.assertIn('improvements', r['summary'])
         self.assertEqual(len(r['summary']['recommendations']), 2)
         self.assertEqual(r['summary']['recommendations'][0]['category'], 'official_doc')
+
+    def test_upload_submission_honors_existing_student_folder_and_lab_answers_hierarchy(self):
+        class FakeResp:
+            def __init__(self, payload, content=b''):
+                self._payload = payload
+                self.content = content
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def json(self):
+                return self._payload
+
+        # Case 1: Reuse the canonical folder even if the same name exists at the batch root.
+        calls_case1 = []
+
+        def mock_req_case1(session, method, url, **kwargs):
+            calls_case1.append((method, url, kwargs))
+            if method == 'GET' and url.endswith('/drive/v3/files/root_folder_12345'):
+                return FakeResp({'id': 'root_folder_12345', 'name': 'DevOps Batch 01'})
+            if method == 'GET' and url.endswith('/drive/v3/files'):
+                q = kwargs.get('params', {}).get('q', '')
+                if 'appProperties' in q:
+                    return FakeResp({'files': []})
+                if "'root_folder_12345' in parents" in q:
+                    return FakeResp({'files': [
+                        {'id': 'old_flat_folder', 'name': 'Anil Kumar'},
+                        {'id': 'existing_lab_folder', 'name': 'lab'},
+                    ]})
+                if "'existing_lab_folder' in parents" in q:
+                    return FakeResp({'files': [{'id': 'existing_answers_folder', 'name': 'lab_answers'}]})
+                if "'existing_answers_folder' in parents" in q:
+                    return FakeResp({'files': [{'id': 'existing_anil_folder', 'name': 'Anil Kumar'}]})
+                return FakeResp({'files': []})
+            if method == 'POST' and 'upload/drive/v3/files' in url:
+                return FakeResp({'id': 'uploaded_file_1'})
+            raise AssertionError(f'Unexpected call: {method} {url}')
+
+        with patch('engine.drive_session', return_value=object()), \
+             patch('engine.job_file', return_value=b'%PDF-1.4 lab answer'), \
+             patch('engine.request', side_effect=mock_req_case1):
+            res1 = upload_submission(object(), {
+                'id': 'job1',
+                'lease': 'lease1',
+                'payload': {
+                    'submission_id': 'sub_1',
+                    'folder_id': 'root_folder_12345',
+                    'student_id': 'u1',
+                    'student_name': 'Anil Kumar',
+                    'student_folder': 'Anil Kumar',
+                    'standardized_name': 'Anil_Kumar_Arks_Global_Asia_Day02_Git.pdf',
+                    'file': {'id': 'f1', 'name': 'Anil_Kumar_Arks_Global_Asia_Day02_Git.pdf'},
+                },
+            })
+        self.assertEqual(res1['url'], 'https://drive.google.com/file/d/uploaded_file_1/view')
+        upload_call1 = [c for c in calls_case1 if c[0] == 'POST' and 'upload/drive/v3/files' in c[1]][0]
+        body_str1 = upload_call1[2]['data'].decode('utf-8', errors='replace')
+        self.assertIn('existing_anil_folder', body_str1)
+        self.assertNotIn('old_flat_folder', body_str1)
+        self.assertIn('Anil_Kumar_Arks_Global_Asia_Day02_Git.pdf', body_str1)
+
+        # Case 2: General batch folder creates lab -> lab_answers -> <Full student_name>
+        created_folders = []
+
+        def mock_req_case2(session, method, url, **kwargs):
+            if method == 'GET' and '/drive/v3/files/batch_root_99999' in url:
+                return FakeResp({'id': 'batch_root_99999', 'name': 'DevOps Batch 01'})
+            if method == 'GET' and url.endswith('/drive/v3/files'):
+                return FakeResp({'files': []})
+            if method == 'POST' and 'upload/drive/v3/files' in url:
+                return FakeResp({'id': 'uploaded_file_2'})
+            if method == 'POST' and url.endswith('/drive/v3/files'):
+                folder_meta = kwargs['json']
+                new_id = 'fld_' + folder_meta['name'].replace(' ', '_')
+                created_folders.append((folder_meta['name'], folder_meta['parents'][0], new_id))
+                return FakeResp({'id': new_id})
+            raise AssertionError(f'Unexpected call: {method} {url}')
+
+        with patch('engine.drive_session', return_value=object()), \
+             patch('engine.job_file', return_value=b'%PDF-1.4 lab answer'), \
+             patch('engine.request', side_effect=mock_req_case2):
+            res2 = upload_submission(object(), {
+                'id': 'job2',
+                'lease': 'lease2',
+                'payload': {
+                    'submission_id': 'sub_2',
+                    'folder_id': 'batch_root_99999',
+                    'student_id': 'u2',
+                    'student_name': 'Maya Shah',
+                    'student_folder': 'Maya Shah',
+                    'standardized_name': 'Maya_Shah_Arks_Global_Asia_Day01_Linux.pdf',
+                    'file': {'id': 'f2', 'name': 'Maya_Shah_Arks_Global_Asia_Day01_Linux.pdf'},
+                },
+            })
+        self.assertEqual(res2['url'], 'https://drive.google.com/file/d/uploaded_file_2/view')
+        self.assertEqual(created_folders, [
+            ('lab', 'batch_root_99999', 'fld_lab'),
+            ('lab_answers', 'fld_lab', 'fld_lab_answers'),
+            ('Maya Shah', 'fld_lab_answers', 'fld_Maya_Shah'),
+        ])
 
 
 if __name__ == '__main__':

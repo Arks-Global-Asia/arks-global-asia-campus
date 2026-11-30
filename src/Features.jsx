@@ -1,5 +1,6 @@
 import CampusPolicies from "./CampusPolicies.jsx";
 import { QUESTION_TYPES } from "../shared/assessment.js";
+import { detectResourceFormat } from "../shared/formats.js";
 import React, { useEffect, useState } from "react";
 
 export async function request(path, body) {
@@ -256,21 +257,22 @@ export function Assessments({ tests, attempts, render }) {
   const [kind, setKind] = useState("all"),
     [status, setStatus] = useState("all");
   const filtered = tests.filter((t) => {
-    const a = attempts.find((a) => a.test_id === t.id);
-    const s = !a
-      ? "new"
-      : !a.submitted
-        ? "progress"
-        : a.grading_status && a.grading_status !== "complete"
-          ? "attempted"
-          : a.score / a.total >= 0.7
-            ? "passed"
-            : "failed";
+    const submittedAttempt = attempts.find(
+      (a) => a.test_id === t.id && a.submitted,
+    );
+    const activeAttempt = attempts.find(
+      (a) => a.test_id === t.id && !a.submitted,
+    );
+    const s = submittedAttempt
+      ? "completed"
+      : activeAttempt?.interruption
+        ? "retry_requested"
+        : activeAttempt
+          ? "progress"
+          : "new";
     return (
       (kind === "all" || t.kind === kind) &&
-      (status === "all" ||
-        status === s ||
-        (status === "attempted" && a?.submitted))
+      (status === "all" || status === s)
     );
   });
   return (
@@ -280,7 +282,6 @@ export function Assessments({ tests, attempts, render }) {
           ["all", "All tests"],
           ["daily", "Daily"],
           ["weekly", "Weekly"],
-          ["monthly", "Monthly"],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -299,9 +300,8 @@ export function Assessments({ tests, attempts, render }) {
             ["all", "All statuses"],
             ["new", "New"],
             ["progress", "In progress"],
-            ["attempted", "Attempted"],
-            ["passed", "Passed"],
-            ["failed", "Failed"],
+            ["completed", "Completed"],
+            ["retry_requested", "Disrupted / Retry requested"],
           ].map(([id, label]) => (
             <option key={id} value={id}>
               {label}
@@ -416,6 +416,7 @@ export function AdminTools({
   edit,
   onNavigateTab,
   onSelectBatch,
+  onPreviewTest,
 }) {
   const [features, setFeatures] = useState(null),
     [notice, setNotice] = useState(""),
@@ -474,7 +475,7 @@ export function AdminTools({
           }
         </h2>
       </div>
-      {batch && ["engine", "settings", "schedule"].includes(tab) && <label className="row gap"><span>Batch</span><select aria-label="Select teaching batch" value={batch.id} onChange={(e) => onSelectBatch(e.target.value)}>{data.batches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
+      {batch && ["settings", "schedule"].includes(tab) && <label className="row gap"><span>Batch</span><select aria-label="Select teaching batch" value={batch.id} onChange={(e) => onSelectBatch(e.target.value)}>{data.batches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
       {notice && (
         <p role="status" className="info-strip">
           {notice}
@@ -525,6 +526,7 @@ export function AdminTools({
               features={features}
               pending={pending}
               edit={edit}
+              onPreviewTest={onPreviewTest}
               refreshJobs={async () => { await load(); await refresh(); }}
             />
           )}
@@ -1173,8 +1175,52 @@ function Schedule({ batch, data, save, pending, edit }) {
   );
 }
 
-function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
+function istScheduleDefaults() {
+  const istMs = Date.now() + 330 * 60 * 1000;
+  const ist = new Date(istMs);
+  const fmt = (d) =>
+    `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  const prev = new Date(istMs - 24 * 3600 * 1000);
+  const dow = ist.getUTCDay();
+  const daysSinceMon = dow === 0 ? 6 : dow - 1;
+  const mon = new Date(istMs - daysSinceMon * 24 * 3600 * 1000);
+  const sat = new Date(mon.getTime() + 5 * 24 * 3600 * 1000);
+  return {
+    yesterday: fmt(prev),
+    today: fmt(ist),
+    weekStart: fmt(mon),
+    weekEnd: fmt(sat),
+  };
+}
+
+function toIstDateKey(isoStr) {
+  if (!isoStr) return "";
+  const ms = Date.parse(isoStr);
+  if (isNaN(ms)) return "";
+  const d = new Date(ms + 330 * 60 * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+function materialDate(resource) {
+  return resource.class_date || toIstDateKey(resource.created);
+}
+
+function Studio({
+  batch,
+  data,
+  save,
+  features,
+  pending,
+  edit,
+  onPreviewTest,
+  refreshJobs,
+}) {
+  const defaults = istScheduleDefaults();
   const [jobError, setJobError] = useState("");
+  const [scheduleModal, setScheduleModal] = useState(null);
+  const [dailyClassDate, setDailyClassDate] = useState(defaults.yesterday);
+  const [weekStart, setWeekStart] = useState(defaults.weekStart);
+  const [weekEnd, setWeekEnd] = useState(defaults.weekEnd);
   const [chosen, setChosen] = useState([]),
     [kind, setKind] = useState("daily"),
     [count, setCount] = useState(20);
@@ -1187,51 +1233,230 @@ function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
         c.kind,
       ),
   );
+  const availableClassDates = [
+    ...new Set(materials.map(materialDate).filter(Boolean)),
+  ]
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, 8);
+  const dailyMatchingMaterials = materials.filter((c) =>
+    materialDate(c) === dailyClassDate,
+  );
+  const weeklyMatchingMaterials = materials.filter((c) =>
+    materialDate(c) >= weekStart && materialDate(c) <= weekEnd,
+  );
+
   return (
     <>
       <section className="panel">
         <div className="row between wrap gap">
           <div>
-            <h3>Automated 9:00 AM IST Daily & Sunday Weekly Schedule</h3>
+            <h3>Automated 9:00 AM IST Daily &amp; Sunday Weekly Schedule</h3>
             <p>
-              <b>Mon–Sat 9:00 AM IST:</b> Generates a 20–40+ question Daily Test
-              (including YAML/CLI/code tasks) if class materials were taught the
-              previous night (9:30 PM – 10:30 PM IST). Skips automatically if no
-              class was held.
+              <b>Mon–Sat 9:00 AM IST:</b> Generates a 20–40+ question{" "}
+              <b>Draft</b> Daily Assessment (including YAML/CLI/code tasks) from
+              approved class materials. Trainers review &amp; publish before
+              students see it.
               <br />
-              <b>Sunday 9:00 AM IST:</b> Generates a 25–50+ question Weekly Test
-              covering all Monday–Saturday topics (no Daily Test on Sunday).
+              <b>Sunday 9:00 AM IST:</b> Generates a 25–50+ question{" "}
+              <b>Draft</b> Weekly Assessment covering Monday–Saturday topics (or
+              any custom date range below).
             </p>
           </div>
           <div className="row gap wrap">
             <button
-              className="button secondary"
+              className={
+                scheduleModal === "daily" ? "button" : "button secondary"
+              }
               type="button"
               disabled={pending}
               onClick={() =>
-                save("admin/trigger-scheduled-tests", {
-                  batch_id: batch.id,
-                  mode: "daily",
-                })
+                setScheduleModal(scheduleModal === "daily" ? null : "daily")
               }
             >
-              Run 9 AM Daily Test Check
+              Run 9 AM Daily Test
             </button>
             <button
-              className="button secondary"
+              className={
+                scheduleModal === "weekly" ? "button" : "button secondary"
+              }
               type="button"
               disabled={pending}
               onClick={() =>
-                save("admin/trigger-scheduled-tests", {
-                  batch_id: batch.id,
-                  mode: "weekly",
-                })
+                setScheduleModal(scheduleModal === "weekly" ? null : "weekly")
               }
             >
-              Run Sunday Weekly Test Check
+              Run Weekly Test
             </button>
           </div>
         </div>
+
+        {scheduleModal === "daily" && (
+          <div
+            className="builder-item"
+            style={{ marginTop: "18px", marginBottom: 0 }}
+          >
+            <div className="row between wrap gap">
+              <div>
+                <h4>Daily Test Date Selector — {batch.name}</h4>
+                <p>
+                  Choose which day’s approved class materials DeepSeek should
+                  use to generate this batch’s Daily Assessment draft.
+                </p>
+              </div>
+              <span className="badge amber">Creates Draft for Review</span>
+            </div>
+            <div className="form-grid">
+              <Field
+                label="Class date (IST)"
+                type="date"
+                aria-label="Daily assessment class date"
+                value={dailyClassDate}
+                onChange={(e) => setDailyClassDate(e.target.value)}
+              />
+              <div>
+                <small style={{ display: "block", marginBottom: "8px" }}>
+                  Recent dates with published materials in {batch.name}
+                </small>
+                <div className="row gap wrap">
+                  {availableClassDates.length ? (
+                    availableClassDates.map((dKey) => (
+                      <button
+                        key={dKey}
+                        type="button"
+                        className={
+                          "badge " + (dailyClassDate === dKey ? "blue" : "")
+                        }
+                        style={{ cursor: "pointer", padding: "6px 10px" }}
+                        onClick={() => setDailyClassDate(dKey)}
+                      >
+                        {dKey}
+                      </button>
+                    ))
+                  ) : (
+                    <small className="muted">
+                      No dated materials published yet
+                    </small>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="info-strip" style={{ marginBottom: 0 }}>
+              <span>
+                <b>{dailyMatchingMaterials.length}</b> published class material
+                {dailyMatchingMaterials.length === 1 ? "" : "s"} detected for{" "}
+                <b>{dailyClassDate || "—"}</b> in <b>{batch.name}</b>. Generated
+                assessments stay in <b>Draft</b> until you preview and publish
+                them in the <b>Assessments</b> tab.
+              </span>
+            </div>
+            <div className="row gap wrap">
+              <button
+                type="button"
+                className="button"
+                disabled={pending || !dailyClassDate || !features.engine_ready}
+                onClick={async () => {
+                  const res = await save("admin/trigger-scheduled-tests", {
+                    batch_id: batch.id,
+                    mode: "daily",
+                    class_date: dailyClassDate,
+                    force_daily_on_sunday: true,
+                  });
+                  if (res) setScheduleModal(null);
+                }}
+              >
+                {pending ? "Generating…" : "Generate Daily Draft"}
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={pending}
+                onClick={() => setScheduleModal(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {scheduleModal === "weekly" && (
+          <div
+            className="builder-item"
+            style={{ marginTop: "18px", marginBottom: 0 }}
+          >
+            <div className="row between wrap gap">
+              <div>
+                <h4>Weekly Test Date Range Selector — {batch.name}</h4>
+                <p>
+                  Select the start and end dates (IST) of approved class
+                  materials to include in this Weekly Assessment draft.
+                </p>
+              </div>
+              <span className="badge amber">Creates Draft for Review</span>
+            </div>
+            <div className="form-grid">
+              <Field
+                label="Week start date (IST)"
+                type="date"
+                aria-label="Weekly assessment start date"
+                value={weekStart}
+                onChange={(e) => setWeekStart(e.target.value)}
+              />
+              <Field
+                label="Week end date (IST)"
+                type="date"
+                aria-label="Weekly assessment end date"
+                value={weekEnd}
+                onChange={(e) => setWeekEnd(e.target.value)}
+              />
+            </div>
+            {weekStart && weekEnd && weekStart > weekEnd && (
+              <p className="form-error">
+                Start date must be on or before the end date.
+              </p>
+            )}
+            <div className="info-strip" style={{ marginBottom: 0 }}>
+              <span>
+                <b>{weeklyMatchingMaterials.length}</b> published class material
+                {weeklyMatchingMaterials.length === 1 ? "" : "s"} detected
+                between <b>{weekStart || "—"}</b> and <b>{weekEnd || "—"}</b> in{" "}
+                <b>{batch.name}</b>. Generated assessments stay in <b>Draft</b>{" "}
+                until you preview and publish them.
+              </span>
+            </div>
+            <div className="row gap wrap">
+              <button
+                type="button"
+                className="button"
+                disabled={
+                  pending ||
+                  !weekStart ||
+                  !weekEnd ||
+                  weekStart > weekEnd ||
+                  !features.engine_ready
+                }
+                onClick={async () => {
+                  const res = await save("admin/trigger-scheduled-tests", {
+                    batch_id: batch.id,
+                    mode: "weekly",
+                    week_start: weekStart,
+                    week_end: weekEnd,
+                  });
+                  if (res) setScheduleModal(null);
+                }}
+              >
+                {pending ? "Generating…" : "Generate Weekly Draft"}
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={pending}
+                onClick={() => setScheduleModal(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </section>
       <form
         className="panel form"
@@ -1242,19 +1467,22 @@ function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
             batch_id: batch.id,
             source_ids: chosen,
             question_types: new FormData(e.target).getAll("question_type"),
+            auto_publish: false,
           });
         }}
       >
         <h3>Generate custom assessment from approved classes</h3>
         <p>
-          DeepSeek creates a comprehensive assessment from readable approved
-          materials (notes, slides, resource creation guides, labs, diagrams,
-          and transcripts), including practical YAML, CLI, and scripting tasks.
+          DeepSeek creates a comprehensive draft assessment from readable
+          approved materials (notes, slides, resource creation guides, labs,
+          diagrams, and transcripts), including practical YAML, CLI, and
+          scripting tasks.
         </p>
         {!features.engine_ready && (
           <p className="info-strip">
-            Azure engine connection is not configured. Save its endpoint and
-            function key as server secrets before using AI actions.
+            DeepSeek / Azure engine connection is not configured yet. Configure{" "}
+            <code>DEEPSEEK_API_KEY</code> (or Azure Engine URL &amp; key) in
+            server settings to generate AI assessments.
           </p>
         )}
         <div className="two-col">
@@ -1295,8 +1523,8 @@ function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
         </div>
         <p>
           <b>
-            100 marks · one attempt · 70 marks to pass · DeepSeek Diagnostic
-            Coach enabled
+            100 points · one attempt · Draft-first Trainer review · DeepSeek
+            Diagnostic Coach
           </b>
         </p>
         <fieldset>
@@ -1349,24 +1577,30 @@ function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
           </div>
         </div>
         <div className="material-picker">
-          {materials.map((c) => (
-            <label className="row gap" key={c.id}>
-              <input
-                type="checkbox"
-                checked={chosen.includes(c.id)}
-                onChange={(e) =>
-                  setChosen(
-                    e.target.checked
-                      ? [...chosen, c.id]
-                      : chosen.filter((id) => id !== c.id),
-                  )
-                }
-              />
-              <span>
-                Topic {c.topic_order}: {c.title} <small>({c.kind})</small>
-              </span>
-            </label>
-          ))}
+          {materials.map((c) => {
+            const fmt = detectResourceFormat(c);
+            return (
+              <label className="row gap" key={c.id}>
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(c.id)}
+                  onChange={(e) =>
+                    setChosen(
+                      e.target.checked
+                        ? [...chosen, c.id]
+                        : chosen.filter((id) => id !== c.id),
+                    )
+                  }
+                />
+                <span>
+                  Topic {c.topic_order}: {c.title}{" "}
+                  <small>
+                    ({c.kind} · {fmt.label})
+                  </small>
+                </span>
+              </label>
+            );
+          })}
         </div>
         <button
           className="button"
@@ -1376,45 +1610,75 @@ function Studio({ batch, data, save, features, pending, edit, refreshJobs }) {
         </button>
       </form>
       <section className="panel">
-        <div className="row between wrap gap"><h3>Generation and evaluation jobs</h3><button className="button secondary" onClick={() => refreshJobs().catch((e) => setJobError(e.message))}>Refresh status</button></div>
+        <div className="row between wrap gap">
+          <h3>Generation and evaluation jobs</h3>
+          <button
+            className="button secondary"
+            onClick={() => refreshJobs().catch((e) => setJobError(e.message))}
+          >
+            Refresh status
+          </button>
+        </div>
         {jobError && <p role="alert">{jobError}</p>}
-        {!features.jobs.some((job) => job.batch_id === batch.id) && <p>No jobs for this batch yet.</p>}
+        {!features.jobs.some((job) => job.batch_id === batch.id) && (
+          <p>No jobs for this batch yet.</p>
+        )}
         {features.jobs
           .filter((j) => j.batch_id === batch.id)
-          .map((j) => (
-            <div className="session-row" key={j.id}>
-              <div className="grow">
-                <b>{j.kind.replaceAll("_", " ")}</b>
-                <p>
-                  {j.status}
-                  {j.error ? " · " + j.error : ""}
-                </p>
-              </div>
-              {j.status === "failed" && (
-                <button
-                  className="button secondary"
-                  onClick={() => save("admin/retry-job", { id: j.id })}
-                >
-                  Retry
-                </button>
-              )}
-              {j.kind === "generate_test" &&
-                j.status === "complete" &&
-                data.tests.find((t) => t.id === j.entity_id) && (
+          .map((j) => {
+            const matchedTest =
+              j.kind === "generate_test" && j.status === "complete"
+                ? data.tests.find((t) => t.id === j.entity_id)
+                : null;
+            return (
+              <div className="session-row" key={j.id}>
+                <div className="grow">
+                  <b>
+                    {matchedTest
+                      ? matchedTest.title
+                      : j.kind.replaceAll("_", " ")}
+                  </b>
+                  <p>
+                    {j.status}
+                    {matchedTest
+                      ? ` · ${matchedTest.published ? "Published" : "Draft awaiting review"}`
+                      : ""}
+                    {j.error ? " · " + j.error : ""}
+                  </p>
+                </div>
+                {j.status === "failed" && (
                   <button
-                    className="button"
-                    onClick={() =>
-                      edit(
-                        "tests",
-                        data.tests.find((t) => t.id === j.entity_id),
-                      )
-                    }
+                    className="button secondary"
+                    onClick={() => save("admin/retry-job", { id: j.id })}
                   >
-                    Review & publish
+                    Retry
                   </button>
                 )}
-            </div>
-          ))}
+                {matchedTest && (
+                  <div className="row gap wrap">
+                    <button
+                      className="button"
+                      onClick={() =>
+                        onPreviewTest
+                          ? onPreviewTest(matchedTest)
+                          : edit("tests", matchedTest)
+                      }
+                    >
+                      {matchedTest.published
+                        ? "Preview"
+                        : "Preview & Publish"}
+                    </button>
+                    <button
+                      className="button secondary"
+                      onClick={() => edit("tests", matchedTest)}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
       </section>
     </>
   );

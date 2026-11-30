@@ -372,3 +372,28 @@ export const pushSubscriptions = sqliteTable("push_subscriptions", {
   user_id: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   subscription: text("subscription").notNull(),
 }, (t) => [index("push_subscriptions_user").on(t.user_id)]);
+
+export const campusNotifications = sqliteTable(
+  "campus_notifications",
+  {
+    id: text("id").primaryKey(),
+    audience: text("audience").notNull(),
+    user_id: text("user_id"),
+    batch_id: text("batch_id"),
+    course_id: text("course_id"),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    link_tab: text("link_tab").notNull().default(""),
+    entity_id: text("entity_id").notNull().default(""),
+    created: text("created").notNull(),
+  },
+  (t) => [
+    index("campus_notifications_lookup").on(
+      t.audience,
+      t.batch_id,
+      t.user_id,
+      t.created,
+    ),
+  ],
+);

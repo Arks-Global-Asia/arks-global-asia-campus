@@ -147,7 +147,12 @@ export default function ResourcePreview({ href, title, presentation, pptx }) {
     setPage((value) => Math.max(1, Math.min(count, value + step)));
   }
 
-  if (error) return <p role="status">{error}</p>;
+  if (error)
+    return (
+      <section className="document-reader" ref={reader} aria-label={title}>
+        <p role="status">{error}</p>
+      </section>
+    );
   const label = presentation ? "Slide" : "Page";
   return (
     <section className="document-reader" ref={reader} aria-label={title}>

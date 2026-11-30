@@ -37,7 +37,7 @@ export const admin = (u) => {
   if (!u || u.role !== "admin") fail(403, "Administrator access required.");
 };
 
-export function isBatchAssignedToTrainer(batchRow, user) {
+export function isBatchAssignedToTrainer(batchRow, user, includeUnassigned = true) {
   if (!user) return false;
   if (user.role === "admin") return true;
   if (user.role === "trainer") {
@@ -52,7 +52,7 @@ export function isBatchAssignedToTrainer(batchRow, user) {
     const hasAnyTrainerAssigned =
       Boolean(cfg.trainer_id && String(cfg.trainer_id).trim()) ||
       (Array.isArray(cfg.trainer_ids) && cfg.trainer_ids.length > 0);
-    return !hasAnyTrainerAssigned;
+    return includeUnassigned && !hasAnyTrainerAssigned;
   }
   return false;
 }

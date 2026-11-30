@@ -1,5 +1,5 @@
-import { notifyCampus } from "./push.js";
-import { one, run, member, now, fail, json } from "./common.js";
+import { emitCampusNotification } from "./notifications.js";
+import { one, rows, run, member, now, fail, json } from "./common.js";
 
 export const assessmentInterruptions = Object.freeze({
   hidden: "The assessment was hidden or the app was minimized.",
@@ -12,6 +12,28 @@ export const assessmentInterruptions = Object.freeze({
 });
 
 export const sessionCutoff = () => new Date(Date.now() - 45_000).toISOString();
+
+export function isMissingExamColumn(error) {
+  return error?.code === "42703" && /\b(exam_session|exam_seen|interruption|retry_status|retry_explanation)\b/.test(error.message || "");
+}
+
+export async function attemptOverview(db, student) {
+  const base = "id,test_id,started,submitted,score,total,grading_status,summary";
+  const columns = student ? base : base + ",user_id,batch_id";
+  const extra = student ? "interruption,retry_status" : "interruption,retry_status,retry_explanation,exam_seen";
+  const scope = student ? "WHERE user_id=? AND batch_id=? ORDER BY started DESC" : "LIMIT 5000";
+  const params = student ? [student.userId, student.batchId] : [];
+  try {
+    if (student) {
+      await run(db, "UPDATE attempts SET interruption=? WHERE user_id=? AND batch_id=? AND submitted IS NULL AND interruption IS NULL AND exam_session IS NOT NULL AND exam_seen<?",
+        assessmentInterruptions.connection, ...params, sessionCutoff());
+    }
+    return { ready: true, attempts: await rows(db, "SELECT " + columns + "," + extra + " FROM attempts " + scope, ...params) };
+  } catch (error) {
+    if (!isMissingExamColumn(error)) throw error;
+    return { ready: false, attempts: await rows(db, "SELECT " + columns + " FROM attempts " + scope, ...params) };
+  }
+}
 
 export async function markInterrupted(
   db,
@@ -79,7 +101,20 @@ export async function examRoutes(p, req, db, user, env) {
     d.attempt_id,
     user.id,
   );
-  if (!a) fail(404, "Attempt not found.");
+  if (!a) {
+    if (
+      (p.endsWith("/interrupt") || p.endsWith("/heartbeat")) &&
+      d.attempt_id
+    ) {
+      const approved = await one(
+        db,
+        "SELECT id FROM audit WHERE action='retry:approved' AND entity=?",
+        String(d.attempt_id),
+      );
+      if (approved) fail(409, "Assessment session unavailable.");
+    }
+    fail(404, "Attempt not found.");
+  }
   await member(db, user, a.batch_id);
   if (p.endsWith("/retry")) {
     const explanation = String(d.explanation || "").trim();
@@ -87,13 +122,28 @@ export async function examRoutes(p, req, db, user, env) {
       fail(400, "Describe what happened in 30 to 3,000 characters.");
     const result = await run(
       db,
-      "UPDATE attempts SET retry_explanation=?,retry_status='pending' WHERE id=? AND interruption IS NOT NULL AND (retry_status IS NULL OR retry_status='denied') AND submitted IS NULL",
+      "UPDATE attempts SET retry_explanation=?,retry_status='pending' WHERE id=? AND interruption IS NOT NULL AND retry_status IS NULL AND submitted IS NULL",
       explanation,
       a.id,
     );
     if (!result.meta?.changes)
       fail(409, "This attempt already has a retry decision or is unavailable.");
-    await notifyCampus(env, { staffBatchId: a.batch_id });
+    const testRow = await one(
+      db,
+      "SELECT title, course_id FROM tests WHERE id=?",
+      a.test_id,
+    );
+    await emitCampusNotification(db, env, {
+      audience: "staff",
+      batchId: a.batch_id,
+      courseId: testRow?.course_id || null,
+      kind: "retry_requested",
+      title: `Retry request from ${user.name}${testRow?.title ? ": " + testRow.title : ""}`,
+      body: explanation.slice(0, 180),
+      linkTab: "retries",
+      entityId: a.id,
+      pushTarget: { staffBatchId: a.batch_id },
+    });
     return json({ ok: true });
   }
   if (!a.exam_session || a.exam_session !== d.session || a.submitted)

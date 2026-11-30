@@ -4,11 +4,19 @@ import CampusPolicies from "./CampusPolicies.jsx";
 import { QuestionInput, MixedQuestionBuilder } from "./QuestionControls.jsx";
 import {
   QUESTION_TYPES,
+  normalizeQuestions,
   written,
   objectiveCorrect,
   answerText,
   feedbackText,
 } from "../shared/assessment.js";
+import {
+  detectResourceFormat,
+  expectedLabFileName,
+  matchesLabFileName,
+  sanitizeStudentFolderName,
+  logicalLabAnswerPath,
+} from "../shared/formats.js";
 import {
   Login,
   Tour,
@@ -122,7 +130,7 @@ const ADMIN_WORKSPACES = [
     id: "assessments",
     label: "Assessments & Labs",
     defaultTab: "engine",
-    tabs: ["engine", "tests", "reports", "submissions"],
+    tabs: ["engine", "tests", "retries", "reports", "submissions"],
   },
   {
     id: "support",
@@ -225,7 +233,19 @@ function App() {
   const [paymentBatch, setPaymentBatch] = useState("all");
   const [resourceSelection, setResourceSelection] = useState([]);
   const [resourceFilter, setResourceFilter] = useState("all");
+  const [contentBatchFilter, setContentBatchFilter] = useState("all");
+  const [contentFormatFilter, setContentFormatFilter] = useState("all");
+  const [contentStatusFilter, setContentStatusFilter] = useState("all");
+  const [assessmentBatchFilter, setAssessmentBatchFilter] = useState("all");
+  const [testStatusFilter, setTestStatusFilter] = useState("all");
+  const [testKindFilter, setTestKindFilter] = useState("all");
+  const [seenNotifAt, setSeenNotifAt] = useState("");
   const [reportTestId, setReportTestId] = useState("all");
+  const [reportStudentId, setReportStudentId] = useState("all");
+  const [submissionStudentFilter, setSubmissionStudentFilter] = useState("all");
+  const [submissionStatusFilter, setSubmissionStatusFilter] = useState("all");
+  const [retryRequestFilter, setRetryRequestFilter] = useState("pending");
+  const [studentTestTab, setStudentTestTab] = useState("active");
   const [userBatchFilter, setUserBatchFilter] = useState("all");
   const [studentStatusFilter, setStudentStatusFilter] = useState("active");
   const [studentSearch, setStudentSearch] = useState("");
@@ -250,6 +270,9 @@ function App() {
   const examRunning = useRef(null);
   const examStarting = useRef(false);
   const [examNotice, setExamNotice] = useState("");
+  const [campusLoadError, setCampusLoadError] = useState("");
+  const [adminLoadError, setAdminLoadError] = useState("");
+  const workspaceError = adminMode ? adminLoadError : campusLoadError;
   const firstLogin = useRef(true);
   const [loginRequired, setLoginRequired] = useState(false);
   const batch = boot?.batches.find((b) => b.id === batchId),
@@ -275,8 +298,26 @@ function App() {
         setAdminData(null);
         setResourceSelection([]);
         setPaymentBatch("all");
+        setContentBatchFilter("all");
+        setContentFormatFilter("all");
+        setContentStatusFilter("all");
+        setAssessmentBatchFilter("all");
+        setTestStatusFilter("all");
+        setTestKindFilter("all");
+        setReportTestId("all");
+        setReportStudentId("all");
+        setSubmissionStudentFilter("all");
+        setSubmissionStatusFilter("all");
+        setRetryRequestFilter("pending");
+        setStudentTestTab("active");
       }
       setBoot(b);
+      try {
+        const storedSeen = window.localStorage.getItem(
+          "arks-notif-seen-" + b.user.id,
+        );
+        if (storedSeen) setSeenNotifAt(storedSeen);
+      } catch {}
       try {
         const stored = window.sessionStorage.getItem("arks-library-" + b.user.id);
         setResourceFilter(["notes", "slides", "guide", "image"].includes(stored) ? stored : "all");
@@ -315,13 +356,29 @@ function App() {
     setAdminMode(false);
     setAdminData(null);
     setExamNotice("");
+    setCampusLoadError("");
+    setAdminLoadError("");
     setModal(null);
   }
 
   async function refresh() {
-    if (batchId)
-      setData(await api("campus?batch=" + encodeURIComponent(batchId)));
-    if (adminMode) setAdminData(await api("admin/data"));
+    await Promise.all([
+      batchId && api("campus?batch=" + encodeURIComponent(batchId)).then(setData),
+      adminMode && api("admin/data").then(setAdminData),
+    ]);
+  }
+
+  async function retryWorkspace() {
+    setError("");
+    const setLoadError = adminMode ? setAdminLoadError : setCampusLoadError;
+    setLoadError("");
+    try {
+      if (adminMode) setAdminData(await api("admin/data"));
+      else if (batchId) setData(await api("campus?batch=" + encodeURIComponent(batchId)));
+      else await init();
+    } catch (e) {
+      setLoadError(e.message);
+    }
   }
 
   useEffect(() => {
@@ -348,12 +405,13 @@ function App() {
     let active = true;
     if (batchId) {
       setData(null);
+      setCampusLoadError("");
       api("campus?batch=" + encodeURIComponent(batchId))
         .then((d) => {
           if (active) setData(d);
         })
         .catch((e) => {
-          if (active) setError(e.message);
+          if (active) setCampusLoadError(e.message);
         });
     }
     return () => {
@@ -362,10 +420,13 @@ function App() {
   }, [batchId]);
 
   useEffect(() => {
-    if (adminMode)
-      api("admin/data")
-        .then(setAdminData)
-        .catch((e) => toast(e.message));
+    if (!adminMode) return;
+    let active = true;
+    setAdminLoadError("");
+    api("admin/data")
+      .then((result) => { if (active) setAdminData(result); })
+      .catch((e) => { if (active) setAdminLoadError(e.message); });
+    return () => { active = false; };
   }, [adminMode]);
 
   async function act(fn, msg) {
@@ -486,9 +547,21 @@ function App() {
       navigation: "You left the assessment.",
       connection: "The assessment lost its connection.",
     };
+    const interruptionText = messages[reason] || messages.closed;
     const payload = JSON.stringify({ attempt_id: running.id, session: running.session, reason });
-    setModal(null);
-    setExamNotice(messages[reason]);
+    setExamNotice(interruptionText);
+    if (reason === "closed") {
+      setModal(null);
+    } else {
+      setModal({
+        type: "request-retry",
+        item: {
+          id: running.id,
+          title: running.title,
+          interruption: interruptionText,
+        },
+      });
+    }
     try {
       await fetch("/api/tests/interrupt", {
         method: "POST", credentials: "same-origin", keepalive: true,
@@ -555,9 +628,14 @@ function App() {
       ) || [],
     average = results.length
       ? Math.round(
-          results.reduce((s, a) => s + (a.score / a.total) * 100, 0) /
-            results.length,
-        )
+          (results.reduce(
+            (s, a) =>
+              s + ((Number(a.score) || 0) / (Number(a.total) || 100)) * 100,
+            0,
+          ) /
+            results.length) *
+            10,
+        ) / 10
       : 0;
 
   if (loginRequired)
@@ -601,18 +679,30 @@ function App() {
     ADMIN_WORKSPACES[0];
 
   function ResourceCard({ c }) {
+    const fmt = detectResourceFormat(c);
     if (c.kind === "recording")
       return (
         <article className="resource-card recording">
           <div className="resource-art">
             <span className="resource-type">Recording</span>
+            {fmt.label && fmt.id !== "recording" && (
+              <span
+                className={"badge " + (fmt.tone || "")}
+                style={{ position: "relative", zIndex: 2, marginLeft: "6px" }}
+              >
+                {fmt.label}
+              </span>
+            )}
             <div className="art-symbol">
               <Play />
             </div>
             <span className="art-label">ARKS / LEARN</span>
           </div>
           <div className="resource-body">
-            <small>{c.topic}</small>
+            <div className="row between" style={{ borderTop: 0, paddingTop: 0, marginBottom: "4px" }}>
+              <small>{c.topic}</small>
+              <Badge tone={fmt.tone}>{fmt.label}</Badge>
+            </div>
             <h3>{c.title}</h3>
             <p className="card-brief">
               {c.body || "Revisit this class at your own pace."}
@@ -648,6 +738,16 @@ function App() {
           <span className="resource-type">
             {kindName[c.kind] || c.kind}
           </span>
+          {fmt.label &&
+            fmt.label.toLowerCase() !==
+              String(kindName[c.kind] || c.kind).toLowerCase() && (
+              <span
+                className={"badge " + (fmt.tone || "")}
+                style={{ position: "relative", zIndex: 2, marginLeft: "6px" }}
+              >
+                {fmt.label}
+              </span>
+            )}
           <div className="art-symbol">
             {c.kind === "slides" ? (
               <Layers />
@@ -783,7 +883,7 @@ function App() {
                 {t.locked ? <Lock size={17} /> : <ClipboardCheck size={19} />}
               </div>
               <h3>{t.title}</h3>
-              <p>{t.duration} minutes · 100 marks · One attempt</p>
+              <p>{t.duration} minutes · 100 points · One attempt</p>
               {blocked && <p role="status">Attempt blocked. {attempt.interruption}{attempt.retry_status === "denied" ? " Your retry request was declined." : ""}</p>}
               <div className="test-bottom">
                 {r.length > 0 ? (
@@ -793,7 +893,7 @@ function App() {
                   >
                     {r[0].grading_status !== "complete"
                       ? "Grading / feedback pending"
-                      : Math.round((r[0].score / r[0].total) * 100) + "%"}{" "}
+                      : `${r[0].score} / ${r[0].total || 100} pts`}{" "}
                     ↗
                   </button>
                 ) : (
@@ -808,7 +908,7 @@ function App() {
                     {attempt.retry_status === "pending" ? "Retry under review" : "Request a retry"}
                   </Button>
                 ) : (
-                  <Button secondary disabled={t.locked || busy || r.length >= 1}
+                  <Button secondary disabled={t.locked || busy || r.length >= 1 || data.assessment_schema_ready === false}
                     onClick={() => isStaffRole(boot.user.role) ? startAssessment(t) : setModal({ type: "assessment-start", item: t })}>
                     {t.locked ? "Locked" : r.length ? "Submitted" : attempt?.retry_status === "approved" ? "Start approved retry" : "Start test"}
                     <ArrowRight size={15} />
@@ -835,7 +935,7 @@ function App() {
       `Generated: ${new Date().toISOString()}`,
       `Resources completed: ${completed}/${trackable.length} (${percent}%)`,
       `Tests submitted: ${results.length}`,
-      `Average test score: ${average}%`,
+      `Average assessment points: ${average} / 100 pts`,
       "",
       ...trackable.map(
         (c) => `${done.has(c.id) ? "Completed" : "Pending"} | ${c.title}`,
@@ -843,7 +943,7 @@ function App() {
       "",
       ...results.map(
         (a) =>
-          `${tests.find((t) => t.id === a.test_id)?.title || "Assessment"} | ${a.score}/${a.total} | ${date(a.submitted)}`,
+          `${tests.find((t) => t.id === a.test_id)?.title || "Assessment"} | ${a.score} / ${a.total || 100} pts | ${date(a.submitted)}`,
       ),
     ].join("\n");
     download("arks-completion-report.txt", body);
@@ -973,7 +1073,7 @@ function App() {
           </div>
           <div className="stat">
             <span>
-              Assessment average{" "}
+              Assessment points{" "}
               <span className="stat-icon green">
                 <ClipboardCheck size={17} />
               </span>
@@ -981,7 +1081,7 @@ function App() {
             <div>
               <b>
                 {results.length ? average : "—"}
-                <small>{results.length ? "%" : ""}</small>
+                <small>{results.length ? " / 100 pts" : ""}</small>
               </b>
               <span>{results.length} tests completed</span>
             </div>
@@ -1261,7 +1361,7 @@ function App() {
                     <small>{date(a.submitted)}</small>
                   </div>
                   <b>
-                    {Math.round((a.score / a.total) * 100)}%{" "}
+                    {a.score} / {a.total || 100} pts{" "}
                     <ChevronRight size={16} />
                   </b>
                 </button>
@@ -1465,6 +1565,7 @@ function App() {
           action={<Button onClick={init}>Check enrollment</Button>}
         />
       );
+    if (!data && workspaceError) return null;
     if (!data)
       return (
         <div className="loading">
@@ -1480,19 +1581,23 @@ function App() {
           />
           <div className="resource-grid">
             {data.content
-              .filter((c) =>
-                (c.title + " " + c.topic + " " + c.body)
-                  .toLowerCase()
-                  .includes(search.toLowerCase()),
+              .filter(
+                (c) =>
+                  c.kind !== "test_link" &&
+                  (c.title + " " + c.topic + " " + c.body)
+                    .toLowerCase()
+                    .includes(search.toLowerCase()),
               )
               .map((c) => (
                 <ResourceCard key={c.id} c={c} />
               ))}
           </div>
-          {!data.content.some((c) =>
-            (c.title + " " + c.topic + " " + c.body)
-              .toLowerCase()
-              .includes(search.toLowerCase()),
+          {!data.content.some(
+            (c) =>
+              c.kind !== "test_link" &&
+              (c.title + " " + c.topic + " " + c.body)
+                .toLowerCase()
+                .includes(search.toLowerCase()),
           ) && (
             <Empty
               title="No matching resources"
@@ -1536,48 +1641,50 @@ function App() {
           <>
             <PageHeading
               title="Small checks. Lasting knowledge."
-              subtitle="Daily (9:00 AM IST Mon–Sat), Sunday Weekly and Monthly assessments based on your approved classes."
+              subtitle="Daily (9:00 AM IST Mon–Sat) and Weekly assessments based on your approved classes — scored strictly in points out of 100."
             />
-            <div className="info-strip">
-              <ClipboardCheck size={20} />
-              <span>
-                Each test is worth 100 marks. Keep the assessment visible until you submit. Review your grading and learning recommendations after submission.
-              </span>
+            <div className="admin-tabs" style={{ marginBottom: "18px" }}>
+              <button
+                type="button"
+                className={studentTestTab === "active" ? "active" : ""}
+                onClick={() => setStudentTestTab("active")}
+              >
+                Active Assessments ({tests.length})
+              </button>
+              <button
+                type="button"
+                className={studentTestTab === "results" ? "active" : ""}
+                onClick={() => setStudentTestTab("results")}
+              >
+                Assessment Results (
+                {data.attempts.filter((a) => a.submitted).length})
+              </button>
             </div>
-            <Assessments
-              tests={tests}
-              attempts={data.attempts}
-              render={(list) => <TestCards list={list} />}
-            />
-            {data.content.some((c) => c.kind === "test_link") && (
+            {studentTestTab === "results" ? (
+              <StudentAssessmentResults
+                batchId={batchId}
+                attemptsCount={
+                  data.attempts.filter((a) => a.submitted).length
+                }
+                onViewResult={(id) => viewResult(id)}
+                onOpenResource={(resource) => openResource(resource)}
+              />
+            ) : (
               <>
-                <h2 className="spaced">Class assessments</h2>
-                <div className="test-grid">
-                  {data.content
-                    .filter((c) => c.kind === "test_link")
-                    .map((c) => (
-                      <section className="panel" key={c.id}>
-                        <Badge tone="blue">Google Forms assessment</Badge>
-                        <h3 className="spaced">{c.title}</h3>
-                        <p>
-                          {c.body ||
-                            "Complete the assessment shared by your instructor."}
-                        </p>
-                        {c.topic_order > batch.covered ? (
-                          <Badge>Available after topic {c.topic_order}</Badge>
-                        ) : (
-                          <a
-                            className="button"
-                            href={c.url}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            Open assessment <ArrowUpRight size={15} />
-                          </a>
-                        )}
-                      </section>
-                    ))}
+                <div className="info-strip">
+                  <ClipboardCheck size={20} />
+                  <span>
+                    Each assessment is worth <b>100 points</b> and runs in
+                    supervised full-screen mode. Exiting full-screen, switching
+                    tabs/windows, or minimizing immediately ends the attempt and
+                    requires trainer review to retry.
+                  </span>
                 </div>
+                <Assessments
+                  tests={tests}
+                  attempts={data.attempts}
+                  render={(list) => <TestCards list={list} />}
+                />
               </>
             )}
           </>
@@ -1627,6 +1734,7 @@ function App() {
   }
 
   function Admin() {
+    if (!adminData && workspaceError) return null;
     if (!adminData)
       return (
         <div className="loading">
@@ -1648,6 +1756,7 @@ function App() {
       ["schedule", "Live Sessions & Recordings"],
       ["engine", "AI Studio & 9 AM Schedule"],
       ["tests", "Assessments"],
+      ["retries", "Retry Requests"],
       ["reports", "Results & Grading"],
       ["submissions", "Lab Reviews"],
       ["tickets", "Student Queries"],
@@ -1662,6 +1771,7 @@ function App() {
       invitations: "Welcome your next cohort",
       content: "Your teaching toolkit",
       tests: "Build meaningful assessments",
+      retries: "Full-Screen Disruption & Retry Requests",
       submissions: "Help every student grow",
       tickets: "Conversations that matter",
       payments: "Fee Payment Updation",
@@ -1705,9 +1815,25 @@ function App() {
     }
 
     function csv() {
-      const rowsData = a.enrollments.map((e) => {
-        const b = a.batches.find((b) => b.id === e.batch_id),
-          c = a.courses.find((c) => c.id === b?.course_id);
+      const escape = (v) =>
+        '"' +
+        String(v ?? "")
+          .replace(/^[=+@-]/, "'")
+          .replace(/"/g, '""') +
+        '"';
+      const scopedEnrollments = a.enrollments.filter((e) => {
+        if (
+          assessmentBatchFilter !== "all" &&
+          assessmentBatchFilter !== "course_wide" &&
+          e.batch_id !== assessmentBatchFilter
+        )
+          return false;
+        if (reportStudentId !== "all" && e.user_id !== reportStudentId)
+          return false;
+        return true;
+      });
+      const rowsData = scopedEnrollments.map((e) => {
+        const b = a.batches.find((b) => b.id === e.batch_id);
         const resources = a.content.filter(
           (c) =>
             c.course_id === b?.course_id &&
@@ -1717,49 +1843,84 @@ function App() {
               c.kind,
             ),
         );
-        const ids = new Set(resources.map((c) => c.id));
-        const count = a.completions.filter(
+        const learningIds = new Set(
+          resources.filter((c) => c.kind !== "lab").map((c) => c.id),
+        );
+        const labIds = new Set(
+          resources.filter((c) => c.kind === "lab").map((c) => c.id),
+        );
+        const doneMaterials = a.completions.filter(
           (c) =>
             c.user_id === e.user_id &&
             c.batch_id === e.batch_id &&
-            ids.has(c.content_id),
+            learningIds.has(c.content_id),
         ).length;
-        const paid = a.payments
-          .filter((p) => p.enrollment_id === e.id)
-          .reduce((s, p) => s + p.amount, 0);
+        const acceptedLabs = new Set(
+          a.submissions
+            .filter(
+              (s) =>
+                s.user_id === e.user_id &&
+                s.batch_id === e.batch_id &&
+                s.status === "accepted" &&
+                labIds.has(s.content_id),
+            )
+            .map((s) => s.content_id),
+        ).size;
+        const studentAttempts = a.attempts.filter(
+          (at) =>
+            at.submitted &&
+            at.user_id === e.user_id &&
+            at.batch_id === e.batch_id &&
+            (reportTestId === "all" || at.test_id === reportTestId),
+        );
+        const earned =
+          Math.round(
+            studentAttempts.reduce((s, x) => s + (Number(x.score) || 0), 0) *
+              100,
+          ) / 100;
+        const possible =
+          Math.round(
+            studentAttempts.reduce(
+              (s, x) => s + (Number(x.total) || 100),
+              0,
+            ) * 100,
+          ) / 100;
+        const avgPts = studentAttempts.length
+          ? Math.round(
+              (studentAttempts.reduce(
+                (s, x) =>
+                  s + ((Number(x.score) || 0) / (Number(x.total) || 100)) * 100,
+                0,
+              ) /
+                studentAttempts.length) *
+                10,
+            ) / 10
+          : 0;
         return [
           name(e.user_id),
-          a.users.find((u) => u.id === e.user_id)?.email,
+          a.users.find((u) => u.id === e.user_id)?.email || "",
           batchName(e.batch_id),
-          c?.currency,
-          e.fee / 100,
-          paid / 100,
-          (e.fee - paid) / 100,
-          resources.length,
-          count,
-          resources.length ? Math.round((count / resources.length) * 100) : 0,
+          studentAttempts.length,
+          earned,
+          possible,
+          avgPts,
+          `${acceptedLabs}/${labIds.size}`,
+          `${doneMaterials}/${learningIds.size}`,
         ];
       });
-      const escape = (v) =>
-        '"' +
-        String(v ?? "")
-          .replace(/^[=+@-]/, "'")
-          .replace(/"/g, '""') +
-        '"';
       download(
-        "arks-enrollment-report.csv",
+        "arks-assessment-points-report.csv",
         [
           [
             "Student",
             "Email",
             "Batch",
-            "Currency",
-            "Fee",
-            "Paid",
-            "Balance",
-            "Resources",
-            "Completed",
-            "Completion %",
+            "Tests Taken",
+            "Total Points Earned",
+            "Total Points Possible",
+            "Average Points (out of 100)",
+            "Labs Accepted",
+            "Materials Completed",
           ],
           ...rowsData,
         ]
@@ -1768,6 +1929,10 @@ function App() {
         "text/csv",
       );
     }
+
+    const pendingRetriesCount = (a.attempts || []).filter(
+      (at) => at.interruption && !at.submitted && at.retry_status === "pending",
+    ).length;
 
     const AdminSubNav = () => {
       if (workspaceTabs.length <= 1) return null;
@@ -1780,12 +1945,152 @@ function App() {
               onClick={() => navigateAdmin(id)}
             >
               {label}
+              {id === "retries" && pendingRetriesCount > 0 && (
+                <span
+                  className="badge amber"
+                  style={{ marginLeft: "6px", padding: "2px 6px" }}
+                >
+                  {pendingRetriesCount}
+                </span>
+              )}
+              {id === "tests" &&
+                a.tests.some((t) => !t.published && t.ai_generated) && (
+                  <span className="small-dot" />
+                )}
               {id === "submissions" &&
                 a.submissions.some((s) => s.status === "submitted") && (
                   <span className="small-dot" />
                 )}
             </button>
           ))}
+        </div>
+      );
+    };
+
+    const effectiveEngineBatchId =
+      assessmentBatchFilter !== "all" &&
+      assessmentBatchFilter !== "course_wide" &&
+      a.batches.some((b) => b.id === assessmentBatchFilter)
+        ? assessmentBatchFilter
+        : a.batches.some((b) => b.id === batchId)
+          ? batchId
+          : a.batches[0]?.id || "";
+
+    const assessmentInBatch = (test) => {
+      if (assessmentBatchFilter === "all") return true;
+      if (assessmentBatchFilter === "course_wide") return !test.batch_id;
+      if (test.batch_id) return test.batch_id === assessmentBatchFilter;
+      return a.batches.some((b) => b.id === assessmentBatchFilter && b.course_id === test.course_id);
+    };
+
+    const AssessmentBatchFilterBar = () => {
+      if (
+        !["engine", "tests", "retries", "reports", "submissions"].includes(
+          adminTab,
+        )
+      )
+        return null;
+      const draftCount = a.tests.filter(
+        (t) =>
+          !t.published && assessmentInBatch(t),
+      ).length;
+      const scopedRetryCount = (a.attempts || []).filter(
+        (at) =>
+          at.interruption &&
+          !at.submitted &&
+          at.retry_status === "pending" &&
+          (assessmentBatchFilter === "all" ||
+            assessmentBatchFilter === "course_wide" ||
+            at.batch_id === assessmentBatchFilter),
+      ).length;
+      return (
+        <div
+          className="row between wrap gap panel"
+          style={{ padding: "12px 18px", marginBottom: "18px" }}
+        >
+          <div className="row gap wrap">
+            <label className="row gap" style={{ fontSize: "11px", color: "#56788f" }}>
+              <b>Batch Filter</b>
+              <select
+                aria-label={
+                  adminTab === "engine"
+                    ? "Select teaching batch"
+                    : "Filter assessments workspace by batch"
+                }
+                value={
+                  adminTab === "engine"
+                    ? effectiveEngineBatchId
+                    : assessmentBatchFilter
+                }
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAssessmentBatchFilter(next);
+                  if (
+                    next !== "all" &&
+                    next !== "course_wide" &&
+                    a.batches.some((b) => b.id === next)
+                  ) {
+                    setBatchId(next);
+                  }
+                  if (reportTestId !== "all") setReportTestId("all");
+                  if (reportStudentId !== "all") setReportStudentId("all");
+                  if (submissionStudentFilter !== "all")
+                    setSubmissionStudentFilter("all");
+                }}
+                style={{
+                  background: "#f6f9fb",
+                  border: "1px solid #dfe8ef",
+                  borderRadius: "7px",
+                  padding: "7px 11px",
+                  fontSize: "11px",
+                  color: "#42617a",
+                }}
+              >
+                {adminTab !== "engine" && (
+                  <option value="all">All batches</option>
+                )}
+                {adminTab === "tests" && (
+                  <option value="course_wide">
+                    Course-wide (All batches)
+                  </option>
+                )}
+                {a.batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {draftCount > 0 && adminTab !== "tests" && (
+              <button
+                type="button"
+                className="badge amber"
+                style={{ cursor: "pointer", padding: "6px 10px" }}
+                onClick={() => {
+                  setTestStatusFilter("draft");
+                  navigateAdmin("tests");
+                }}
+              >
+                {draftCount} draft assessment{draftCount > 1 ? "s" : ""} ready to
+                preview &amp; publish →
+              </button>
+            )}
+            {scopedRetryCount > 0 && adminTab !== "retries" && (
+              <button
+                type="button"
+                className="badge amber"
+                style={{ cursor: "pointer", padding: "6px 10px" }}
+                onClick={() => navigateAdmin("retries")}
+              >
+                {scopedRetryCount} retry request
+                {scopedRetryCount > 1 ? "s" : ""} awaiting review →
+              </button>
+            )}
+          </div>
+          <small className="muted">
+            Shared cohort filter across AI Studio, Assessments, Retry Requests,
+            Results &amp; Grading, and Lab Reviews
+          </small>
         </div>
       );
     };
@@ -1803,18 +2108,27 @@ function App() {
       return (
         <>
           <AdminSubNav />
+          <AssessmentBatchFilterBar />
           <AdminTools
             tab={adminTab}
             data={a}
-            batchId={batchId}
+            batchId={
+              adminTab === "engine" ? effectiveEngineBatchId : batchId
+            }
             user={boot.user}
             refresh={async () => {
               await init();
               await refresh();
             }}
             edit={edit}
+            onPreviewTest={(testItem) =>
+              setModal({ type: "test_preview", item: testItem })
+            }
             onNavigateTab={navigateAdmin}
-            onSelectBatch={(nextBatchId) => setBatchId(nextBatchId)}
+            onSelectBatch={(nextBatchId) => {
+              setBatchId(nextBatchId);
+              if (adminTab === "engine") setAssessmentBatchFilter(nextBatchId);
+            }}
           />
         </>
       );
@@ -1843,6 +2157,7 @@ function App() {
     return (
       <>
         <AdminSubNav />
+        <AssessmentBatchFilterBar />
         {adminTab === "content" && resourceSelection.length > 0 && <div className="row gap spaced"><Button secondary disabled={busy} onClick={async () => {
           if (await act(() => api("admin/unpublish-content", { ids: resourceSelection }), "Selected resources unpublished.")) setResourceSelection([]);
         }}>Unpublish selected ({resourceSelection.length})</Button><button className="text-btn" onClick={() => setResourceSelection([])}>Clear selection</button></div>}
@@ -2011,30 +2326,258 @@ function App() {
               </section>
             </div>
           </>
+        ) : adminTab === "retries" ? (
+          (() => {
+            const batchScopedAttempts = (a.attempts || []).filter(
+              (at) =>
+                Boolean(at.interruption) &&
+                (assessmentBatchFilter === "all" ||
+                  assessmentBatchFilter === "course_wide" ||
+                  at.batch_id === assessmentBatchFilter),
+            );
+            const filteredRetries = batchScopedAttempts.filter((at) => {
+              if (retryRequestFilter === "pending") {
+                return !at.submitted && at.retry_status === "pending";
+              }
+              if (retryRequestFilter === "interrupted") {
+                return !at.submitted;
+              }
+              if (retryRequestFilter === "denied") {
+                return at.retry_status === "denied";
+              }
+              return true;
+            });
+            return (
+              <section className="panel">
+                <div className="row between wrap gap">
+                  <div>
+                    <h2>Full-Screen Disruption &amp; Retry Review Center</h2>
+                    <p>
+                      When a student’s full-screen session loses focus or exits,
+                      the attempt closes immediately.{" "}
+                      <b>Approve</b> unlocks the exact same assessment for a
+                      clean re-attempt; <b>Reject</b> finalizes the attempt at{" "}
+                      <b>0 / 100 pts</b>.
+                    </p>
+                  </div>
+                  <label className="row gap">
+                    <span>Request Filter</span>
+                    <select
+                      aria-label="Filter retry requests"
+                      value={retryRequestFilter}
+                      onChange={(e) => setRetryRequestFilter(e.target.value)}
+                    >
+                      <option value="pending">
+                        Pending Justification Review
+                      </option>
+                      <option value="interrupted">
+                        All Active Interrupted Sessions
+                      </option>
+                      <option value="denied">
+                        Declined (Finalized 0 / 100 pts)
+                      </option>
+                    </select>
+                  </label>
+                </div>
+
+                {filteredRetries.length ? (
+                  <div className="table-wrap spaced">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Student</th>
+                          <th>Batch</th>
+                          <th>Assessment</th>
+                          <th>Disruption Reason &amp; Time</th>
+                          <th>Student Justification</th>
+                          <th>Decision Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredRetries.map((attempt) => {
+                          const studentObj = a.users.find(
+                            (u) => u.id === attempt.user_id,
+                          );
+                          const testObj = a.tests.find(
+                            (t) => t.id === attempt.test_id,
+                          );
+                          return (
+                            <tr key={attempt.id}>
+                              <td>
+                                <b>{studentObj?.name || attempt.user_id}</b>
+                                {studentObj?.email && (
+                                  <>
+                                    <br />
+                                    <small className="muted">
+                                      {studentObj.email}
+                                    </small>
+                                  </>
+                                )}
+                              </td>
+                              <td>{batchName(attempt.batch_id)}</td>
+                              <td>
+                                <b>{testObj?.title || attempt.test_id}</b>
+                                {testObj?.kind && (
+                                  <div style={{ marginTop: "4px" }}>
+                                    <Badge
+                                      tone={
+                                        testObj.kind === "daily"
+                                          ? "green"
+                                          : "blue"
+                                      }
+                                    >
+                                      {testObj.kind}
+                                    </Badge>
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <span>{attempt.interruption}</span>
+                                <br />
+                                <small className="muted">
+                                  {date(attempt.exam_seen || attempt.started)}
+                                </small>
+                              </td>
+                              <td style={{ maxWidth: "340px" }}>
+                                {attempt.retry_explanation ? (
+                                  <p className="prewrap" style={{ margin: 0 }}>
+                                    {attempt.retry_explanation}
+                                  </p>
+                                ) : (
+                                  <small className="muted">
+                                    Awaiting student justification
+                                  </small>
+                                )}
+                              </td>
+                              <td>
+                                {!attempt.submitted ? (
+                                  <div className="row gap wrap">
+                                    <Button
+                                      disabled={busy}
+                                      onClick={() =>
+                                        act(
+                                          () =>
+                                            api("admin/attempt-action", {
+                                              attempt_id: attempt.id,
+                                              mode: "approve-retry",
+                                            }),
+                                          "Retry approved. The student can now re-attempt this assessment.",
+                                        )
+                                      }
+                                    >
+                                      Approve &amp; Unlock Re-Attempt
+                                    </Button>
+                                    <Button
+                                      secondary
+                                      disabled={busy}
+                                      onClick={() =>
+                                        act(
+                                          () =>
+                                            api("admin/attempt-action", {
+                                              attempt_id: attempt.id,
+                                              mode: "deny-retry",
+                                            }),
+                                          "Retry declined. Attempt finalized at 0 / 100 pts.",
+                                        )
+                                      }
+                                    >
+                                      Reject &amp; Finalize 0 / 100 pts
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Badge tone="amber">
+                                    Declined · {attempt.score ?? 0} /{" "}
+                                    {attempt.total || 100} pts
+                                  </Badge>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <Empty
+                    title="No matching retry requests"
+                    body={
+                      retryRequestFilter === "pending"
+                        ? "No student retry justifications are awaiting review right now."
+                        : "No interrupted assessment sessions match the selected filters."
+                    }
+                  />
+                )}
+              </section>
+            );
+          })()
         ) : adminTab === "reports" ? (
           (() => {
+            const batchScopedTests = a.tests.filter(assessmentInBatch);
+            const batchScopedEnrollments = (a.enrollments || []).filter(
+              (e) => {
+                const u = a.users.find((usr) => usr.id === e.user_id);
+                if (u && u.role !== "student") return false;
+                if (
+                  assessmentBatchFilter !== "all" &&
+                  assessmentBatchFilter !== "course_wide" &&
+                  e.batch_id !== assessmentBatchFilter
+                )
+                  return false;
+                return true;
+              },
+            );
+            const selectableStudentsMap = new Map();
+            for (const enr of batchScopedEnrollments) {
+              const u = a.users.find((usr) => usr.id === enr.user_id);
+              if (u && !selectableStudentsMap.has(u.id)) {
+                selectableStudentsMap.set(u.id, u);
+              }
+            }
+            const selectableStudents = [...selectableStudentsMap.values()];
+
             const submittedAttempts = a.attempts.filter(
               (t) =>
                 t.submitted &&
+                (assessmentBatchFilter === "all" ||
+                  assessmentBatchFilter === "course_wide" ||
+                  t.batch_id === assessmentBatchFilter) &&
+                (reportStudentId === "all" || t.user_id === reportStudentId) &&
                 (reportTestId === "all" || t.test_id === reportTestId),
             );
-            const avgScore = submittedAttempts.length
+            const gradedAttempts = submittedAttempts.filter((attempt) => !attempt.grading_status || attempt.grading_status === "complete");
+            const avgScore = gradedAttempts.length
               ? Math.round(
-                  submittedAttempts.reduce(
-                    (s, x) => s + (x.score / (x.total || 100)) * 100,
+                  (gradedAttempts.reduce(
+                    (s, x) =>
+                      s + ((Number(x.score) || 0) / (Number(x.total) || 100)) * 100,
                     0,
-                  ) / submittedAttempts.length,
-                )
+                  ) /
+                    gradedAttempts.length) *
+                    10,
+                ) / 10
               : 0;
-            const passCount = submittedAttempts.filter(
-              (x) => (x.score / (x.total || 100)) * 100 >= 70,
+            const highestScore = gradedAttempts.length
+              ? Math.round(
+                  Math.max(
+                    ...gradedAttempts.map((x) => Number(x.score) || 0),
+                  ) * 100,
+                ) / 100
+              : 0;
+            const pendingGradingCount = submittedAttempts.filter(
+              (x) => x.grading_status && x.grading_status !== "complete",
             ).length;
             const selectedTest = a.tests.find((x) => x.id === reportTestId);
             const attempterIds = new Set(
-              submittedAttempts.map((x) => x.user_id),
+              a.attempts
+                .filter(
+                  (x) =>
+                    x.submitted &&
+                    (reportTestId === "all" || x.test_id === reportTestId),
+                )
+                .map((x) => x.user_id),
             );
             const nonAttempters = selectedTest
-              ? a.enrollments
+              ? batchScopedEnrollments
                   .filter(
                     (e) =>
                       (!selectedTest.batch_id ||
@@ -2044,147 +2587,444 @@ function App() {
                   .map((e) => a.users.find((u) => u.id === e.user_id))
                   .filter(Boolean)
               : [];
+
+            const filteredSummaryEnrollments = batchScopedEnrollments.filter(
+              (e) => reportStudentId === "all" || e.user_id === reportStudentId,
+            );
+            const perStudentRows = filteredSummaryEnrollments.map((enr) => {
+              const studentUser = a.users.find((u) => u.id === enr.user_id) || {
+                id: enr.user_id,
+                name: enr.user_id,
+                email: "",
+              };
+              const bObj = a.batches.find((b) => b.id === enr.batch_id);
+              const batchContent = a.content.filter(
+                (c) =>
+                  c.published &&
+                  c.course_id === bObj?.course_id &&
+                  (!c.batch_id || c.batch_id === enr.batch_id) &&
+                  [
+                    "notes",
+                    "slides",
+                    "guide",
+                    "recording",
+                    "lab",
+                    "image",
+                  ].includes(c.kind),
+              );
+              const learningItems = batchContent.filter(
+                (c) => c.kind !== "lab",
+              );
+              const labItems = batchContent.filter((c) => c.kind === "lab");
+              const learningIds = new Set(learningItems.map((c) => c.id));
+              const labIds = new Set(labItems.map((c) => c.id));
+              const doneMaterials = a.completions.filter(
+                (c) =>
+                  c.user_id === enr.user_id &&
+                  c.batch_id === enr.batch_id &&
+                  learningIds.has(c.content_id),
+              ).length;
+              const acceptedLabs = new Set(
+                a.submissions
+                  .filter(
+                    (s) =>
+                      s.user_id === enr.user_id &&
+                      s.batch_id === enr.batch_id &&
+                      s.status === "accepted" &&
+                      labIds.has(s.content_id),
+                  )
+                  .map((s) => s.content_id),
+              ).size;
+              const stAttempts = a.attempts.filter(
+                (at) =>
+                  at.submitted &&
+                  at.user_id === enr.user_id &&
+                  at.batch_id === enr.batch_id &&
+                  (reportTestId === "all" || at.test_id === reportTestId),
+              );
+              const totalEarned =
+                Math.round(
+                  stAttempts.reduce((s, x) => s + (Number(x.score) || 0), 0) *
+                    100,
+                ) / 100;
+              const totalPossible =
+                Math.round(
+                  stAttempts.reduce(
+                    (s, x) => s + (Number(x.total) || 100),
+                    0,
+                  ) * 100,
+                ) / 100;
+              const avgPts = stAttempts.length
+                ? Math.round(
+                    (stAttempts.reduce(
+                      (s, x) =>
+                        s +
+                        ((Number(x.score) || 0) / (Number(x.total) || 100)) *
+                          100,
+                      0,
+                    ) /
+                      stAttempts.length) *
+                      10,
+                  ) / 10
+                : null;
+              const weightedParts = [];
+              if (avgPts !== null) weightedParts.push([avgPts, 60]);
+              if (learningItems.length > 0)
+                weightedParts.push([
+                  Math.round((doneMaterials / learningItems.length) * 100),
+                  25,
+                ]);
+              if (labItems.length > 0)
+                weightedParts.push([
+                  Math.round((acceptedLabs / labItems.length) * 100),
+                  15,
+                ]);
+              const wSum = weightedParts.reduce((s, [, w]) => s + w, 0);
+              const readiness = wSum
+                ? Math.round(
+                    weightedParts.reduce((s, [val, w]) => s + val * w, 0) /
+                      wSum,
+                  )
+                : null;
+              return {
+                key: enr.id,
+                studentUser,
+                batchId: enr.batch_id,
+                testsTaken: stAttempts.length,
+                totalEarned,
+                totalPossible,
+                avgPts,
+                acceptedLabs,
+                totalLabs: labItems.length,
+                doneMaterials,
+                totalMaterials: learningItems.length,
+                readiness,
+              };
+            });
+
+            const pendingRetriesInScope = (a.attempts || []).filter(
+              (at) =>
+                at.interruption &&
+                !at.submitted &&
+                at.retry_status === "pending" &&
+                (assessmentBatchFilter === "all" ||
+                  assessmentBatchFilter === "course_wide" ||
+                  at.batch_id === assessmentBatchFilter),
+            );
+
             return (
-              <section className="panel">
-                <div className="row between wrap gap">
-                  <div>
-                    <h2>Assessment Analytics, Diagnostics & Grading</h2>
-                    <p>
-                      Inspect DeepSeek diagnostic reports, override written/code
-                      marks, or grant a 1-click retake.
+              <>
+                <section className="panel">
+                  <div className="row between wrap gap">
+                    <div>
+                      <h2>Assessment Analytics, Diagnostics &amp; Grading</h2>
+                      <p>
+                        Comprehensive points-only batch &amp; per-student
+                        performance across Daily and Weekly assessments, backed
+                        by DeepSeek coaching diagnostics.
+                      </p>
+                    </div>
+                    <div className="row gap wrap">
+                      <label>
+                        Filter by Student
+                        <select
+                          aria-label="Filter results by student"
+                          value={reportStudentId}
+                          onChange={(e) => setReportStudentId(e.target.value)}
+                        >
+                          <option value="all">All students</option>
+                          {selectableStudents.map((stu) => (
+                            <option key={stu.id} value={stu.id}>
+                              {stu.name} ({stu.email})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Filter by Assessment
+                        <select
+                          aria-label="Filter results by assessment"
+                          value={reportTestId}
+                          onChange={(e) => setReportTestId(e.target.value)}
+                        >
+                          <option value="all">All assessments</option>
+                          {batchScopedTests.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.title} ({t.kind})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                  <div className="stats admin-stats">
+                    <div className="stat">
+                      <span>Submitted attempts</span>
+                      <b>{submittedAttempts.length}</b>
+                    </div>
+                    <div className="stat">
+                      <span>Batch average points</span>
+                      <b>
+                        {gradedAttempts.length
+                          ? `${avgScore} / 100 pts`
+                          : "—"}
+                      </b>
+                    </div>
+                    <div className="stat">
+                      <span>Highest points</span>
+                      <b>
+                        {gradedAttempts.length
+                          ? `${highestScore} / 100 pts`
+                          : "—"}
+                      </b>
+                    </div>
+                    <div className="stat">
+                      <span>Pending grading / Unattempted</span>
+                      <b>
+                        {pendingGradingCount} grading
+                        {selectedTest
+                          ? ` · ${nonAttempters.length} unattempted`
+                          : ""}
+                      </b>
+                    </div>
+                  </div>
+                  {pendingRetriesInScope.length > 0 && (
+                    <div className="info-strip row between wrap gap">
+                      <span>
+                        <b>
+                          {pendingRetriesInScope.length} pending full-screen
+                          retry request
+                          {pendingRetriesInScope.length > 1 ? "s" : ""}
+                        </b>{" "}
+                        awaiting trainer decision in this scope.
+                      </span>
+                      <Button
+                        secondary
+                        onClick={() => navigateAdmin("retries")}
+                      >
+                        Open Retry Requests →
+                      </Button>
+                    </div>
+                  )}
+                  {selectedTest && nonAttempters.length > 0 && (
+                    <div className="info-strip">
+                      <span>
+                        <b>Not yet attempted ({nonAttempters.length}):</b>{" "}
+                        {nonAttempters
+                          .map((u) => `${u.name} (${u.email})`)
+                          .join(", ")}
+                      </span>
+                    </div>
+                  )}
+
+                  <h3 className="spaced">
+                    Per-Student Overall Performance Summary
+                  </h3>
+                  {perStudentRows.length ? (
+                    <div className="table-wrap" style={{ marginBottom: "22px" }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Student</th>
+                            <th>Batch</th>
+                            <th>Tests Taken</th>
+                            <th>Total Points</th>
+                            <th>Average Points</th>
+                            <th>Labs Accepted</th>
+                            <th>Materials Completed</th>
+                            <th>360° Readiness</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {perStudentRows.map((row) => (
+                            <tr key={row.key}>
+                              <td>
+                                <b>{row.studentUser.name}</b>
+                                {row.studentUser.email && (
+                                  <>
+                                    <br />
+                                    <small className="muted">
+                                      {row.studentUser.email}
+                                    </small>
+                                  </>
+                                )}
+                              </td>
+                              <td>{batchName(row.batchId)}</td>
+                              <td>{row.testsTaken}</td>
+                              <td>
+                                <b>
+                                  {row.testsTaken
+                                    ? `${row.totalEarned} / ${row.totalPossible} pts`
+                                    : "0 pts"}
+                                </b>
+                              </td>
+                              <td>
+                                {row.avgPts !== null
+                                  ? `${row.avgPts} / 100 pts`
+                                  : "—"}
+                              </td>
+                              <td>
+                                {row.acceptedLabs} / {row.totalLabs}
+                              </td>
+                              <td>
+                                {row.doneMaterials} / {row.totalMaterials}
+                              </td>
+                              <td>
+                                {row.readiness !== null ? (
+                                  <Badge tone="blue">
+                                    {row.readiness} / 100 pts
+                                  </Badge>
+                                ) : (
+                                  "—"
+                                )}
+                              </td>
+                              <td>
+                                <button
+                                  className="text-btn"
+                                  onClick={() =>
+                                    setModal({
+                                      type: "student360",
+                                      item: row.studentUser,
+                                      batchId: row.batchId,
+                                    })
+                                  }
+                                >
+                                  Multi-Test 360° Diagnostics ↗
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="muted">
+                      No enrolled students match the current filter.
                     </p>
-                  </div>
-                  <label>
-                    Filter by Assessment
-                    <select
-                      value={reportTestId}
-                      onChange={(e) => setReportTestId(e.target.value)}
-                    >
-                      <option value="all">All assessments</option>
-                      {a.tests.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.title} ({t.kind})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <div className="stats admin-stats">
-                  <div className="stat">
-                    <span>Submitted attempts</span>
-                    <b>{submittedAttempts.length}</b>
-                  </div>
-                  <div className="stat">
-                    <span>Cohort average</span>
-                    <b>{submittedAttempts.length ? `${avgScore}%` : "—"}</b>
-                  </div>
-                  <div className="stat">
-                    <span>Pass rate (≥70%)</span>
-                    <b>
-                      {submittedAttempts.length
-                        ? `${Math.round((passCount / submittedAttempts.length) * 100)}%`
-                        : "—"}
-                    </b>
-                  </div>
-                  <div className="stat">
-                    <span>Yet to attempt</span>
-                    <b>{selectedTest ? nonAttempters.length : "Select test"}</b>
-                  </div>
-                </div>
-                {selectedTest && nonAttempters.length > 0 && (
-                  <div className="info-strip">
-                    <span>
-                      <b>Not yet attempted ({nonAttempters.length}):</b>{" "}
-                      {nonAttempters
-                        .map((u) => `${u.name} (${u.email})`)
-                        .join(", ")}
-                    </span>
-                  </div>
-                )}
-                <h3>Retry requests</h3>
-                {!a.attempts.some((attempt) => attempt.retry_status === "pending") && <p className="muted">No pending retry requests.</p>}
-                {a.attempts.filter((attempt) => attempt.retry_status === "pending" && (reportTestId === "all" || attempt.test_id === reportTestId)).map((attempt) => (
-                  <article className="panel" key={attempt.id}>
-                    <h4>{name(attempt.user_id)} · {a.tests.find((t) => t.id === attempt.test_id)?.title} · {batchName(attempt.batch_id)}</h4>
-                    <p>{attempt.interruption}</p><p className="prewrap">{attempt.retry_explanation}</p>
-                    <div className="row gap wrap">{["approve", "deny"].map((decision) => (
-                      <Button key={decision} secondary={decision === "deny"} disabled={busy} onClick={() => act(() => api("admin/attempt-action", { attempt_id: attempt.id, mode: decision + "-retry" }), decision === "approve" ? "Retry approved." : "Retry declined.")}>{decision === "approve" ? "Approve retry" : "Decline retry"}</Button>
-                    ))}</div>
-                  </article>
-                ))}
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Student</th>
-                        <th>Assessment</th>
-                        <th>Batch</th>
-                        <th>Score & Status</th>
-                        <th>Submitted</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {submittedAttempts.map((t) => (
-                        <tr key={t.id}>
-                          <td>
-                            <b>{name(t.user_id)}</b>
-                          </td>
-                          <td>
-                            {a.tests.find((x) => x.id === t.test_id)?.title}
-                          </td>
-                          <td>{batchName(t.batch_id)}</td>
-                          <td>
-                            <button
-                              className="text-btn"
-                              onClick={() => viewResult(t.id)}
-                            >
-                              {t.score}/{t.total} ({t.grading_status || "complete"}) ↗
-                            </button>
-                          </td>
-                          <td>{date(t.submitted)}</td>
-                          <td>
-                            <div className="row gap wrap">
-                              <button
-                                className="text-btn"
-                                onClick={() => viewResult(t.id)}
-                              >
-                                Diagnostic report
-                              </button>
-                              <button
-                                className="text-btn"
-                                onClick={() =>
-                                  setModal({
-                                    type: "grade_override",
-                                    item: t,
-                                  })
-                                }
-                              >
-                                Override grade
-                              </button>
-                              <button
-                                className="text-btn"
-                                onClick={() =>
-                                  act(
-                                    () =>
-                                      api("admin/attempt-action", {
-                                        attempt_id: t.id,
-                                        mode: "reset",
-                                      }),
-                                    "Retake granted. The student can now start a fresh attempt.",
-                                  )
-                                }
-                              >
-                                Grant retake
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+                  )}
+
+                  <h3>Individual Assessment Attempts &amp; DeepSeek Diagnostics</h3>
+                  {submittedAttempts.length ? (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Student</th>
+                            <th>Assessment</th>
+                            <th>Batch</th>
+                            <th>Points &amp; Grading</th>
+                            <th>Submitted</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {submittedAttempts.map((t) => {
+                            const testMeta = a.tests.find(
+                              (x) => x.id === t.test_id,
+                            );
+                            return (
+                              <tr key={t.id}>
+                                <td>
+                                  <b>{name(t.user_id)}</b>
+                                </td>
+                                <td>
+                                  <b>{testMeta?.title || t.test_id}</b>
+                                  {testMeta?.kind && (
+                                    <>
+                                      {" "}
+                                      <Badge
+                                        tone={
+                                          testMeta.kind === "daily"
+                                            ? "green"
+                                            : "blue"
+                                        }
+                                      >
+                                        {testMeta.kind}
+                                      </Badge>
+                                    </>
+                                  )}
+                                </td>
+                                <td>{batchName(t.batch_id)}</td>
+                                <td>
+                                  <button
+                                    className="text-btn"
+                                    onClick={() => viewResult(t.id)}
+                                  >
+                                    <b>
+                                      {t.score} / {t.total || 100} pts
+                                    </b>{" "}
+                                    ({t.grading_status || "complete"}
+                                    {t.retry_status === "denied"
+                                      ? " · retry declined"
+                                      : ""}
+                                    ) ↗
+                                  </button>
+                                </td>
+                                <td>{date(t.submitted)}</td>
+                                <td>
+                                  <div className="row gap wrap">
+                                    <button
+                                      className="text-btn"
+                                      onClick={() => viewResult(t.id)}
+                                    >
+                                      DeepSeek Diagnostic
+                                    </button>
+                                    <button
+                                      className="text-btn"
+                                      onClick={() =>
+                                        viewResult(t.id, "performance")
+                                      }
+                                    >
+                                      360° Performance
+                                    </button>
+                                    <a
+                                      className="text-btn"
+                                      href={"/api/result-pdf/" + t.id}
+                                    >
+                                      PDF
+                                    </a>
+                                    <button
+                                      className="text-btn"
+                                      onClick={() =>
+                                        setModal({
+                                          type: "grade_override",
+                                          item: t,
+                                        })
+                                      }
+                                    >
+                                      Override Points
+                                    </button>
+                                    <button
+                                      className="text-btn"
+                                      onClick={() =>
+                                        act(
+                                          () =>
+                                            api("admin/attempt-action", {
+                                              attempt_id: t.id,
+                                              mode: "reset",
+                                            }),
+                                          "Re-attempt granted. The student can now start a fresh attempt.",
+                                        )
+                                      }
+                                    >
+                                      Grant Re-attempt
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="muted">
+                      No submitted assessment attempts match these filters yet.
+                    </p>
+                  )}
+                </section>
+              </>
             );
           })()
         ) : (
@@ -2345,6 +3185,185 @@ function App() {
                 </small>
               </div>
             )}
+            {adminTab === "content" && (
+              <div
+                className="row between wrap gap"
+                style={{ padding: "12px 16px 8px" }}
+              >
+                <div className="row gap wrap">
+                  <label className="row gap">
+                    <span>Batch</span>
+                    <select
+                      aria-label="Filter library by batch"
+                      value={contentBatchFilter}
+                      onChange={(e) => {
+                        setContentBatchFilter(e.target.value);
+                        setResourceSelection([]);
+                      }}
+                    >
+                      <option value="all">All batches</option>
+                      <option value="course_wide">
+                        Course-wide (All batches)
+                      </option>
+                      {a.batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="row gap">
+                    <span>Format / Type</span>
+                    <select
+                      aria-label="Filter library by format"
+                      value={contentFormatFilter}
+                      onChange={(e) => {
+                        setContentFormatFilter(e.target.value);
+                        setResourceSelection([]);
+                      }}
+                    >
+                      <option value="all">All formats &amp; types</option>
+                      <option value="pdf">PDF</option>
+                      <option value="docx">DOCX / Google Doc</option>
+                      <option value="pptx">PPTX / Google Slides</option>
+                      <option value="form">Google Form</option>
+                      <option value="sheet">XLSX / CSV / Sheet</option>
+                      <option value="image">Image (PNG / JPG / SVG)</option>
+                      <option value="script">YAML / Shell / Python / JSON</option>
+                      <option value="text">Markdown / TXT</option>
+                      <option value="recording">Video / Recording</option>
+                      <option value="lab">Practice Lab</option>
+                      <option value="guide">Guide / SOP</option>
+                      <option value="live">Live Session</option>
+                    </select>
+                  </label>
+                  <label className="row gap">
+                    <span>Visibility</span>
+                    <select
+                      aria-label="Filter library by visibility"
+                      value={contentStatusFilter}
+                      onChange={(e) => {
+                        setContentStatusFilter(e.target.value);
+                        setResourceSelection([]);
+                      }}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="published">Published</option>
+                      <option value="draft">Draft</option>
+                    </select>
+                  </label>
+                </div>
+                <small className="muted">
+                  Filter published &amp; draft resources by cohort and exact file
+                  format
+                </small>
+              </div>
+            )}
+            {adminTab === "tests" && (
+              <div
+                className="row between wrap gap"
+                style={{ padding: "12px 16px 8px" }}
+              >
+                <div className="row gap wrap">
+                  <label className="row gap">
+                    <span>Status</span>
+                    <select
+                      aria-label="Filter assessments by status"
+                      value={testStatusFilter}
+                      onChange={(e) => setTestStatusFilter(e.target.value)}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="draft">Drafts (Awaiting review)</option>
+                      <option value="published">Published to students</option>
+                    </select>
+                  </label>
+                  <label className="row gap">
+                    <span>Type</span>
+                    <select
+                      aria-label="Filter assessments by kind"
+                      value={testKindFilter}
+                      onChange={(e) => setTestKindFilter(e.target.value)}
+                    >
+                      <option value="all">All assessment types</option>
+                      <option value="daily">Daily Assessment</option>
+                      <option value="weekly">Weekly Assessment</option>
+                    </select>
+                  </label>
+                </div>
+                <small className="muted">
+                  All assessments total 100 points · Preview questions &amp; marks
+                  before publishing to students
+                </small>
+              </div>
+            )}
+            {adminTab === "submissions" && (
+              <div
+                className="row between wrap gap"
+                style={{ padding: "12px 16px 8px" }}
+              >
+                <div className="row gap wrap">
+                  <label className="row gap">
+                    <span>Student</span>
+                    <select
+                      aria-label="Filter lab submissions by student"
+                      value={submissionStudentFilter}
+                      onChange={(e) =>
+                        setSubmissionStudentFilter(e.target.value)
+                      }
+                    >
+                      <option value="all">All students</option>
+                      {[
+                        ...new Map(
+                          (a.users || [])
+                            .filter(
+                              (u) =>
+                                u.role === "student" &&
+                                (assessmentBatchFilter === "all" ||
+                                  assessmentBatchFilter === "course_wide" ||
+                                  a.enrollments.some(
+                                    (enr) =>
+                                      enr.user_id === u.id &&
+                                      enr.batch_id === assessmentBatchFilter,
+                                  ) ||
+                                  a.submissions.some(
+                                    (s) =>
+                                      s.user_id === u.id &&
+                                      s.batch_id === assessmentBatchFilter,
+                                  )),
+                            )
+                            .map((u) => [u.id, u]),
+                        ).values(),
+                      ].map((stu) => (
+                        <option key={stu.id} value={stu.id}>
+                          {stu.name} ({stu.email})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="row gap">
+                    <span>Status</span>
+                    <select
+                      aria-label="Filter lab submissions by status"
+                      value={submissionStatusFilter}
+                      onChange={(e) =>
+                        setSubmissionStatusFilter(e.target.value)
+                      }
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="submitted">Pending Review</option>
+                      <option value="accepted">Accepted</option>
+                      <option value="revision_requested">
+                        Revision Requested
+                      </option>
+                    </select>
+                  </label>
+                </div>
+                <small className="muted">
+                  Standardized naming &amp; Drive folder:{" "}
+                  <code>lab/lab_answers/&lt;Full student_name&gt;/</code>
+                </small>
+              </div>
+            )}
             {(() => {
               const tableRows =
                 adminTab === "students"
@@ -2409,7 +3428,96 @@ function App() {
                         )
                       : adminTab === "payments" && paymentBatch !== "all"
                         ? a.payments.filter((p) => a.enrollments.some((e) => e.id === p.enrollment_id && e.batch_id === paymentBatch))
-                        : a[adminTab] || [];
+                        : adminTab === "content"
+                          ? (a.content || []).filter((item) => {
+                              if (
+                                contentBatchFilter === "course_wide" &&
+                                item.batch_id
+                              )
+                                return false;
+                              if (
+                                contentBatchFilter !== "all" &&
+                                contentBatchFilter !== "course_wide" &&
+                                item.batch_id !== contentBatchFilter
+                              )
+                                return false;
+                              if (
+                                contentStatusFilter === "published" &&
+                                !item.published
+                              )
+                                return false;
+                              if (
+                                contentStatusFilter === "draft" &&
+                                item.published
+                              )
+                                return false;
+                              if (contentFormatFilter !== "all") {
+                                const fmt = detectResourceFormat(item);
+                                if (contentFormatFilter === "guide") {
+                                  if (
+                                    item.kind !== "guide" &&
+                                    item.kind !== "sop"
+                                  )
+                                    return false;
+                                } else if (contentFormatFilter === "lab") {
+                                  if (
+                                    item.kind !== "lab" &&
+                                    fmt.group !== "lab"
+                                  )
+                                    return false;
+                                } else if (contentFormatFilter === "live") {
+                                  if (
+                                    item.kind !== "live" &&
+                                    fmt.group !== "live"
+                                  )
+                                    return false;
+                                } else if (fmt.group !== contentFormatFilter) {
+                                  return false;
+                                }
+                              }
+                              return true;
+                            })
+                          : adminTab === "tests"
+                            ? (a.tests || []).filter((t) => {
+                                if (!assessmentInBatch(t)) return false;
+                                if (
+                                  testStatusFilter === "draft" &&
+                                  t.published
+                                )
+                                  return false;
+                                if (
+                                  testStatusFilter === "published" &&
+                                  !t.published
+                                )
+                                  return false;
+                                if (
+                                  testKindFilter !== "all" &&
+                                  t.kind !== testKindFilter
+                                )
+                                  return false;
+                                return true;
+                              })
+                            : adminTab === "submissions"
+                              ? (a.submissions || []).filter((s) => {
+                                  if (
+                                    assessmentBatchFilter !== "all" &&
+                                    assessmentBatchFilter !== "course_wide" &&
+                                    s.batch_id !== assessmentBatchFilter
+                                  )
+                                    return false;
+                                  if (
+                                    submissionStudentFilter !== "all" &&
+                                    s.user_id !== submissionStudentFilter
+                                  )
+                                    return false;
+                                  if (
+                                    submissionStatusFilter !== "all" &&
+                                    s.status !== submissionStatusFilter
+                                  )
+                                    return false;
+                                  return true;
+                                })
+                              : a[adminTab] || [];
               return tableRows.length ? (
                 <div className="table-wrap">
                   <table>
@@ -2438,20 +3546,22 @@ function App() {
                               : adminTab === "content"
                                 ? [
                                     "Resource",
-                                    "Type",
+                                    "Type & Format",
                                     "Topic",
                                     "Scope",
                                     "Status",
-                                    "",
+                                    "Actions",
                                   ]
                                 : adminTab === "tests"
                                   ? [
                                       "Assessment",
-                                      "Type",
-                                      "Unlocks after topic",
+                                      "Heading / Type",
+                                      "Batch",
+                                      "Questions & Marks",
+                                      "Unlock Topic",
                                       "Duration",
                                       "Status",
-                                      "",
+                                      "Actions",
                                     ]
                                   : adminTab === "students"
                                     ? [
@@ -2474,7 +3584,15 @@ function App() {
                                           "",
                                         ]
                                       : adminTab === "submissions"
-                                        ? ["Student", "Lab", "Batch", "Status", ""]
+                                        ? [
+                                            "Student",
+                                            "Lab",
+                                            "Batch",
+                                            "Standardized File & Drive Path",
+                                            "Status",
+                                            "Submitted",
+                                            "Actions",
+                                          ]
                                         : adminTab === "tickets"
                                           ? [
                                               "Student",
@@ -2647,80 +3765,239 @@ function App() {
                             </td>
                           </>
                         ) : adminTab === "content" ? (
-                          <>
-                            <td>
-                              {Boolean(v.published && (isHeadAdmin || v.batch_id)) && <input type="checkbox" aria-label={"Select " + v.title + " to unpublish"} checked={resourceSelection.includes(v.id)} onChange={(e) => setResourceSelection((current) => e.target.checked ? [...current, v.id] : current.filter((id) => id !== v.id))} />}
-                              <b>{v.title}</b>
-                            </td>
-                            <td>{kindName[v.kind] || v.kind}</td>
-                            <td>
-                              {v.topic_order}. {v.topic}
-                            </td>
-                            <td>
-                              {v.batch_id
-                                ? batchName(v.batch_id)
-                                : "All course batches"}
-                            </td>
-                            <td>
-                              <Badge tone={v.published ? "green" : ""}>
-                                {v.published ? "Published" : "Draft"}
-                              </Badge>
-                            </td>
-                            <td>
-                              <div className="row gap">
-                                <button
-                                  className="text-btn"
-                                  onClick={() => edit("content", v)}
-                                >
-                                  Edit
-                                </button>
-                                {Boolean(v.published && (isHeadAdmin || v.batch_id)) && <button className="text-btn" disabled={busy}
-                                  onClick={() => act(() => api("admin/unpublish-content", { ids: [v.id] }), "Resource unpublished.")}>
-                                  Unpublish
-                                </button>}
-                                <button
-                                  className="text-btn"
-                                  onClick={() =>
-                                    removeEntity("content", v.id, v.title)
-                                  }
-                                >
-                                  Delete
-                                </button>
-                              </div>
-                            </td>
-                          </>
+                          (() => {
+                            const fmt = detectResourceFormat(v);
+                            return (
+                              <>
+                                <td>
+                                  {Boolean(
+                                    v.published && (isHeadAdmin || v.batch_id),
+                                  ) && (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={
+                                        "Select " + v.title + " to unpublish"
+                                      }
+                                      checked={resourceSelection.includes(v.id)}
+                                      onChange={(e) =>
+                                        setResourceSelection((current) =>
+                                          e.target.checked
+                                            ? [...current, v.id]
+                                            : current.filter(
+                                                (id) => id !== v.id,
+                                              ),
+                                        )
+                                      }
+                                    />
+                                  )}{" "}
+                                  <b>{v.title}</b>
+                                </td>
+                                <td>
+                                  <div className="row gap wrap">
+                                    <span>{kindName[v.kind] || v.kind}</span>
+                                    <Badge tone={fmt.tone}>{fmt.label}</Badge>
+                                  </div>
+                                </td>
+                                <td>
+                                  {v.topic_order}. {v.topic}
+                                </td>
+                                <td>
+                                  {v.batch_id
+                                    ? batchName(v.batch_id)
+                                    : "All course batches"}
+                                </td>
+                                <td>
+                                  <Badge tone={v.published ? "green" : "amber"}>
+                                    {v.published ? "Published" : "Draft"}
+                                  </Badge>
+                                </td>
+                                <td>
+                                  <div className="row gap wrap">
+                                    <button
+                                      className="text-btn"
+                                      onClick={() => edit("content", v)}
+                                    >
+                                      Edit
+                                    </button>
+                                    {Boolean(
+                                      v.published &&
+                                        (isHeadAdmin || v.batch_id),
+                                    ) && (
+                                      <button
+                                        className="text-btn"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          act(
+                                            () =>
+                                              api("admin/unpublish-content", {
+                                                ids: [v.id],
+                                              }),
+                                            "Resource reverted to draft.",
+                                          )
+                                        }
+                                      >
+                                        Revert to Draft
+                                      </button>
+                                    )}
+                                    {Boolean(
+                                      !v.published &&
+                                        (isHeadAdmin || v.batch_id),
+                                    ) && (
+                                      <button
+                                        className="text-btn"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          act(
+                                            () =>
+                                              api("admin/save", {
+                                                entity: "content",
+                                                values: { ...v, published: 1 },
+                                              }),
+                                            "Resource published.",
+                                          )
+                                        }
+                                      >
+                                        Publish
+                                      </button>
+                                    )}
+                                    <button
+                                      className="text-btn"
+                                      onClick={() =>
+                                        removeEntity("content", v.id, v.title)
+                                      }
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </td>
+                              </>
+                            );
+                          })()
                         ) : adminTab === "tests" ? (
-                          <>
-                            <td>
-                              <b>{v.title}</b>
-                            </td>
-                            <td>{v.kind}</td>
-                            <td>{v.topic_order}</td>
-                            <td>{v.duration} min</td>
-                            <td>
-                              <Badge tone={v.published ? "green" : ""}>
-                                {v.published ? "Published" : "Draft"}
-                              </Badge>
-                            </td>
-                            <td>
-                              <div className="row gap">
-                                <button
-                                  className="text-btn"
-                                  onClick={() => edit("tests", v)}
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  className="text-btn"
-                                  onClick={() =>
-                                    removeEntity("tests", v.id, v.title)
-                                  }
-                                >
-                                  Delete
-                                </button>
-                              </div>
-                            </td>
-                          </>
+                          (() => {
+                            let qs = [];
+                            try {
+                              qs = JSON.parse(v.questions || "[]");
+                            } catch {}
+                            const totalMarks =
+                              Math.round(
+                                qs.reduce(
+                                  (s, q) => s + (Number(q.marks) || 0),
+                                  0,
+                                ) * 100,
+                              ) / 100 || 100;
+                            const headingLabel =
+                              v.kind === "weekly"
+                                ? "Weekly Assessment"
+                                : v.kind === "daily"
+                                  ? "Daily Assessment"
+                                  : "Assessment";
+                            return (
+                              <>
+                                <td>
+                                  <b>{v.title}</b>
+                                </td>
+                                <td>
+                                  <div className="row gap wrap">
+                                    <Badge
+                                      tone={
+                                        v.kind === "daily"
+                                          ? "green"
+                                          : v.kind === "weekly"
+                                            ? "blue"
+                                            : "purple"
+                                      }
+                                    >
+                                      {headingLabel}
+                                    </Badge>
+                                    {Boolean(v.ai_generated) && (
+                                      <Badge tone="blue">DeepSeek AI</Badge>
+                                    )}
+                                  </div>
+                                </td>
+                                <td>
+                                  {v.batch_id
+                                    ? batchName(v.batch_id)
+                                    : "All course batches"}
+                                </td>
+                                <td>
+                                  <b>
+                                    {qs.length} Qs · {totalMarks} pts
+                                  </b>
+                                </td>
+                                <td>Topic {v.topic_order}</td>
+                                <td>{v.duration} min</td>
+                                <td>
+                                  <Badge tone={v.published ? "green" : "amber"}>
+                                    {v.published ? "Published" : "Draft"}
+                                  </Badge>
+                                </td>
+                                <td>
+                                  <div className="row gap wrap">
+                                    <button
+                                      className={
+                                        v.published ? "text-btn" : "button"
+                                      }
+                                      style={
+                                        !v.published
+                                          ? {
+                                              padding: "6px 12px",
+                                              minHeight: "30px",
+                                              fontSize: "10px",
+                                            }
+                                          : undefined
+                                      }
+                                      onClick={() =>
+                                        setModal({
+                                          type: "test_preview",
+                                          item: v,
+                                        })
+                                      }
+                                    >
+                                      {v.published
+                                        ? "Preview"
+                                        : "Preview & Publish"}
+                                    </button>
+                                    <button
+                                      className="text-btn"
+                                      onClick={() => edit("tests", v)}
+                                    >
+                                      Edit
+                                    </button>
+                                    {Boolean(
+                                      v.published &&
+                                        (isHeadAdmin || v.batch_id),
+                                    ) && (
+                                      <button
+                                        className="text-btn"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          act(
+                                            () =>
+                                              api("admin/publish-test", {
+                                                test_id: v.id,
+                                                published: false,
+                                              }),
+                                            "Assessment reverted to draft.",
+                                          )
+                                        }
+                                      >
+                                        Revert to Draft
+                                      </button>
+                                    )}
+                                    <button
+                                      className="text-btn"
+                                      onClick={() =>
+                                        removeEntity("tests", v.id, v.title)
+                                      }
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </td>
+                              </>
+                            );
+                          })()
                         ) : adminTab === "students" ? (
                           (() => {
                             const userBatches = a.enrollments
@@ -2930,32 +4207,87 @@ function App() {
                             );
                           })()
                         ) : adminTab === "submissions" ? (
-                          <>
-                            <td>{name(v.user_id)}</td>
-                            <td>
-                              <b>{title(v.content_id)}</b>
-                            </td>
-                            <td>{batchName(v.batch_id)}</td>
-                            <td>
-                              <Badge
-                                tone={
-                                  v.status === "accepted" ? "green" : "amber"
-                                }
-                              >
-                                {v.status.replace("_", " ")}
-                              </Badge>
-                            </td>
-                            <td>
-                              <button
-                                className="text-btn"
-                                onClick={() =>
-                                  setModal({ type: "review", item: v })
-                                }
-                              >
-                                Review
-                              </button>
-                            </td>
-                          </>
+                          (() => {
+                            const studentLabel = name(v.user_id);
+                            const logicalFolder = logicalLabAnswerPath(
+                              studentLabel,
+                              "",
+                            );
+                            return (
+                              <>
+                                <td>
+                                  <b>{studentLabel}</b>
+                                </td>
+                                <td>
+                                  <b>{title(v.content_id)}</b>
+                                </td>
+                                <td>{batchName(v.batch_id)}</td>
+                                <td>
+                                  {v.file_id ? (
+                                    <div>
+                                      <code>
+                                        {v.file_name || "Attached solution"}
+                                      </code>
+                                      <small
+                                        className="muted"
+                                        style={{ display: "block" }}
+                                      >
+                                        {logicalFolder}/
+                                      </small>
+                                      {v.drive_url ? (
+                                        <a
+                                          href={v.drive_url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="badge green"
+                                          style={{ marginTop: "4px" }}
+                                        >
+                                          Drive synced ↗
+                                        </a>
+                                      ) : v.drive_status &&
+                                        v.drive_status !== "not_requested" ? (
+                                        <Badge
+                                          tone={
+                                            v.drive_status === "pending"
+                                              ? "amber"
+                                              : ""
+                                          }
+                                        >
+                                          Drive: {v.drive_status}
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                  ) : (
+                                    <small className="muted">
+                                      Text solution
+                                    </small>
+                                  )}
+                                </td>
+                                <td>
+                                  <Badge
+                                    tone={
+                                      v.status === "accepted"
+                                        ? "green"
+                                        : "amber"
+                                    }
+                                  >
+                                    {v.status.replaceAll("_", " ")}
+                                  </Badge>
+                                </td>
+                                <td>{date(v.created)}</td>
+                                <td>
+                                  <button
+                                    className="text-btn"
+                                    onClick={() =>
+                                      setModal({ type: "review", item: v })
+                                    }
+                                  >
+                                    Review
+                                  </button>
+                                </td>
+                              </>
+                            );
+                          })()
                         ) : adminTab === "tickets" ? (
                           <>
                             <td>{name(v.user_id)}</td>
@@ -3259,14 +4591,38 @@ function App() {
                 <kbd>⌕</kbd>
               </label>
             )}
-            <button
-              className="icon-btn notification"
-              aria-label="View campus updates"
-              onClick={() => { setModal({ type: "updates" }); refresh().catch((e) => toast(e.message)); }}
-            >
-              <Bell size={19} />
-              {upcoming.length > 0 && <i />}
-            </button>
+            {(() => {
+              const activeNotifications =
+                (adminMode ? adminData?.notifications : data?.notifications) ||
+                [];
+              const hasUnreadNotifications = activeNotifications.some(
+                (n) => !seenNotifAt || String(n.created) > String(seenNotifAt),
+              );
+              return (
+                <button
+                  className="icon-btn notification"
+                  aria-label="View campus updates"
+                  onClick={() => {
+                    const latest =
+                      activeNotifications[0]?.created ||
+                      new Date().toISOString();
+                    setSeenNotifAt(latest);
+                    try {
+                      window.localStorage.setItem(
+                        "arks-notif-seen-" + boot.user.id,
+                        latest,
+                      );
+                    } catch {}
+                    setModal({ type: "updates" });
+                    refresh().catch((e) => toast(e.message));
+                  }}
+                >
+                  <Bell size={19} />
+                  {(hasUnreadNotifications ||
+                    (!adminMode && upcoming.length > 0)) && <i />}
+                </button>
+              );
+            })()}
             <span className="header-divider" />
             <button
               className="avatar small"
@@ -3308,18 +4664,16 @@ function App() {
               </label>
             )}
           </div>
-          {error && (
+          {(error || workspaceError) && (
             <div className="error-banner" role="alert">
-              {error}{" "}
-              <button
-                onClick={() => {
-                  setError("");
-                  refresh();
-                }}
-              >
+              {error || workspaceError}{" "}
+              <button onClick={retryWorkspace}>
                 Retry
               </button>
             </div>
+          )}
+          {(adminMode ? adminData : data)?.assessment_schema_ready === false && (
+            <div className="info-strip" role="status">New assessment attempts and retry requests are paused while the campus database is being updated.</div>
           )}
           {examNotice && <div className="error-banner" role="alert">Attempt closed. {examNotice}<button onClick={() => { setExamNotice(""); refresh().catch((e) => toast(e.message)); }}>Dismiss and refresh</button></div>}
           {Content()}
@@ -3379,7 +4733,9 @@ function App() {
                       ? `Student 360° Profile — ${modal.item.name}`
                       : modal?.type === "grade_override"
                         ? "Manual Grade & Feedback Override"
-                        : {
+                        : modal?.type === "test_preview"
+                          ? "Assessment Preview & Publish"
+                          : {
                             ticket: "How can we help?",
                             profile: "Your campus profile",
                             result: "A little feedback goes a long way",
@@ -3431,6 +4787,7 @@ function App() {
           ) : modal.type === "resource" ? (
             <ResourceDetail
               item={modal.item}
+              user={boot.user}
               complete={done.has(modal.item.id)}
               submissions={(data?.submissions || []).filter(
                 (s) => s.content_id === modal.item.id,
@@ -3488,19 +4845,73 @@ function App() {
             />
           ) : modal.type === "assessment-start" ? (
             <div className="prose">
-              <p>Keep the assessment visible until you submit. Switching tabs or apps, minimizing, or leaving the assessment will end the attempt. You can request a retry if it is interrupted.</p>
-              <p>DeepSeek may help grade your responses and prepare feedback. Contact your trainer before starting if you need an accommodation.</p>
-              <Button disabled={busy} onClick={() => startAssessment(modal.item)}>Start assessment</Button>
+              <div className="info-strip">
+                <span>
+                  <b>Supervised Full-Screen Assessment (100 Points):</b> This
+                  assessment opens in full-screen mode. Exiting full-screen,
+                  switching tabs or windows, minimizing, or leaving the page
+                  immediately ends your attempt.
+                </span>
+              </div>
+              <p>
+                If an unexpected disruption closes your test, you can submit a
+                written justification for your batch trainer to review in{" "}
+                <b>Retry Requests</b> (approving unlocks a fresh re-attempt;
+                declining finalizes the attempt at 0 / 100 points).
+              </p>
+              <p>
+                DeepSeek assists with rubric grading and diagnostic coaching
+                feedback. Contact your trainer before starting if you need an
+                accommodation.
+              </p>
+              <Button disabled={busy} onClick={() => startAssessment(modal.item)}>
+                Enter full-screen &amp; start assessment
+              </Button>
             </div>
           ) : modal.type === "request-retry" ? (
             <>
-              <p>Attempt blocked. {modal.item.interruption}</p>
-              <p>Your batch trainer and campus administrators can review your explanation.</p>
-              <SimpleForm fields={[["explanation", "Describe what happened and why you are requesting another attempt", "textarea"]]}
-                initial={{ explanation: "" }} label="Send retry request"
+              <div className="info-strip">
+                <span>
+                  <b>Assessment session ended:</b>{" "}
+                  {modal.item.interruption ||
+                    "Full-screen or window focus was lost."}
+                </span>
+              </div>
+              {modal.item.title && (
+                <p>
+                  <b>Assessment:</b> {modal.item.title}
+                </p>
+              )}
+              <p>
+                Submit a clear explanation (30–3,000 characters) for your batch
+                trainer. If approved, this assessment will unlock for a fresh
+                attempt; if declined, the attempt is finalized with{" "}
+                <b>0 / 100 points</b>.
+              </p>
+              <SimpleForm
+                fields={[
+                  [
+                    "explanation",
+                    "Describe what happened and why you are requesting a retry (minimum 30 characters)",
+                    "textarea",
+                  ],
+                ]}
+                initial={{ explanation: "" }}
+                label="Submit justification to trainer"
                 save={async ({ explanation }) => {
-                  if (await act(() => api("tests/retry", { attempt_id: modal.item.id, explanation }), "Retry request sent.")) setModal(null);
-                }} />
+                  if (
+                    await act(
+                      () =>
+                        api("tests/retry", {
+                          attempt_id: modal.item.id,
+                          explanation,
+                        }),
+                      "Retry justification sent to your trainer.",
+                    )
+                  )
+                    setModal(null);
+                }}
+              />
             </>
           ) : modal.type === "quiz" ? (
             <Quiz
@@ -3834,9 +5245,17 @@ function App() {
           ) : modal.type === "student360" ? (
             <Student360
               student={modal.item}
+              initialBatchId={modal.batchId}
               data={adminData}
               isHeadAdmin={boot.user.role === "admin"}
               onInspectResult={(attemptId) => viewResult(attemptId)}
+              onOpenResource={(resource) =>
+                setModal({
+                  type: "resource",
+                  item: resource,
+                  previous: modal,
+                })
+              }
               onGrantRetake={(attemptId) =>
                 act(
                   () =>
@@ -3844,13 +5263,136 @@ function App() {
                       attempt_id: attemptId,
                       mode: "reset",
                     }),
-                  "Retake granted.",
+                  "Re-attempt granted.",
                 )
               }
+            />
+          ) : modal.type === "test_preview" ? (
+            <AssessmentPreviewModal
+              item={modal.item}
+              data={adminData}
+              busy={busy}
+              onEdit={() =>
+                setModal({
+                  type: "editor",
+                  entity: "tests",
+                  item: modal.item,
+                })
+              }
+              onPublishToggle={async (nextPublished) => {
+                if (
+                  await act(
+                    () =>
+                      api("admin/publish-test", {
+                        test_id: modal.item.id,
+                        published: nextPublished,
+                      }),
+                    nextPublished
+                      ? "Assessment published and students notified."
+                      : "Assessment reverted to draft.",
+                  )
+                ) {
+                  setModal(null);
+                }
+              }}
             />
           ) : modal.type === "updates" ? (
             <>
               <PushPreferences request={api} />
+              {(() => {
+                const liveNotifs =
+                  (adminMode
+                    ? adminData?.notifications
+                    : data?.notifications) || [];
+                return (
+                  <div className="spaced">
+                    <h3>Recent notifications</h3>
+                    {liveNotifs.length ? (
+                      liveNotifs.map((n) => {
+                        const draftMatch =
+                          adminMode &&
+                          n.kind === "draft_test_ready" &&
+                          n.entity_id
+                            ? adminData?.tests?.find(
+                                (t) => t.id === n.entity_id,
+                              )
+                            : null;
+                        return (
+                          <div className="result-row" key={n.id}>
+                            <div>
+                              <div className="row gap wrap">
+                                <Badge
+                                  tone={
+                                    n.kind === "draft_test_ready"
+                                      ? "amber"
+                                      : n.kind === "test_published"
+                                        ? "green"
+                                        : "blue"
+                                  }
+                                >
+                                  {String(n.kind || "update").replaceAll(
+                                    "_",
+                                    " ",
+                                  )}
+                                </Badge>
+                                <small>{date(n.created)}</small>
+                              </div>
+                              <h3>{n.title}</h3>
+                              {n.body && <p>{n.body}</p>}
+                            </div>
+                            <div className="row gap wrap">
+                              {draftMatch && (
+                                <button
+                                  className="button"
+                                  style={{
+                                    padding: "6px 12px",
+                                    minHeight: "30px",
+                                    fontSize: "10px",
+                                  }}
+                                  onClick={() =>
+                                    setModal({
+                                      type: "test_preview",
+                                      item: draftMatch,
+                                    })
+                                  }
+                                >
+                                  Preview &amp; Publish
+                                </button>
+                              )}
+                              {n.link_tab && (
+                                <button
+                                  className="text-btn"
+                                  onClick={() => {
+                                    setModal(null);
+                                    if (adminMode) {
+                                      if (n.batch_id && ["tests", "reports", "retries", "submissions"].includes(n.link_tab)) {
+                                        setAssessmentBatchFilter(n.batch_id);
+                                        setReportTestId("all");
+                                        setReportStudentId("all");
+                                        setSubmissionStudentFilter("all");
+                                      }
+                                      if (n.kind === "draft_test_ready") setTestStatusFilter("draft");
+                                      navigateAdmin(n.link_tab);
+                                    } else {
+                                      if (n.batch_id && boot.batches.some((entry) => entry.id === n.batch_id)) setBatchId(n.batch_id);
+                                      if (n.link_tab === "tests") setStudentTestTab(["test_evaluated", "retry_denied"].includes(n.kind) ? "results" : "active");
+                                      navigate(n.link_tab);
+                                    }
+                                  }}
+                                >
+                                  Open →
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <p className="muted">No new notifications right now.</p>
+                    )}
+                  </div>
+                );
+              })()}
               <h3 className="spaced">Upcoming classes</h3>
               {upcoming.length ? (
                 upcoming.slice(0, 5).map((s) => (
@@ -3904,22 +5446,223 @@ function App() {
   );
 }
 
+function AssessmentPreviewModal({
+  item,
+  data,
+  busy,
+  onEdit,
+  onPublishToggle,
+}) {
+  let qs = [];
+  try {
+    const parsed = JSON.parse(item.questions || "[]");
+    qs = Array.isArray(parsed) && parsed.length ? normalizeQuestions(parsed) : [];
+  } catch {
+    qs = [];
+  }
+  const totalMarks =
+    Math.round(qs.reduce((s, q) => s + (Number(q.marks) || 0), 0) * 100) /
+      100 || 100;
+  const heading =
+    item.kind === "weekly"
+      ? "Weekly Assessment"
+      : item.kind === "daily"
+        ? "Daily Assessment"
+        : "Assessment";
+  const batchLabel = item.batch_id
+    ? data?.batches?.find((b) => b.id === item.batch_id)?.name || item.batch_id
+    : "All course batches";
+
+  return (
+    <div className="assessment-preview">
+      <div className="panel" style={{ marginBottom: "18px" }}>
+        <div className="row between wrap gap">
+          <div className="row gap wrap">
+            <Badge
+              tone={
+                item.kind === "daily"
+                  ? "green"
+                  : item.kind === "weekly"
+                    ? "blue"
+                    : "purple"
+              }
+            >
+              {heading}
+            </Badge>
+            <Badge tone={item.published ? "green" : "amber"}>
+              {item.published ? "Published to Students" : "Draft — Hidden from Students"}
+            </Badge>
+            {Boolean(item.ai_generated) && (
+              <Badge tone="blue">DeepSeek Generated</Badge>
+            )}
+          </div>
+          <b>{totalMarks} pts total</b>
+        </div>
+        <h3 style={{ fontSize: "18px", marginTop: "12px" }}>{item.title}</h3>
+        <p style={{ marginBottom: "14px" }}>
+          <b>Batch:</b> {batchLabel} · <b>Unlocks after:</b> Topic{" "}
+          {item.topic_order} · <b>Duration:</b> {item.duration} min ·{" "}
+          <b>Questions:</b> {qs.length} · <b>Total Marks:</b> {totalMarks} pts
+        </p>
+        <div className="row gap wrap">
+          {!item.published ? (
+            <Button disabled={busy} onClick={() => onPublishToggle(true)}>
+              Publish Assessment &amp; Notify Students
+            </Button>
+          ) : (
+            <Button
+              secondary
+              disabled={busy}
+              onClick={() => onPublishToggle(false)}
+            >
+              Revert to Draft
+            </Button>
+          )}
+          <Button secondary disabled={busy} onClick={onEdit}>
+            Edit Questions &amp; Marks
+          </Button>
+        </div>
+      </div>
+
+      {qs.map((q, i) => {
+        const typeLabel = QUESTION_TYPES[q.type || "mcq"] || q.type;
+        const isMultiChoice = ["mcq", "true_false", "multi_select"].includes(
+          q.type || "mcq",
+        );
+        const correctIndices = Array.isArray(q.answer)
+          ? new Set(q.answer)
+          : Number.isInteger(q.answer)
+            ? new Set([q.answer])
+            : new Set();
+        return (
+          <div className="answer-review" key={i}>
+            <div className="row between wrap gap">
+              <div className="row gap wrap">
+                <b>Question {i + 1}</b>
+                <Badge tone="blue">{typeLabel}</Badge>
+              </div>
+              <Badge tone="green">{q.marks} pts</Badge>
+            </div>
+            <h3 className="prewrap">{q.prompt}</h3>
+            {isMultiChoice && Array.isArray(q.options) ? (
+              <ul style={{ paddingLeft: "18px", fontSize: "12px", lineHeight: 1.8 }}>
+                {q.options.map((opt, optIdx) => {
+                  const isCorrect = correctIndices.has(optIdx);
+                  return (
+                    <li
+                      key={optIdx}
+                      className={isCorrect ? "green" : ""}
+                      style={{ fontWeight: isCorrect ? 600 : 400 }}
+                    >
+                      {opt} {isCorrect ? "✓ (Answer Key)" : ""}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : written(q) ? (
+              <>
+                <p className="green prewrap">
+                  <b>Model Answer:</b> {q.answer}
+                </p>
+                <p className="prewrap">
+                  <b>Grading Rubric:</b> {q.rubric}
+                </p>
+              </>
+            ) : (
+              <p className="green prewrap">
+                <b>Answer Key:</b> {answerText(q, q.answer, true)}
+                {q.type === "numeric" && q.tolerance
+                  ? ` (±${q.tolerance})`
+                  : ""}
+              </p>
+            )}
+            {q.explanation && (
+              <p className="muted prewrap">Explanation: {q.explanation}</p>
+            )}
+          </div>
+        );
+      })}
+
+      {qs.length > 3 && (
+        <div className="row between wrap gap spaced">
+          <Button secondary disabled={busy} onClick={onEdit}>
+            Edit Questions &amp; Marks
+          </Button>
+          {!item.published && (
+            <Button disabled={busy} onClick={() => onPublishToggle(true)}>
+              Publish Assessment &amp; Notify Students
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Student360({
   student,
+  initialBatchId,
   data,
   isHeadAdmin,
   onInspectResult,
+  onOpenResource,
   onGrantRetake,
 }) {
   const enrollments = data.enrollments.filter((e) => e.user_id === student.id);
-  const attempts = data.attempts.filter(
-    (a) => a.user_id === student.id && a.submitted,
+  const [selectedBatchId, setSelectedBatchId] = useState(
+    () =>
+      (initialBatchId &&
+        enrollments.some((e) => e.batch_id === initialBatchId) &&
+        initialBatchId) ||
+      enrollments[0]?.batch_id ||
+      "",
   );
-  const submissions = data.submissions.filter((s) => s.user_id === student.id);
-  const tickets = data.tickets.filter((t) => t.user_id === student.id);
+  const [multiPerf, setMultiPerf] = useState(null);
+  const [perfLoading, setPerfLoading] = useState(false);
+
+  useEffect(() => {
+    if (!selectedBatchId) {
+      setMultiPerf(null);
+      return;
+    }
+    let active = true;
+    setPerfLoading(true);
+    api(
+      `student/performance?batch=${encodeURIComponent(selectedBatchId)}&user_id=${encodeURIComponent(student.id)}`,
+    )
+      .then((res) => {
+        if (active) setMultiPerf(res);
+      })
+      .catch(() => {
+        if (active) setMultiPerf(null);
+      })
+      .finally(() => {
+        if (active) setPerfLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedBatchId, student.id]);
+
+  const attempts = data.attempts.filter(
+    (a) =>
+      a.user_id === student.id &&
+      a.submitted &&
+      (!selectedBatchId || a.batch_id === selectedBatchId),
+  );
+  const submissions = data.submissions.filter(
+    (s) =>
+      s.user_id === student.id &&
+      (!selectedBatchId || s.batch_id === selectedBatchId),
+  );
+  const tickets = data.tickets.filter(
+    (t) =>
+      t.user_id === student.id &&
+      (!selectedBatchId || t.batch_id === selectedBatchId),
+  );
   return (
     <div className="student-360">
-      <div className="row between wrap">
+      <div className="row between wrap gap">
         <div>
           <h3>{student.name}</h3>
           <p>
@@ -3927,7 +5670,25 @@ function Student360({
             {date(student.created)}
           </p>
         </div>
-        <Badge tone="blue">{student.role}</Badge>
+        <div className="row gap wrap">
+          {enrollments.length > 1 && (
+            <select
+              aria-label="Select student batch for 360 diagnostics"
+              value={selectedBatchId}
+              onChange={(e) => setSelectedBatchId(e.target.value)}
+            >
+              {enrollments.map((enr) => {
+                const b = data.batches.find((x) => x.id === enr.batch_id);
+                return (
+                  <option key={enr.batch_id} value={enr.batch_id}>
+                    {b?.name || enr.batch_id}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+          <Badge tone="blue">{student.role}</Badge>
+        </div>
       </div>
       {student.goal && (
         <div className="info-strip">
@@ -3936,6 +5697,124 @@ function Student360({
           </span>
         </div>
       )}
+
+      {perfLoading && <p className="muted">Loading multi-test diagnostics…</p>}
+      {multiPerf && (
+        <>
+          <div className="stats admin-stats spaced">
+            <div className="stat">
+              <span>Total points earned</span>
+              <b>
+                {multiPerf.total_points_earned} /{" "}
+                {multiPerf.total_points_possible} pts
+              </b>
+              <small>{multiPerf.tests_taken} assessments</small>
+            </div>
+            <div className="stat">
+              <span>Average points</span>
+              <b>
+                {multiPerf.average_points !== null
+                  ? `${multiPerf.average_points} / 100 pts`
+                  : "—"}
+              </b>
+            </div>
+            <div className="stat">
+              <span>360° Readiness</span>
+              <b>
+                {multiPerf.overall_readiness !== null
+                  ? `${multiPerf.overall_readiness} / 100 pts`
+                  : "—"}
+              </b>
+            </div>
+            <div className="stat">
+              <span>Labs &amp; Materials</span>
+              <b>
+                {multiPerf.labs_accepted}/{multiPerf.labs_total} labs ·{" "}
+                {multiPerf.materials_completed}/{multiPerf.materials_total} docs
+              </b>
+            </div>
+          </div>
+
+          {(multiPerf.strengths?.length > 0 ||
+            multiPerf.improvements?.length > 0) && (
+            <div className="two-col spaced">
+              <section className="panel">
+                <Badge tone="green">MULTI-TEST STRENGTHS</Badge>
+                {multiPerf.strengths?.length ? (
+                  <ul className="diagnostic-list">
+                    {multiPerf.strengths.map((s, idx) => (
+                      <li key={idx}>{s}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">No strengths synthesized yet.</p>
+                )}
+              </section>
+              <section className="panel">
+                <Badge tone="amber">AREAS FOR IMPROVEMENT</Badge>
+                {multiPerf.improvements?.length ? (
+                  <ul className="diagnostic-list">
+                    {multiPerf.improvements.map((s, idx) => (
+                      <li key={idx}>{s}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">No weak areas flagged yet.</p>
+                )}
+              </section>
+            </div>
+          )}
+
+          {(multiPerf.internal?.length > 0 ||
+            multiPerf.external?.length > 0) && (
+            <section className="panel spaced">
+              <Badge tone="blue">RECOMMENDED LEARNING LINKS</Badge>
+              {multiPerf.internal?.length > 0 && (
+                <div style={{ marginTop: "8px" }}>
+                  <small className="muted">Batch Class Materials</small>
+                  {multiPerf.internal.slice(0, 5).map((item) => (
+                    <div className="row between wrap gap" key={item.id}>
+                      <span>
+                        Topic {item.topic_order}: <b>{item.title}</b>{" "}
+                        {item.format?.label && (
+                          <Badge tone={item.format.tone}>
+                            {item.format.label}
+                          </Badge>
+                        )}
+                      </span>
+                      {onOpenResource && (
+                        <button
+                          type="button"
+                          className="text-btn"
+                          onClick={() => onOpenResource(item)}
+                        >
+                          Open ↗
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {multiPerf.external?.length > 0 && (
+                <div style={{ marginTop: "10px" }}>
+                  <small className="muted">Official Docs &amp; Videos</small>
+                  {multiPerf.external.slice(0, 5).map((ref) => (
+                    <div className="row between wrap gap" key={ref.url}>
+                      <a href={ref.url} target="_blank" rel="noreferrer">
+                        {ref.title} ↗
+                      </a>
+                      <Badge>
+                        {ref.category === "video" ? "Video" : "Official Docs"}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+
       <h4>Enrolled Batches ({enrollments.length})</h4>
       {enrollments.map((e) => {
         const b = data.batches.find((x) => x.id === e.batch_id);
@@ -3969,7 +5848,7 @@ function Student360({
                 {data.tests.find((t) => t.id === a.test_id)?.title || a.test_id}
               </b>
               <p>
-                Score: {a.score}/{a.total} · {date(a.submitted)}
+                Points: {a.score} / {a.total || 100} pts · {date(a.submitted)}
               </p>
             </div>
             <div className="row gap">
@@ -3977,10 +5856,10 @@ function Student360({
                 className="text-btn"
                 onClick={() => onInspectResult(a.id)}
               >
-                Diagnostic report ↗
+                DeepSeek Diagnostic ↗
               </button>
               <button className="text-btn" onClick={() => onGrantRetake(a.id)}>
-                Grant retake
+                Grant re-attempt
               </button>
             </div>
           </div>
@@ -4201,7 +6080,7 @@ function ProfileForm({ user, save, onboarding, onLogout }) {
   );
 }
 
-function FileUpload({ accept, onUploaded }) {
+function FileUpload({ accept, onUploaded, onUploadedMeta }) {
   const [name, setName] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -4231,7 +6110,8 @@ function FileUpload({ accept, onUploaded }) {
               form.set("file", f);
               const r = await api("upload", form);
               setName(r.name);
-              onUploaded(r.id);
+              if (onUploaded) onUploaded(r.id);
+              if (onUploadedMeta) onUploadedMeta(r.id, r.name);
             } catch (e) {
               setError(e.message);
             } finally {
@@ -4247,6 +6127,7 @@ function FileUpload({ accept, onUploaded }) {
 
 function ResourceDetail({
   item: c,
+  user,
   complete,
   mark,
   submissions,
@@ -4255,6 +6136,10 @@ function ResourceDetail({
 }) {
   const [body, setBody] = useState(""),
     [file, setFile] = useState(null),
+    [uploadedFileName, setUploadedFileName] = useState(""),
+    [autoRename, setAutoRename] = useState(false),
+    [copiedName, setCopiedName] = useState(false),
+    [labError, setLabError] = useState(""),
     [saving, setSaving] = useState(false);
 
   const isRecording = c.kind === "recording";
@@ -4286,10 +6171,13 @@ function ResourceDetail({
   const inlineHref = c.file_id ? "/api/files/" + c.file_id + "?inline=1" : "";
   const downloadHref = c.file_id ? "/api/files/" + c.file_id : "";
 
+  const fmt = detectResourceFormat(c);
+
   return (
     <>
-      <div className="row gap">
+      <div className="row gap wrap">
         <Badge tone="blue">{kindName[c.kind] || c.kind}</Badge>
+        <Badge tone={fmt.tone}>{fmt.label}</Badge>
         <span className="muted">
           Topic {c.topic_order} · {c.topic}
         </span>
@@ -4395,79 +6283,244 @@ function ResourceDetail({
           </Button>
         )}
       </div>
-      {c.kind === "lab" && (
-        <>
-          <hr />
-          <h3>Your solution</h3>
-          <p>
-            Share your approach, commands and repository link. Your instructor
-            will review your submission.
-          </p>
-          <form
-            className="form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setSaving(true);
-              try {
-                await submit({ body, file_id: file });
-              } finally {
-                setSaving(false);
-              }
-            }}
-          >
-            <label>
-              Answer & explanation
-              <textarea
-                required={!file}
-                rows={7}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder="Walk us through what you built…"
-              />
-            </label>
-            <FileUpload onUploaded={setFile} accept=".pdf,.docx" />
-            <Button disabled={saving} type="submit">
-              {saving ? "Submitting…" : "Submit lab"} <ArrowRight size={16} />
-            </Button>
-          </form>
-          {submissions.length > 0 && (
+      {c.kind === "lab" &&
+        (() => {
+          const studentName = user?.name || "Student";
+          const uploadedExt = /\.docx$/i.test(uploadedFileName)
+            ? "docx"
+            : "pdf";
+          const expectedPdf = expectedLabFileName(
+            studentName,
+            c.topic_order,
+            c.topic || c.title,
+            "pdf",
+          );
+          const expectedForUpload = expectedLabFileName(
+            studentName,
+            c.topic_order,
+            c.topic || c.title,
+            uploadedExt,
+          );
+          const studentFolder = sanitizeStudentFolderName(studentName);
+          const expectedFolder = logicalLabAnswerPath(studentName, "");
+          const fileMatchesConvention =
+            file && uploadedFileName
+              ? matchesLabFileName(
+                  uploadedFileName,
+                  studentName,
+                  c.topic_order,
+                  c.topic || c.title,
+                )
+              : false;
+
+          return (
             <>
-              <h3 className="spaced">Your submissions</h3>
-              {submissions.map((s) => (
-                <div className="submission" key={s.id}>
-                  <div className="row between">
-                    <Badge tone={s.status === "accepted" ? "green" : "amber"}>
-                      {s.status.replaceAll("_", " ")}
+              <hr />
+              <h3>Your solution</h3>
+              <p>
+                Share your approach, commands and repository link. Your
+                instructor will review your submission.
+              </p>
+
+              <div
+                className="panel"
+                style={{
+                  marginBottom: "14px",
+                  padding: "12px 16px",
+                  background: "rgba(37, 99, 235, 0.04)",
+                }}
+              >
+                <div className="row between wrap gap">
+                  <div>
+                    <Badge tone="purple">
+                      Required Lab File Naming Convention
                     </Badge>
-                    <small>{date(s.created)}</small>
-                  </div>
-                  <p className="prewrap">{s.body}</p>
-                  {s.file_id && (
-                    <a href={"/api/files/" + s.file_id}>
-                      Download your attachment
-                    </a>
-                  )}
-                  {s.drive_url ? (
-                    <p>
-                      <a href={s.drive_url} target="_blank" rel="noreferrer">
-                        Open your submission in Drive ↗
-                      </a>
+                    <p style={{ marginTop: "8px", marginBottom: "4px" }}>
+                      Name your PDF or DOCX attachment using this exact format:
                     </p>
-                  ) : s.drive_status !== "not_requested" && s.drive_status ? (
-                    <p>Drive transfer: {s.drive_status}</p>
-                  ) : null}
-                  {s.feedback && (
-                    <div className="reply">
-                      <b>Instructor feedback</b>
-                      <p>{s.feedback}</p>
-                    </div>
-                  )}
+                    <code style={{ fontWeight: 600 }}>{expectedPdf}</code>{" "}
+                    <small className="muted">(.pdf or .docx accepted)</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(expectedPdf).catch(() => {});
+                      setCopiedName(true);
+                      setTimeout(() => setCopiedName(false), 2000);
+                    }}
+                  >
+                    {copiedName ? "✓ Copied!" : "Copy Filename"}
+                  </button>
                 </div>
-              ))}
+                <small
+                  className="muted"
+                  style={{ display: "block", marginTop: "6px" }}
+                >
+                  Drive destination: <code>{studentFolder}/</code> or{" "}
+                  <code>{expectedFolder}/</code>
+                </small>
+              </div>
+
+              <form
+                className="form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setLabError("");
+                  if (
+                    file &&
+                    uploadedFileName &&
+                    !fileMatchesConvention &&
+                    !autoRename
+                  ) {
+                    setLabError(
+                      `Please name your file "${expectedForUpload}" or check Auto-apply standard filename before submitting.`,
+                    );
+                    return;
+                  }
+                  setSaving(true);
+                  try {
+                    await submit({
+                      body,
+                      file_id: file,
+                      auto_rename: autoRename,
+                    });
+                  } catch (err) {
+                    setLabError(err.message || "Could not submit lab.");
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                <label>
+                  Answer &amp; explanation
+                  <textarea
+                    required={!file}
+                    rows={7}
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    placeholder="Walk us through what you built…"
+                  />
+                </label>
+                <FileUpload
+                  onUploaded={setFile}
+                  onUploadedMeta={(fid, fname) => {
+                    setFile(fid);
+                    setUploadedFileName(fname);
+                    setLabError("");
+                  }}
+                  accept=".pdf,.docx"
+                />
+                {file && uploadedFileName && (
+                  <div>
+                    {fileMatchesConvention ? (
+                      <p className="green" role="status">
+                        ✓ File name matches required convention (
+                        <code>{uploadedFileName}</code>)
+                      </p>
+                    ) : (
+                      <div
+                        className="panel"
+                        style={{ padding: "10px 14px", marginTop: "6px" }}
+                      >
+                        <p className="form-error" style={{ marginBottom: "8px" }}>
+                          Uploaded file <code>{uploadedFileName}</code> does not
+                          match required name <code>{expectedForUpload}</code>.
+                        </p>
+                        <label className="row gap">
+                          <input
+                            type="checkbox"
+                            checked={autoRename}
+                            onChange={(e) => {
+                              setAutoRename(e.target.checked);
+                              if (e.target.checked) setLabError("");
+                            }}
+                          />
+                          <span>
+                            Auto-apply standard filename (
+                            <code>{expectedForUpload}</code>) on submission
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {labError && (
+                  <p className="form-error" role="alert">
+                    {labError}
+                  </p>
+                )}
+                <Button
+                  disabled={
+                    saving ||
+                    Boolean(
+                      file &&
+                        uploadedFileName &&
+                        !fileMatchesConvention &&
+                        !autoRename,
+                    )
+                  }
+                  type="submit"
+                >
+                  {saving ? "Submitting…" : "Submit lab"}{" "}
+                  <ArrowRight size={16} />
+                </Button>
+              </form>
+              {submissions.length > 0 && (
+                <>
+                  <h3 className="spaced">Your submissions</h3>
+                  {submissions.map((s) => (
+                    <div className="submission" key={s.id}>
+                      <div className="row between">
+                        <Badge
+                          tone={s.status === "accepted" ? "green" : "amber"}
+                        >
+                          {s.status.replaceAll("_", " ")}
+                        </Badge>
+                        <small>{date(s.created)}</small>
+                      </div>
+                      <p className="prewrap">{s.body}</p>
+                      {s.file_id && (
+                        <p>
+                          <a href={"/api/files/" + s.file_id}>
+                            Download your attachment
+                            {s.file_name ? ` (${s.file_name})` : ""}
+                          </a>
+                          <small
+                            className="muted"
+                            style={{ display: "block", marginTop: "2px" }}
+                          >
+                            Path: {expectedFolder}/{s.file_name || ""}
+                          </small>
+                        </p>
+                      )}
+                      {s.drive_url ? (
+                        <p>
+                          <a
+                            href={s.drive_url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open your submission in Drive ↗
+                          </a>
+                        </p>
+                      ) : s.drive_status !== "not_requested" &&
+                        s.drive_status ? (
+                        <p>Drive transfer: {s.drive_status}</p>
+                      ) : null}
+                      {s.feedback && (
+                        <div className="reply">
+                          <b>Instructor feedback</b>
+                          <p>{s.feedback}</p>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
             </>
-          )}
-        </>
-      )}
+          );
+        })()}
     </>
   );
 }
@@ -4602,17 +6655,261 @@ function Quiz({ test, finish, busy }) {
   );
 }
 
+function StudentAssessmentResults({
+  batchId,
+  attemptsCount,
+  onViewResult,
+  onOpenResource,
+}) {
+  const [perf, setPerf] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    if (!batchId) return;
+    let active = true;
+    setLoading(true);
+    setErr("");
+    api("student/performance?batch=" + encodeURIComponent(batchId))
+      .then((res) => {
+        if (active) setPerf(res);
+      })
+      .catch((e) => {
+        if (active) setErr(e.message || "Could not load assessment results.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [batchId, attemptsCount]);
+
+  if (loading && !perf) {
+    return (
+      <div className="loading">
+        <LoaderCircle className="spin" /> Loading your assessment performance…
+      </div>
+    );
+  }
+  if (err && !perf) {
+    return (
+      <div className="error-banner" role="alert">
+        {err}
+      </div>
+    );
+  }
+  if (!perf) return null;
+
+  return (
+    <div className="student-results-hub">
+      <div className="stats spaced">
+        <div className="stat">
+          <span>Total points earned</span>
+          <div>
+            <b>
+              {perf.total_points_earned}
+              <small> / {perf.total_points_possible || 0} pts</small>
+            </b>
+            <span>{perf.tests_taken} assessments completed</span>
+          </div>
+        </div>
+        <div className="stat">
+          <span>Average points</span>
+          <div>
+            <b>
+              {perf.average_points !== null ? perf.average_points : "—"}
+              <small>{perf.average_points !== null ? " / 100 pts" : ""}</small>
+            </b>
+            <span>Across submitted tests</span>
+          </div>
+        </div>
+        <div className="stat">
+          <span>360° Readiness</span>
+          <div>
+            <b>
+              {perf.overall_readiness !== null ? perf.overall_readiness : "—"}
+              <small>
+                {perf.overall_readiness !== null ? " / 100 pts" : ""}
+              </small>
+            </b>
+            <span>Weighted learning index</span>
+          </div>
+        </div>
+        <div className="stat">
+          <span>Practice &amp; Library</span>
+          <div>
+            <b>
+              {perf.labs_accepted}
+              <small> / {perf.labs_total} labs</small>
+            </b>
+            <span>
+              {perf.materials_completed} of {perf.materials_total} materials
+              completed
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {(perf.strengths?.length > 0 || perf.improvements?.length > 0) && (
+        <div className="two-col spaced">
+          <section className="panel">
+            <Badge tone="green">KEY STRENGTHS ACROSS TESTS</Badge>
+            {perf.strengths?.length ? (
+              <ul className="diagnostic-list">
+                {perf.strengths.map((s, idx) => (
+                  <li key={idx}>{s}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">
+                Complete an assessment to view your technical strengths.
+              </p>
+            )}
+          </section>
+          <section className="panel">
+            <Badge tone="amber">WEAKNESSES &amp; AREAS TO IMPROVE</Badge>
+            {perf.improvements?.length ? (
+              <ul className="diagnostic-list">
+                {perf.improvements.map((s, idx) => (
+                  <li key={idx}>{s}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">No areas for improvement flagged yet.</p>
+            )}
+          </section>
+        </div>
+      )}
+
+      <section className="panel spaced">
+        <div className="row between wrap gap">
+          <div>
+            <Badge tone="blue">RECOMMENDED LEARNING MATERIAL LINKS</Badge>
+            <h3 style={{ marginTop: "8px" }}>
+              Focused Revision from Your Batch Library &amp; Official Docs
+            </h3>
+          </div>
+        </div>
+
+        {perf.internal?.length > 0 ? (
+          <div style={{ marginTop: "12px" }}>
+            <h4>Batch Class Materials (Prioritized)</h4>
+            {perf.internal.map((item) => {
+              const fmt = item.format || detectResourceFormat(item);
+              return (
+                <div className="result-row" key={item.id}>
+                  <div>
+                    <div className="row gap wrap">
+                      <Badge tone="blue">Topic {item.topic_order}</Badge>
+                      <Badge tone={fmt.tone}>{fmt.label}</Badge>
+                      {item.completed && <Badge tone="green">Completed</Badge>}
+                    </div>
+                    <h4 style={{ marginTop: "6px" }}>{item.title}</h4>
+                    <small className="muted">{item.topic}</small>
+                  </div>
+                  <Button secondary onClick={() => onOpenResource(item)}>
+                    Open Material <ArrowUpRight size={14} />
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="muted" style={{ marginTop: "10px" }}>
+            Published batch revision materials will appear here as your cohort
+            progresses.
+          </p>
+        )}
+
+        {perf.external?.length > 0 && (
+          <div style={{ marginTop: "18px" }}>
+            <h4>Verified Official Documentation &amp; Video References</h4>
+            <div className="recommendations-grid">
+              {perf.external.map((ref) => (
+                <div className="recommendation-card" key={ref.url}>
+                  <div className="row between wrap gap">
+                    <b>{ref.title}</b>
+                    <Badge>
+                      {ref.category === "video"
+                        ? "Video / Replay"
+                        : "Official Docs"}
+                    </Badge>
+                  </div>
+                  {ref.description && <p>{ref.description}</p>}
+                  <a
+                    href={ref.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-btn"
+                  >
+                    Open official reference ↗
+                  </a>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="panel spaced">
+        <h3>Individual Test Results History</h3>
+        {perf.attempts?.length ? (
+          perf.attempts.map((a) => (
+            <div className="result-row" key={a.id}>
+              <div>
+                <div className="row gap wrap">
+                  <Badge tone={a.kind === "daily" ? "green" : "blue"}>
+                    {a.kind} test
+                  </Badge>
+                  {a.grading_status !== "complete" && (
+                    <Badge tone="amber">Grading pending</Badge>
+                  )}
+                  {a.retry_status === "denied" && (
+                    <Badge tone="amber">Retry declined</Badge>
+                  )}
+                </div>
+                <h4 style={{ marginTop: "6px" }}>{a.title}</h4>
+                <small className="muted">Submitted {date(a.submitted)}</small>
+              </div>
+              <div className="row gap wrap">
+                <b>
+                  {a.score} / {a.total || 100} pts
+                </b>
+                <Button secondary onClick={() => onViewResult(a.id)}>
+                  DeepSeek Analysis &amp; Breakdown
+                </Button>
+                <a
+                  className="button secondary"
+                  href={"/api/result-pdf/" + a.id}
+                >
+                  <Download size={14} /> Download PDF
+                </a>
+              </div>
+            </div>
+          ))
+        ) : (
+          <Empty
+            title="No completed assessments yet"
+            body="Take a Daily or Weekly assessment in Active Assessments to unlock your DeepSeek coaching diagnostics and points breakdown."
+          />
+        )}
+      </section>
+    </div>
+  );
+}
+
 function Performance({ result, back, open }) {
   return (
     <div className="prose">
       <button className="text-btn" onClick={back}>← Back to result</button>
       <h3>{result.title}</h3>
-      <p>Assessment score <b>{result.score}/{result.total}</b>{result.grading_status !== "complete" ? " · Grading in progress or awaiting review" : ""}</p>
-      <p>Batch performance <b>{result.overall === null ? "Awaiting activity" : result.overall + "%"}</b></p>
+      <p>Assessment points <b>{result.score} / {result.total || 100} pts</b>{result.grading_status !== "complete" ? " · Grading in progress or awaiting review" : ""}</p>
+      <p>360° Batch readiness <b>{result.overall === null ? "Awaiting activity" : `${result.overall} / 100 pts`}</b></p>
       <dl>
         {result.metrics.map((metric) => <React.Fragment key={metric.title}>
           <dt>{metric.title} · {metric.weight}% weight</dt>
-          <dd>{metric.value === null ? "No data yet" : metric.value + "%"}</dd>
+          <dd>{metric.value === null ? "No data yet" : `${metric.value} / 100 pts`}</dd>
         </React.Fragment>)}
       </dl>
       <p>Weights are adjusted proportionally when a category has no data.</p>
@@ -4636,16 +6933,12 @@ function Result({ result: r, onRefresh, onPerformance }) {
           r.grading_status !== "complete" &&
           r.questions.some(written)
             ? "…"
-            : Math.round((r.score / r.total) * 100)}
-          <small>%</small>
+            : r.score}
+          <small> / {r.total || 100} pts</small>
         </div>
-        <h3>
-          {r.score / r.total >= 0.7
-            ? "You’re building a strong foundation."
-            : "Every attempt is a step forward."}
-        </h3>
+        <h3>Diagnostic Coaching &amp; Points Breakdown</h3>
         <p>
-          {r.score} / {r.total} marks{" "}
+          {r.score} / {r.total} marks ({r.score} / {r.total || 100} pts){" "}
           {r.grading_status !== "complete" && r.questions.some(written)
             ? "(provisional; written answers awaiting grading)"
             : ""}{" "}
@@ -4718,7 +7011,16 @@ function Result({ result: r, onRefresh, onPerformance }) {
                       </Badge>
                     </div>
                     {rec.description && <p>{rec.description}</p>}
-
+                    {rec.url && String(rec.url).startsWith("https://") && (
+                      <a
+                        href={rec.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-btn"
+                      >
+                        Open reference ↗
+                      </a>
+                    )}
                   </div>
                 ))}
               </div>

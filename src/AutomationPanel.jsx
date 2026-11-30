@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { detectResourceFormat } from "../shared/formats.js";
 import {
   ArrowRight,
   Check,
@@ -17,6 +18,22 @@ import {
 async function request(path, body) {
   const r = await fetch(
     "/api/admin/automation/" + path,
+    body
+      ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }
+      : {},
+  );
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+
+async function adminRequest(path, body) {
+  const r = await fetch(
+    "/api/" + path,
     body
       ? {
           method: "POST",
@@ -65,52 +82,51 @@ const studentKindOptions = [
 ];
 
 const fileTypeOptions = [
-  ["all", "All file types"],
-  ["image", "Images (PNG / JPG / WEBP / SVG)"],
-  ["slides", "Presentations (PPT / PPTX / Slides)"],
-  ["pdf", "PDFs"],
-  ["notes", "Notes & Docs (DOCX / MD / TXT / Scripts)"],
+  ["all", "All file formats & types"],
+  ["pdf", "PDF (.pdf)"],
+  ["docx", "Word / Google Doc (.docx / .doc)"],
+  ["pptx", "Presentations / Slides (.pptx / .ppt)"],
+  ["form", "Google Forms"],
+  ["sheet", "Spreadsheets / CSV (.xlsx / .csv)"],
+  ["image", "Images (PNG / JPG / SVG / WEBP)"],
+  ["script", "YAML / Shell / Python / JSON"],
+  ["text", "Markdown / Text (.md / .txt)"],
+  ["recording", "Recordings / Video"],
   ["lab", "Practice Labs"],
-  ["recording", "Recordings"],
   ["guide", "Guides & SOPs"],
   ["private", "Instructor Only / Restricted"],
 ];
 
 function matchesFileType(i, fileType) {
   if (fileType === "all") return true;
-  const mime = String(i.mime || "").toLowerCase();
-  const text = `${i.title || ""} ${i.source_path || ""}`.toLowerCase();
+  const fmt = detectResourceFormat(i);
   switch (fileType) {
-    case "image":
-      return (
-        i.kind === "image" ||
-        mime.startsWith("image/") ||
-        /\.(png|jpe?g|webp|svg|gif)\b/.test(text)
-      );
-    case "slides":
-      return (
-        i.kind === "slides" ||
-        mime === "application/vnd.google-apps.presentation" ||
-        mime.includes("presentation") ||
-        mime.includes("powerpoint") ||
-        /\.pptx?\b/.test(text)
-      );
     case "pdf":
-      return mime === "application/pdf" || /\.pdf\b/.test(text);
+      return fmt.group === "pdf";
+    case "docx":
+      return fmt.group === "docx";
+    case "pptx":
+    case "slides":
+      return fmt.group === "pptx" || i.kind === "slides";
+    case "form":
+      return fmt.group === "form" || i.kind === "test_link";
+    case "sheet":
+      return fmt.group === "sheet";
+    case "image":
+      return fmt.group === "image" || i.kind === "image";
+    case "script":
+      return fmt.group === "script";
+    case "text":
+      return fmt.group === "text";
     case "notes":
       return (
         i.kind === "notes" ||
-        mime === "application/vnd.google-apps.document" ||
-        /\.(docx?|md|txt|ya?ml|sh|py|json|csv)\b/.test(text)
+        ["docx", "script", "text"].includes(fmt.group)
       );
     case "lab":
-      return i.kind === "lab";
+      return i.kind === "lab" || fmt.group === "lab";
     case "recording":
-      return (
-        i.kind === "recording" ||
-        mime.startsWith("video/") ||
-        mime.startsWith("audio/")
-      );
+      return fmt.group === "recording" || i.kind === "recording";
     case "guide":
       return i.kind === "guide" || i.kind === "sop";
     case "private":
@@ -224,13 +240,22 @@ export default function AutomationPanel({ batches, onPublished }) {
       </div>
     );
 
+  const scopedItems = state.items.filter(
+    (i) => batch === "all" || i.batch_id === batch,
+  );
+  const scopedSources = state.sources.filter(
+    (s) => batch === "all" || s.batch_id === batch,
+  );
+  const scopedRuns = state.runs.filter(
+    (r) => batch === "all" || r.batch_id === batch,
+  );
+
   const classDates = [
-    ...new Set(state.items.map((i) => i.class_date).filter(Boolean)),
+    ...new Set(scopedItems.map((i) => i.class_date).filter(Boolean)),
   ].sort((a, b) => b.localeCompare(a));
 
-  const items = state.items.filter(
+  const items = scopedItems.filter(
     (i) =>
-      (batch === "all" || i.batch_id === batch) &&
       (classDate === "all" || i.class_date === classDate) &&
       (filter === "all" || i.status === filter) &&
       matchesFileType(i, fileType),
@@ -276,7 +301,8 @@ export default function AutomationPanel({ batches, onPublished }) {
           className="button"
           onClick={() => {
             setSource({
-              batch_id: batches[0]?.id || "",
+              batch_id:
+                batch !== "all" ? batch : batches[0]?.id || "",
               folder_input: "",
               enabled: true,
               config: parseCfg(null),
@@ -316,16 +342,16 @@ export default function AutomationPanel({ batches, onPublished }) {
         {[
           [
             "Awaiting review",
-            state.items.filter((i) => i.status === "pending").length,
+            scopedItems.filter((i) => i.status === "pending").length,
           ],
-          ["Connected batches", state.sources.length],
+          ["Connected batches", scopedSources.length],
           [
             "Released resources",
-            state.items.filter((i) => i.status === "published").length,
+            scopedItems.filter((i) => i.status === "published").length,
           ],
           [
             "Sources needing attention",
-            state.sources.filter((s) =>
+            scopedSources.filter((s) =>
               ["failed", "partial"].includes(s.status),
             ).length,
           ],
@@ -352,9 +378,37 @@ export default function AutomationPanel({ batches, onPublished }) {
             </button>
           ))}
         </div>
-        <button className="text-btn" disabled={busy} onClick={load}>
-          <RefreshCw size={14} /> Refresh status
-        </button>
+        <div className="row gap wrap">
+          <label className="row gap" style={{ fontSize: "11px", color: "#56788f" }}>
+            <span>Batch</span>
+            <select
+              aria-label="Filter Drive Sync by batch"
+              value={batch}
+              onChange={(e) => {
+                setBatch(e.target.value);
+                setClassDate("all");
+              }}
+              style={{
+                background: "#ffffffab",
+                border: "1px solid #dfe8ef",
+                borderRadius: "7px",
+                padding: "7px 11px",
+                fontSize: "11px",
+                color: "#56788f",
+              }}
+            >
+              <option value="all">All batches</option>
+              {batches.map((b) => (
+                <option value={b.id} key={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="text-btn" disabled={busy} onClick={load}>
+            <RefreshCw size={14} /> Refresh status
+          </button>
+        </div>
       </div>
       {tab === "sources" ? (
         <>
@@ -372,9 +426,9 @@ export default function AutomationPanel({ batches, onPublished }) {
               folder mappings now.
             </div>
           )}
-          {state.sources.length ? (
+          {scopedSources.length ? (
             <div className="two-col">
-              {state.sources.map((s) => {
+              {scopedSources.map((s) => {
                 const cfg = parseCfg(s.config);
                 return (
                   <section className="panel source-card" key={s.id}>
@@ -467,7 +521,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                 </tr>
               </thead>
               <tbody>
-                {state.runs.map((r) => (
+                {scopedRuns.map((r) => (
                   <tr key={r.id}>
                     <td>{r.batch_name}</td>
                     <td>{when(r.started)}</td>
@@ -482,7 +536,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                 ))}
               </tbody>
             </table>
-            {!state.runs.length && (
+            {!scopedRuns.length && (
               <div className="empty">
                 <Clock size={29} />
                 <h3>Your first scan is ahead</h3>
@@ -497,17 +551,6 @@ export default function AutomationPanel({ batches, onPublished }) {
       ) : (
         <>
           <div className="inbox-filters">
-            <label>
-              Batch
-              <select value={batch} onChange={(e) => setBatch(e.target.value)}>
-                <option value="all">All batches</option>
-                {batches.map((b) => (
-                  <option value={b.id} key={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </label>
             <label>
               Class date
               <select
@@ -544,7 +587,7 @@ export default function AutomationPanel({ batches, onPublished }) {
               </select>
             </label>
             <label>
-              File type
+              File format / type
               <select
                 value={fileType}
                 onChange={(e) => setFileType(e.target.value)}
@@ -668,10 +711,12 @@ export default function AutomationPanel({ batches, onPublished }) {
 
           {items.length ? (
             <div className="import-grid">
-              {items.map((i) => (
+              {items.map((i) => {
+                const fmt = detectResourceFormat(i);
+                return (
                 <section className="panel import-card" key={i.id}>
-                  <div className="row between">
-                    <label className="row gap">
+                  <div className="row between wrap gap">
+                    <label className="row gap wrap">
                       {(i.status === "pending" ||
                         i.status === "restricted") && (
                         <input
@@ -689,6 +734,9 @@ export default function AutomationPanel({ batches, onPublished }) {
                       )}
                       <span className="badge blue">
                         {label[i.kind] || i.kind}
+                      </span>
+                      <span className={"badge " + (fmt.tone || "")}>
+                        {fmt.label}
                       </span>
                     </label>
                     <Badge value={i.status} />
@@ -725,9 +773,19 @@ export default function AutomationPanel({ batches, onPublished }) {
                     )}
                   </div>
                   {i.status === "published" && i.content_id ? (
-                    <button className="button secondary" disabled={busy} onClick={() => action(async () => {
-                      await request("admin/unpublish-content", { ids: [i.content_id] });
-                    }, "Resource unpublished.")}>Unpublish</button>
+                    <button
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        action(async () => {
+                          await adminRequest("admin/unpublish-content", {
+                            ids: [i.content_id],
+                          });
+                        }, "Resource reverted to draft.")
+                      }
+                    >
+                      Unpublish
+                    </button>
                   ) : ["pending", "restricted", "unpublished"].includes(i.status) ? (
                     <button
                       className="button secondary"
@@ -747,7 +805,8 @@ export default function AutomationPanel({ batches, onPublished }) {
                     </p>
                   )}
                 </section>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="empty">

@@ -306,7 +306,7 @@ export async function automationState(db, u = null) {
   );
   let items = await all(
     db,
-    "SELECT i.*,s.batch_id,b.name batch_name,b.config batch_config FROM import_items i JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500",
+    "SELECT i.*,f.name file_name,f.mime file_mime,s.batch_id,b.name batch_name,b.config batch_config FROM import_items i LEFT JOIN files f ON f.id=i.file_id JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500",
   );
   let runs = await all(
     db,

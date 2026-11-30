@@ -207,20 +207,80 @@ def evaluate(job):
     return {'feedback': feedback, 'summary': summary}
 
 
+def get_drive_folder_name(session, folder_id):
+    try:
+        with request(
+            session,
+            'GET',
+            'https://www.googleapis.com/drive/v3/files/' + folder_id,
+            params={'fields': 'id,name', 'supportsAllDrives': 'true'},
+        ) as r:
+            return str(r.json().get('name') or '').strip()
+    except Exception:
+        return ''
+
+
+def find_drive_subfolder(session, parent_id, name):
+    target = str(name or '').strip()
+    if not target:
+        return None
+    query = (
+        "trashed=false and '"
+        + parent_id
+        + "' in parents and mimeType='application/vnd.google-apps.folder'"
+    )
+    with request(
+        session,
+        'GET',
+        'https://www.googleapis.com/drive/v3/files',
+        params={
+            'q': query,
+            'fields': 'files(id,name)',
+            'pageSize': 200,
+            'supportsAllDrives': 'true',
+            'includeItemsFromAllDrives': 'true',
+        },
+    ) as r:
+        folders = r.json().get('files', [])
+    target_lower = target.lower()
+    for item in folders:
+        if str(item.get('name') or '').strip().lower() == target_lower:
+            return item['id']
+    return None
+
+
+def ensure_drive_subfolder(session, parent_id, name):
+    clean_name = str(name or '').strip() or 'Student'
+    existing_id = find_drive_subfolder(session, parent_id, clean_name)
+    if existing_id:
+        return existing_id
+    with request(
+        session,
+        'POST',
+        'https://www.googleapis.com/drive/v3/files',
+        params={'supportsAllDrives': 'true', 'fields': 'id'},
+        json={
+            'name': clean_name,
+            'mimeType': 'application/vnd.google-apps.folder',
+            'parents': [parent_id],
+        },
+    ) as r:
+        return r.json()['id']
+
+
 def upload_submission(portal, job):
     p = job['payload']
     f = p['file']
     folder = p.get('folder_id')
     if not folder or not re.fullmatch(r'[\w-]{10,200}', folder):
         raise ScanError('Configure a Shared Drive submission folder for this batch.')
-    if not re.search(r'\.(pdf|docx)$', f['name'], re.I):
+    upload_name = str(p.get('standardized_name') or f['name']).strip()
+    if not re.search(r'\.(pdf|docx)$', upload_name, re.I):
         raise ScanError('Only PDF and DOCX lab solutions can be transferred.')
     session = drive_session(write=True)
-    # appProperties makes a retry reuse an already uploaded file.
+    # appProperties makes a retry reuse an already uploaded file anywhere in Drive.
     query = (
-        "trashed=false and '"
-        + folder
-        + "' in parents and appProperties has {key='arks_submission' and value='"
+        "trashed=false and appProperties has {key='arks_submission' and value='"
         + p['submission_id']
         + "'}"
     )
@@ -233,16 +293,28 @@ def upload_submission(portal, job):
         existing = r.json().get('files', [])
     if existing:
         return {'url': 'https://drive.google.com/file/d/' + existing[0]['id'] + '/view'}
+
+    student_folder = str(p.get('student_folder') or p.get('student_name') or p.get('student_id') or 'Student').strip()
+    root_name = get_drive_folder_name(session, folder).lower()
+    if root_name == 'lab_answers':
+        lab_answers = folder
+    elif root_name in ('lab', 'labs'):
+        lab_answers = ensure_drive_subfolder(session, folder, 'lab_answers')
+    else:
+        lab = ensure_drive_subfolder(session, folder, 'lab')
+        lab_answers = ensure_drive_subfolder(session, lab, 'lab_answers')
+    target_folder = ensure_drive_subfolder(session, lab_answers, student_folder)
+
     data = job_file(portal, job, f['id'])
     metadata = {
-        'name': p['student_id'] + '-' + f['name'],
-        'parents': [folder],
+        'name': upload_name,
+        'parents': [target_folder],
         'appProperties': {'arks_submission': p['submission_id']},
     }
     boundary = 'arks_submission_boundary'
     mime = (
         'application/pdf'
-        if f['name'].lower().endswith('.pdf')
+        if upload_name.lower().endswith('.pdf')
         else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     )
     body = (

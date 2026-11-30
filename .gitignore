@@ -16,4 +16,7 @@ azure-config.json
 google-config.json
 verification.json
 local.settings.json
-CAMPUS_PROGRESS.md
+/CAMPUS_PROGRESS.md
+/ANTIGRAVITY_HANDOFF.md
+arks-campus-azure-release-*.zip
+arks-campus-azure-recovery*.zip

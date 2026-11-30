@@ -112,12 +112,12 @@ export async function notifyCampus(env, target) {
         isBatchAssignedToTrainer(batch, {
           id: entry.user_id,
           role: entry.role,
-        }),
+        }, false),
       );
     } else {
       recipients = await rows(
         db,
-        "SELECT DISTINCT s.* FROM push_subscriptions s JOIN enrollments e ON e.user_id=s.user_id JOIN batches b ON b.id=e.batch_id JOIN users u ON u.id=s.user_id WHERE u.active=1 AND (b.id=? OR b.course_id=?)",
+        "SELECT DISTINCT s.* FROM push_subscriptions s JOIN enrollments e ON e.user_id=s.user_id JOIN batches b ON b.id=e.batch_id JOIN users u ON u.id=s.user_id WHERE u.active=1 AND u.role='student' AND (b.id=? OR b.course_id=?)",
         target.batchId || "",
         target.courseId || "",
       );

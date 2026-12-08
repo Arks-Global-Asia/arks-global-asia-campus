@@ -1,8 +1,9 @@
-name: Campus checks
+name: Campus checks and deployment
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -17,6 +18,17 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Prepare Azure deployment files
+        run: |
+          node scripts/stage-azure-release.mjs
+          node --check dist/azure-release/api/gateway/index.js
+          node --check dist/azure-release/api/portal.cjs
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: azure-release
+          path: dist/azure-release/
+          if-no-files-found: error
   azure-worker:
     runs-on: ubuntu-latest
     steps:
@@ -26,3 +38,48 @@ jobs:
           python-version: '3.12'
       - run: pip install -r azure/function/requirements.txt
       - run: python -m unittest discover -s azure/tests -v
+  deploy:
+    name: Deploy campus to Azure
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'Arks-Global-Asia/arks-global-asia-campus'
+    needs: [application, azure-worker]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: campus-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify this is the latest main commit
+        id: revision
+        shell: pwsh
+        run: |
+          $remote = git ls-remote --exit-code origin refs/heads/main
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the latest main commit.' }
+          if (($remote -split '\s+')[0] -ne $env:GITHUB_SHA) {
+            Write-Host 'A newer main commit superseded this deployment.'
+            'deploy=false' >> $env:GITHUB_OUTPUT
+          } else {
+            'deploy=true' >> $env:GITHUB_OUTPUT
+          }
+      - uses: actions/setup-node@v4
+        if: steps.revision.outputs.deploy == 'true'
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        if: steps.revision.outputs.deploy == 'true'
+        with:
+          name: azure-release
+          path: dist/azure-release
+      - uses: azure/login@v2
+        if: steps.revision.outputs.deploy == 'true'
+        with:
+          client-id: 387ce35a-bf49-4ad5-9594-e3efb062c3b8
+          tenant-id: 4dabb7ec-d645-440f-abf0-b44c21b0abb1
+          subscription-id: 0d60d5f9-9819-4e47-a2fd-f3d2f11dc068
+      - name: Deploy and verify the portal, then update the assessment worker
+        if: steps.revision.outputs.deploy == 'true'
+        shell: pwsh
+        run: ./azure/deploy-campus.ps1 -Release ./dist/azure-release

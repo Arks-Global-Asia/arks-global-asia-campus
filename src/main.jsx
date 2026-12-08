@@ -234,14 +234,35 @@ function isAnswered(val) {
   return true;
 }
 
+const libraryFolders = {
+  notes: "Notes",
+  slides: "Presentations",
+  guide: "Resource creation guides",
+  image: "Images & diagrams",
+  recording: "Recordings",
+  lab: "Practice labs",
+};
+
+function ResourceFolder({ title, count, onClick }) {
+  return (
+    <button type="button" className="day-folder" aria-label={`Open ${title} folder`} onClick={onClick}>
+      <Folder size={27} aria-hidden="true" />
+      <span>
+        <strong>{title}</strong>
+        <small>{count} {count === 1 ? "resource" : "resources"}</small>
+      </span>
+      <ChevronRight size={18} aria-hidden="true" />
+    </button>
+  );
+}
+
 function App() {
   const [adminTab, setAdminTab] = useState("overview");
   const [workspaceId, setWorkspaceId] = useState("overview");
   const [paymentBatch, setPaymentBatch] = useState("all");
   const [locatedPayment, setLocatedPayment] = useState(null);
   const [resourceSelection, setResourceSelection] = useState([]);
-  const [resourceFilter, setResourceFilter] = useState("all");
-  const [resourceDays, setResourceDays] = useState({});
+  const [resourceLocations, setResourceLocations] = useState({});
   const [contentBatchFilter, setContentBatchFilter] = useState("all");
   const [contentDayFilter, setContentDayFilter] = useState("all");
   const [contentFormatFilter, setContentFormatFilter] = useState("all");
@@ -313,6 +334,7 @@ function App() {
         setWorkspaceId("overview");
         setPage("dashboard");
         setAdminData(null);
+        setResourceLocations({});
         setResourceSelection([]);
         setPaymentBatch("all");
         setLocatedPayment(null);
@@ -335,10 +357,6 @@ function App() {
           "arks-notif-seen-" + b.user.id,
         );
         if (storedSeen) setSeenNotifAt(storedSeen);
-      } catch {}
-      try {
-        const stored = window.sessionStorage.getItem("arks-library-" + b.user.id);
-        setResourceFilter(["notes", "slides", "guide", "image", "recording", "lab"].includes(stored) ? stored : "all");
       } catch {}
       setLoginRequired(false);
       if (firstLogin.current) {
@@ -1337,24 +1355,26 @@ function App() {
 
   function Resources({ kind }) {
     const projects = kind === "project";
-    const filter = kind ? "all" : resourceFilter;
-    const kinds = kind ? [kind] : ["notes", "slides", "guide", "image", "recording", "lab"];
-    const dayKey = batch.id + "/" + (kind || "library");
-    const dayFilter = projects ? "all" : resourceDays[dayKey] || "all";
-    const selectDay = (value) => setResourceDays((days) => ({ ...days, [dayKey]: value }));
+    const kinds = kind ? [kind] : Object.keys(libraryFolders);
+    const locationKey = batch.id + "/" + (kind || "library");
+    const { day: dayFilter = "all", category } = resourceLocations[locationKey] || {};
+    const openFolder = (day, category) =>
+      setResourceLocations((locations) => ({ ...locations, [locationKey]: { day, category } }));
+    const dayTitle = `Day ${dayFilter}`;
+    const folderTitle = category && libraryFolders[category];
     const resources = data.content.filter((c) => {
       const isProject = c.kind === "project" || (numberedProject(c.title) && projectAssetKind(c));
       return projects ? isProject : !isProject && kinds.includes(c.kind);
     });
-    const items = resources.filter(
+    const dayItems = resources.filter(
       (c) =>
         (dayFilter === "all" || String(c.topic_order) === dayFilter) &&
-        (filter === "all" || c.kind === filter) &&
         (!search ||
           (c.title + " " + c.topic + " " + c.body)
             .toLowerCase()
             .includes(search.toLowerCase())),
     );
+    const items = category ? dayItems.filter((c) => c.kind === category) : dayItems;
     return (
       <>
         <PageHeading
@@ -1374,33 +1394,21 @@ function App() {
                 ? "Revisit a concept, catch up on a class, or learn at your own pace."
                 : kind === "project"
                   ? "Find the source code ZIP and the setup guide or challenge PDF for each project."
-                  : "Open a day folder to find its notes, slides, diagrams, recordings and labs."
+                  : "Choose a class day, then open a resource folder."
           }
         />
         <div className="filter-bar">
-          {!projects && <ClassroomDayFilter items={resources} value={dayFilter} onChange={selectDay} />}
-          {!kind &&
-            ["all", ...kinds].map((k) => (
-              <button
-                key={k}
-                className={filter === k ? "active" : ""}
-                aria-pressed={filter === k}
-                onClick={() => {
-                  setResourceFilter(k);
-                  try { window.sessionStorage.setItem("arks-library-" + boot.user.id, k); } catch {}
-                }}
-              >
-                {k === "all" ? "All resources" : kindName[k]}
-              </button>
-            ))}
+          {!projects && <ClassroomDayFilter items={resources} value={dayFilter} onChange={openFolder} />}
           <span className="muted">
             {items.length} {items.length === 1 ? "resource" : "resources"}
           </span>
         </div>
         {dayFilter !== "all" && (
           <div className="resource-day-heading row between wrap gap">
-            <h2>Day {dayFilter}</h2>
-            <Button secondary onClick={() => selectDay("all")}>← Back to day folders</Button>
+            <h2>{dayTitle}{folderTitle && ` › ${folderTitle}`}</h2>
+            <Button secondary onClick={() => openFolder(folderTitle ? dayFilter : "all")}>
+              {folderTitle ? `← Back to ${dayTitle} folders` : "← Back to day folders"}
+            </Button>
           </div>
         )}
         {items.length ? projects ? groupProjectMaterials(items).map(([title, files]) => (
@@ -1413,18 +1421,22 @@ function App() {
         )) : dayFilter === "all" ? (
           <div className="day-folder-grid">
             {groupByClassDay(items).map(([day, entries]) => (
-              <button key={day} type="button" className="day-folder"
-                aria-label={`Open Day ${day} folder`} onClick={() => selectDay(String(day))}>
-                <Folder size={27} aria-hidden="true" />
-                <span><strong>Day {day}</strong>
-                  <small>{entries.length} {entries.length === 1 ? "resource" : "resources"}</small>
-                </span>
-                <ChevronRight size={18} aria-hidden="true" />
-              </button>
+              <ResourceFolder key={day} title={`Day ${day}`} count={entries.length}
+                onClick={() => openFolder(String(day))} />
             ))}
           </div>
+        ) : !kind && !category ? (
+          <section className="day-folder-grid" aria-label={`${dayTitle} folders`}>
+            {Object.entries(libraryFolders).map(([type, title]) => {
+              const count = dayItems.filter((c) => c.kind === type).length;
+              return count > 0 && (
+                <ResourceFolder key={type} title={title} count={count}
+                  onClick={() => openFolder(dayFilter, type)} />
+              );
+            })}
+          </section>
         ) : (
-          <section className="resource-grid" aria-label={`Day ${dayFilter} resources`}>
+          <section className="resource-grid" aria-label={folderTitle ? `${dayTitle} ${folderTitle}` : `${dayTitle} resources`}>
             {items.map((c) => <ResourceCard key={c.id} c={c} />)}
           </section>
         ) : (

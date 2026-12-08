@@ -639,11 +639,12 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     );
     assert.equal(document.querySelectorAll(".resource-card").length, 0);
     await settle(() => document.querySelector('[aria-label="Open Day 2 folder"]').click());
-    const lesson = document.querySelector('[aria-label="Day 2 resources"]');
-    assert.match(lesson.textContent, /K8s Architecture Diagram/);
-    assert.match(lesson.textContent, /Docker Deep Dive PDF/);
+    const folders = document.querySelector('[aria-label="Day 2 folders"]');
+    assert.ok(folders.querySelector('[aria-label="Open Notes folder"]'));
+    assert.ok(folders.querySelector('[aria-label="Open Images & diagrams folder"]'));
+    assert.equal(document.querySelectorAll(".resource-card").length, 0);
 
-    await settle(() => button("Image / Diagram").click());
+    await settle(() => folders.querySelector('[aria-label="Open Images & diagrams folder"]').click());
     // Open Image resource -> inline image preview + Open Full Image + Download Image
     const imgCard = [...document.querySelectorAll(".resource-card")].find((el) =>
       el.textContent.includes("K8s Architecture Diagram"),
@@ -659,9 +660,13 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
       document.querySelector('[aria-label="Close dialog"]').click(),
     );
 
-    assert.equal(button("Image / Diagram").getAttribute("aria-pressed"), "true");
-    assert.equal(button("All resources").getAttribute("aria-pressed"), "false");
-    await settle(() => button("Notes").click());
+    const images = document.querySelector('[aria-label="Day 2 Images & diagrams"]');
+    assert.match(images.textContent, /K8s Architecture Diagram/);
+    assert.doesNotMatch(images.textContent, /Docker Deep Dive PDF/);
+    await settle(() => button("← Back to Day 2 folders").click());
+    assert.equal(document.querySelectorAll(".resource-card").length, 0);
+    await settle(() => document.querySelector('[aria-label="Open Notes folder"]').click());
+    assert.doesNotMatch(document.querySelector('[aria-label="Day 2 Notes"]').textContent, /K8s Architecture Diagram/);
     // Open PDF resource -> in-app reader + Open PDF in New Tab + Download PDF
     const pdfCard = [...document.querySelectorAll(".resource-card")].find((el) =>
       el.textContent.includes("Docker Deep Dive PDF"),
@@ -673,7 +678,10 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     assert.match(document.body.textContent, /Open PDF in New Tab/);
     assert.match(document.body.textContent, /Download PDF/);
     await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
+    assert.ok(document.querySelector('[aria-label="Day 2 Notes"]'));
+    await settle(() => button("← Back to Day 2 folders").click());
     await settle(() => button("← Back to day folders").click());
+    assert.ok(document.querySelector('[aria-label="Open Day 2 folder"]'));
     assert.equal(document.querySelectorAll(".resource-card").length, 0);
   } finally {
     globalThis.fetch = originalFetch;

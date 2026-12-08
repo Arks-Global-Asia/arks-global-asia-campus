@@ -1006,6 +1006,20 @@ main {
   font-size: 10px;
   line-height: 1.8;
 }
+.resource-day + .resource-day {
+  margin-top: 1.75rem;
+}
+
+.resource-day > h2 {
+  margin: 0 0 .75rem;
+}
+
+.class-day-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+}
+
 .resource-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

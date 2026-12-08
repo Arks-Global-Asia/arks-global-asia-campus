@@ -2,6 +2,7 @@ import { notifyCampus } from "./push.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
 import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
 import { detectResourceFormat } from "../shared/formats.js";
+import { projectAssetKind } from "../shared/classroom.js";
 
 const now = () => new Date().toISOString(),
   uuid = () => crypto.randomUUID();
@@ -36,6 +37,7 @@ const text = (v, label, max = 500) => {
 };
 const fileId = (v) =>
   typeof v === "string" && /^[a-zA-Z0-9_-]{10,200}$/.test(v);
+const dayFolderPattern = /^day[ _-]*0*(\d{1,3})(?=$|[ ._-])/i;
 
 export const STUDENT_CONTENT_KINDS = [
   "notes",
@@ -44,6 +46,7 @@ export const STUDENT_CONTENT_KINDS = [
   "guide",
   "recording",
   "image",
+  "project",
   "sop",
   "test_link",
 ];
@@ -159,25 +162,29 @@ export function classifyMaterial(name, path, mime = "", sourceConfig = {}) {
     return "private";
   if (/(^|[\s/_.-])(draft|temp|unfinished|working)([\s/_.-]|$)/.test(s))
     return "private";
+  if (/\breal[ _-]*world[ _-]*projects?\b/.test(s.replace(/_/g, " ")) &&
+      projectAssetKind({ name, mime }))
+    return "project";
+  const materialPath = lowerPath.split("/").filter((part) => !dayFolderPattern.test(part)).join("/") + "/" + lowerName;
   if (
     mime === "application/vnd.google-apps.form" ||
-    /knowledge_tests|quiz|assessment|test_questions/.test(s)
+    /knowledge_tests|quiz|assessment|test_questions/.test(materialPath)
   )
     return "test_link";
   if (
-    /recording/.test(s) ||
+    /recording/.test(materialPath) ||
     detectResourceFormat({ name, mime }).group === "recording"
   )
     return "recording";
-  if (/lab_questions|(^|[ /_-])labs?([ /_.-]|$)/.test(s)) return "lab";
-  if (/resource_creation|guide|runbook|cheatsheet/.test(s)) return "guide";
-  if (/sop|checklist/.test(s)) return "sop";
-  if (/\.pptx?$/.test(s) || mime === "application/vnd.google-apps.presentation")
+  if (/lab_questions|(^|[ /_-])labs?([ /_.-]|$)/.test(materialPath)) return "lab";
+  if (/resource_creation|guide|runbook|cheatsheet/.test(materialPath)) return "guide";
+  if (/sop|checklist/.test(materialPath)) return "sop";
+  if (/\.pptx?$/.test(materialPath) || mime === "application/vnd.google-apps.presentation")
     return "slides";
-  if (/\.(png|jpe?g|webp|svg)$/.test(s) || mime.startsWith("image/"))
+  if (/\.(png|jpe?g|webp|svg)$/.test(materialPath) || mime.startsWith("image/"))
     return "image";
   if (
-    /notes|\.(pdf|docx?|md|txt|ya?ml|sh|py|json|zip|csv|xlsx)$/.test(s) ||
+    /notes|\.(pdf|docx?|md|txt|ya?ml|sh|py|json|zip|csv|xlsx)$/.test(materialPath) ||
     mime === "application/vnd.google-apps.document"
   )
     return "notes";
@@ -200,7 +207,12 @@ function driveUrl(value, id) {
   return u.href;
 }
 
-function lesson(name, path = "") {
+function folderDay(path) {
+  const match = path.split("/").map((part) => part.match(dayFolderPattern)).find(Boolean);
+  return match ? Number(match[1]) : null;
+}
+
+function lesson(name, path) {
   const combined = `${path}/${name}`;
   const m = combined.match(/(?:day|lesson|topic|module)[ _-]*0*(\d{1,3})/i);
   return m ? Number(m[1]) : 1;
@@ -427,6 +439,8 @@ export async function adminAutomation(req, env, u) {
         "Review the file and confirm that it is safe to share with students.",
       );
     const effectiveKind = hasValidOverride ? requestedKind : i.kind;
+    if (effectiveKind === "project" && !projectAssetKind(i))
+      fail(400, "Real-world projects accept a source code ZIP or a PDF guide or challenge.");
     if (effectiveKind === "private")
       fail(
         403,
@@ -562,7 +576,8 @@ export async function adminAutomation(req, env, u) {
         i.status === "pending" &&
         i.generation === i.current_generation &&
         STUDENT_CONTENT_KINDS.includes(i.kind) &&
-        i.kind !== "test_link",
+        i.kind !== "test_link" &&
+        (i.kind !== "project" || projectAssetKind(i)),
     );
     if (!eligible.length)
       fail(400, "No pending student-safe items matched for bunch approval.");
@@ -933,7 +948,8 @@ export async function serviceAutomation(req, env) {
         revision = text(v.revision, "Revision", 200),
         kind = classifyMaterial(name, path, mime, sourceCfg),
         url = driveUrl(v.url, v.drive_file_id),
-        order = lesson(name, path),
+        dayFromFolder = folderDay(path),
+        order = Math.min(100, Math.max(1, dayFromFolder ?? lesson(name, path))),
         classDate = extractClassDate(v),
         size = Number(v.size || 0);
       if (!Number.isSafeInteger(size) || size < 0)
@@ -948,7 +964,7 @@ export async function serviceAutomation(req, env) {
             : "Drive links retain their existing sharing permissions. A copied attachment can be opened within the portal after approval.";
       const old = await one(
         db,
-        "SELECT id,status,file_id,class_date,source_path,mime FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
+        "SELECT id,status,kind,file_id,class_date,topic_order,source_path,mime FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
         r.source_id,
         r.generation,
         v.drive_file_id,
@@ -957,12 +973,25 @@ export async function serviceAutomation(req, env) {
       if (old) {
         if (old.source_path !== sourcePath || old.mime !== mime)
           await run(db, "UPDATE import_items SET source_path=?,mime=? WHERE id=?", sourcePath, mime, old.id);
+        const categoryChanged = old.kind !== kind &&
+          (kind === "private" || dayFromFolder !== null || kind === "project" || old.kind === "project");
+        const dayChanged = dayFromFolder !== null && old.topic_order !== order;
+        if (old.status === "pending" && (categoryChanged || dayChanged)) {
+          const nextKind = categoryChanged ? kind : old.kind;
+          const status = nextKind === "private" ? "restricted" : "pending";
+          await run(db, "UPDATE import_items SET kind=?,status=?,topic=COALESCE(?,topic),topic_order=?,warning=? WHERE id=? AND status='pending'",
+            nextKind, status, dayChanged ? `Day ${order}` : null, dayChanged ? order : old.topic_order, warning, old.id);
+          output.push({ ...old, kind: nextKind, status, reclassified: true });
+          continue;
+        }
         if (old.status === "restricted" && kind !== "private") {
           await run(
             db,
-            "UPDATE import_items SET kind=?, status='pending', warning=? WHERE id=?",
+            "UPDATE import_items SET kind=?, status='pending', warning=?, topic=COALESCE(?,topic), topic_order=? WHERE id=?",
             kind,
             warning,
+            dayChanged ? `Day ${order}` : null,
+            dayChanged ? order : old.topic_order,
             old.id,
           );
           output.push({
@@ -990,7 +1019,7 @@ export async function serviceAutomation(req, env) {
         order === 1 && !/day|lesson|topic|module/i.test(`${path}/${name}`)
           ? "Needs topic review"
           : `Day ${order}`,
-        Math.min(100, Math.max(1, order)),
+        order,
         sourcePath,
         url,
         mime,

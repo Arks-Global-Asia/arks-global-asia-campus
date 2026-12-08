@@ -410,6 +410,18 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     const now = new Date().toISOString();
     await env.BUCKET.put("img-file-1", new TextEncoder().encode("pngdata"));
     await env.BUCKET.put("pdf-file-1", new TextEncoder().encode("%PDF-1.4"));
+    await env.BUCKET.put("project-zip-1", new Uint8Array([80, 75, 5, 6]));
+    await env.DB.prepare(
+      "INSERT INTO files (id,owner_id,name,mime,size,created) VALUES (?,?,?,?,?,?)",
+    ).bind("project-zip-1", "owner", "starter.zip", "application/zip", 4, now).run();
+    for (const [id, title, file, day] of [
+      ["project-source", "Docker starter code", "project-zip-1", 2],
+      ["project-guide", "Docker setup challenge", "pdf-file-1", 2],
+      ["project-next", "Next day project", "pdf-file-1", 3],
+    ]) {
+      await env.DB.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,file_id,published,created)
+        VALUES (?,'devops','sandbox','project',?,'Docker',?,?,1,?)`).bind(id, title, day, file, now).run();
+    }
     await env.DB.prepare(
       "INSERT INTO files (id,owner_id,name,mime,size,created) VALUES (?,?,?,?,?,?)",
     )
@@ -592,11 +604,39 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     await settle(() => button("Switch to student view").click());
     const skip2 = button("Skip");
     if (skip2) await settle(() => skip2.click());
+    const studentTab = (label) => [...document.querySelectorAll("nav button")]
+      .find((item) => item.textContent.includes(label));
+    await settle(() => studentTab("Real-world projects").click());
+    const projectDay = document.querySelector(".resource-day");
+    assert.equal(projectDay.querySelector("h2").textContent, "Day 2");
+    assert.match(projectDay.textContent, /Docker starter code/);
+    assert.match(projectDay.textContent, /Docker setup challenge/);
+    await settle(() => {
+      const day = document.querySelector(".class-day-filter select");
+      day.value = "2";
+      day.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.doesNotMatch(document.body.textContent, /Next day project/);
+    const zipCard = [...document.querySelectorAll(".resource-card")]
+      .find((card) => card.textContent.includes("Docker starter code"));
+    await settle(() => zipCard.click());
+    assert.equal([...document.querySelectorAll("a")].find((a) =>
+      a.textContent.trim() === "Download source code ZIP").getAttribute("href"), "/api/files/project-zip-1");
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
+    assert.equal(document.querySelector(".class-day-filter select").value, "2");
+    await settle(() => [...document.querySelectorAll(".resource-card")]
+      .find((card) => card.textContent.includes("Docker setup challenge")).click());
+    assert.ok(document.querySelector(".document-reader"), "Expected in-app project PDF reader");
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
     await settle(() =>
       [...document.querySelectorAll("nav button")]
         .find((b) => b.textContent.includes("Learning library"))
         .click(),
     );
+    const lesson = [...document.querySelectorAll(".resource-day")]
+      .find((group) => group.querySelector("h2").textContent === "Day 2");
+    assert.match(lesson.textContent, /K8s Architecture Diagram/);
+    assert.match(lesson.textContent, /Docker Deep Dive PDF/);
 
     await settle(() => button("Image / Diagram").click());
     // Open Image resource -> inline image preview + Open Full Image + Download Image

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { detectResourceFormat } from "../shared/formats.js";
+import ClassroomDayFilter from "./ClassroomDayFilter.jsx";
 import {
   ArrowRight,
   Check,
@@ -63,6 +64,7 @@ const label = {
   slides: "Presentation",
   lab: "Practice lab",
   guide: "Resource Creation Guide",
+  project: "Real-world project",
   recording: "Recording",
   image: "Image / Diagram",
   sop: "Bootcamp guide",
@@ -75,6 +77,7 @@ const studentKindOptions = [
   ["slides", "Presentation (PPT/Slides)"],
   ["lab", "Practice Lab"],
   ["guide", "Resource Creation Guide"],
+  ["project", "Real-world Project ZIP / PDF"],
   ["recording", "Class Recording"],
   ["image", "Image / Architecture Diagram"],
   ["sop", "Bootcamp Guide / SOP"],
@@ -84,6 +87,7 @@ const studentKindOptions = [
 const fileTypeOptions = [
   ["all", "All file formats & types"],
   ["pdf", "PDF (.pdf)"],
+  ["zip", "ZIP archive (.zip)"],
   ["docx", "Word / Google Doc (.docx / .doc)"],
   ["pptx", "Presentations / Slides (.pptx / .ppt)"],
   ["form", "Google Forms"],
@@ -96,6 +100,7 @@ const fileTypeOptions = [
   ["recording", "All recordings"],
   ["lab", "Practice Labs"],
   ["guide", "Guides & SOPs"],
+  ["project", "Real-world Projects"],
   ["private", "Instructor Only / Restricted"],
 ];
 
@@ -134,6 +139,10 @@ function matchesFileType(i, fileType) {
       return fmt.id === fileType;
     case "guide":
       return i.kind === "guide" || i.kind === "sop";
+    case "project":
+      return i.kind === "project";
+    case "zip":
+      return fmt.id === "zip";
     case "private":
       return i.kind === "private" || i.status === "restricted";
     default:
@@ -206,6 +215,7 @@ export default function AutomationPanel({ batches, onPublished }) {
     [filter, setFilter] = useState("pending"),
     [batch, setBatch] = useState("all"),
     [classDate, setClassDate] = useState("all"),
+    [classDay, setClassDay] = useState("all"),
     [fileType, setFileType] = useState("all"),
     [selectedIds, setSelectedIds] = useState([]),
     [bunchSafe, setBunchSafe] = useState(true),
@@ -229,7 +239,7 @@ export default function AutomationPanel({ batches, onPublished }) {
   }, []);
   useEffect(() => {
     setSelectedIds([]);
-  }, [batch, classDate, filter, fileType]);
+  }, [batch, classDate, classDay, filter, fileType]);
 
   async function action(fn, success) {
     setBusy(true);
@@ -286,6 +296,7 @@ export default function AutomationPanel({ batches, onPublished }) {
   const items = scopedItems.filter(
     (i) =>
       (classDate === "all" || i.class_date === classDate) &&
+      (classDay === "all" || String(i.topic_order) === classDay) &&
       (filter === "all" || i.status === filter) &&
       matchesFileType(i, fileType),
   );
@@ -416,6 +427,7 @@ export default function AutomationPanel({ batches, onPublished }) {
               onChange={(e) => {
                 setBatch(e.target.value);
                 setClassDate("all");
+                setClassDay("all");
               }}
               style={{
                 background: "#ffffffab",
@@ -580,6 +592,7 @@ export default function AutomationPanel({ batches, onPublished }) {
       ) : (
         <>
           <div className="inbox-filters">
+            <ClassroomDayFilter items={scopedItems} value={classDay} onChange={setClassDay} />
             <label>
               Class date
               <select

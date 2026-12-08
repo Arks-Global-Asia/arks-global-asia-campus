@@ -45,6 +45,16 @@ import {
   saveSource,
 } from "./automation.js";
 import { seed } from "./seed.js";
+import { projectAssetKind } from "../shared/classroom.js";
+
+// Expose the file format for link-only imports without exposing their Drive folder paths.
+const importedResourceMime = `CASE WHEN c.kind IN ('recording','project') THEN (
+  SELECT CASE
+    WHEN c.kind='project' AND LOWER(i.source_path) LIKE '%.zip' THEN 'application/zip'
+    WHEN c.kind='project' AND LOWER(i.source_path) LIKE '%.pdf' THEN 'application/pdf'
+    ELSE i.mime END
+  FROM import_items i WHERE i.content_id=c.id AND i.status='published' ORDER BY i.reviewed_at DESC LIMIT 1
+) END AS source_mime`;
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -387,7 +397,7 @@ async function handle(req, env) {
     const content = await rows(
       db,
       `SELECT c.*, f.name AS file_name, f.mime AS file_mime,
-        CASE WHEN c.kind='recording' THEN (SELECT i.mime FROM import_items i WHERE i.content_id=c.id AND i.status='published' ORDER BY i.reviewed_at DESC LIMIT 1) END AS source_mime
+        ${importedResourceMime}
         FROM content c LEFT JOIN files f ON f.id = c.file_id WHERE c.course_id=? AND (c.batch_id IS NULL OR c.batch_id=?) AND c.published=1 ORDER BY c.topic_order, c.created`,
       b.course_id,
       batch,
@@ -986,6 +996,8 @@ async function handle(req, env) {
         "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     } else if (/\.ppt$/i.test(f.name)) {
       contentType = "application/vnd.ms-powerpoint";
+    } else if (/\.zip$/i.test(f.name)) {
+      contentType = "application/zip";
     }
     if (isInline) {
       if (/\.pdf$/i.test(f.name)) {
@@ -1112,7 +1124,7 @@ async function adminApi(req, db, u, p, env) {
           db,
           `SELECT c.*, f.name AS file_name, f.mime AS file_mime,
             (SELECT MAX(NULLIF(i.class_date, '')) FROM import_items i WHERE i.content_id=c.id AND i.status='published') AS class_date,
-            CASE WHEN c.kind='recording' THEN (SELECT i.mime FROM import_items i WHERE i.content_id=c.id AND i.status='published' ORDER BY i.reviewed_at DESC LIMIT 1) END AS source_mime
+            ${importedResourceMime}
             FROM content c LEFT JOIN files f ON f.id = c.file_id ORDER BY c.created DESC LIMIT 5000`,
         );
       } else if (n === "submissions") {
@@ -1408,6 +1420,7 @@ async function adminApi(req, db, u, p, env) {
         "slides",
         "guide",
         "image",
+        "project",
         "sop",
         "test_link",
       ];
@@ -1429,6 +1442,12 @@ async function adminApi(req, db, u, p, env) {
       )
         fail(400, "Create a new resource to change its course or batch.");
       if (v.file_id !== old?.file_id) await checkFile(db, u, v.file_id);
+      if (v.kind === "project") {
+        const file = v.file_id && await one(db, "SELECT name,mime FROM files WHERE id=?", v.file_id);
+        const unchangedLink = !v.file_id && old?.kind === "project" && old.url && old.url === v.url;
+        if (!unchangedLink && !projectAssetKind(file || { url: v.url }))
+          fail(400, "Attach a project source code ZIP or a PDF guide or challenge.");
+      }
       const preview = v.kind === "slides" ? (v.preview_file_id ?? old?.preview_file_id ?? null) || null : null;
       if (preview && preview !== old?.preview_file_id) {
         await checkFile(db, u, preview);

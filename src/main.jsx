@@ -1,6 +1,8 @@
 import PushPreferences from "./PushPreferences.jsx";
 import { readApiResponse } from "./api-response.js";
 import ResourcePreview from "./ResourcePreview.jsx";
+import ClassroomDayFilter from "./ClassroomDayFilter.jsx";
+import { groupByClassDay, projectAssetKind } from "../shared/classroom.js";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { QuestionInput, MixedQuestionBuilder } from "./QuestionControls.jsx";
 import {
@@ -75,6 +77,7 @@ const icons = {
   live: Video,
   recording: Play,
   resources: Library,
+  projects: Box,
   lab: FlaskConical,
   tests: ClipboardCheck,
   progress: ChartNoAxesCombined,
@@ -95,6 +98,7 @@ const nav = [
   ["live", "Live sessions"],
   ["recording", "Recordings"],
   ["resources", "Learning library"],
+  ["projects", "Real-world projects"],
   ["lab", "Practice labs"],
   ["tests", "Assessments"],
   ["progress", "My progress"],
@@ -149,6 +153,7 @@ const kindName = {
   lab: "Practice lab",
   slides: "Presentation",
   guide: "Resource Creation Guide",
+  project: "Real-world project",
   image: "Image / Diagram",
   sop: "Bootcamp guide",
   test_link: "External assessment",
@@ -235,7 +240,9 @@ function App() {
   const [locatedPayment, setLocatedPayment] = useState(null);
   const [resourceSelection, setResourceSelection] = useState([]);
   const [resourceFilter, setResourceFilter] = useState("all");
+  const [resourceDays, setResourceDays] = useState({});
   const [contentBatchFilter, setContentBatchFilter] = useState("all");
+  const [contentDayFilter, setContentDayFilter] = useState("all");
   const [contentFormatFilter, setContentFormatFilter] = useState("all");
   const [contentStatusFilter, setContentStatusFilter] = useState("all");
   const [assessmentBatchFilter, setAssessmentBatchFilter] = useState("all");
@@ -330,7 +337,7 @@ function App() {
       } catch {}
       try {
         const stored = window.sessionStorage.getItem("arks-library-" + b.user.id);
-        setResourceFilter(["notes", "slides", "guide", "image"].includes(stored) ? stored : "all");
+        setResourceFilter(["notes", "slides", "guide", "image", "recording", "lab"].includes(stored) ? stored : "all");
       } catch {}
       setLoginRequired(false);
       if (firstLogin.current) {
@@ -864,6 +871,8 @@ function App() {
                 ? "Hands-on practice"
                 : c.kind === "image"
                   ? "View diagram"
+                  : c.kind === "project" && projectAssetKind(c) === "zip"
+                    ? "Get the source code"
                   : "Open resource"}{" "}
               <ArrowUpRight size={13} />
             </span>
@@ -1319,10 +1328,13 @@ function App() {
 
   function Resources({ kind }) {
     const filter = kind ? "all" : resourceFilter;
-    const kinds = kind ? [kind] : ["notes", "slides", "guide", "image"];
-    const items = data.content.filter(
+    const kinds = kind ? [kind] : ["notes", "slides", "guide", "image", "recording", "lab"];
+    const dayKey = batch.id + "/" + (kind || "library");
+    const dayFilter = resourceDays[dayKey] || "all";
+    const resources = data.content.filter((c) => kinds.includes(c.kind));
+    const items = resources.filter(
       (c) =>
-        kinds.includes(c.kind) &&
+        (dayFilter === "all" || String(c.topic_order) === dayFilter) &&
         (filter === "all" || c.kind === filter) &&
         (!search ||
           (c.title + " " + c.topic + " " + c.body)
@@ -1337,17 +1349,23 @@ function App() {
               ? "Your classroom, on replay"
               : kind === "lab"
                 ? "Learn by doing"
-                : "A library for your next breakthrough"
+                : kind === "project"
+                  ? "Real-world projects"
+                  : "Learning library"
           }
           subtitle={
             kind === "lab"
               ? "Turn concepts into practical skills. Submit your work and get feedback."
               : kind === "recording"
                 ? "Revisit a concept, catch up on a class, or learn at your own pace."
-                : "Class notes, presentations, resource creation guides and architecture diagrams."
+                : kind === "project"
+                  ? "Find your source code ZIP and project setup guide or challenge PDF by class day."
+                  : "Find notes, slides, diagrams, recordings and labs together by class day."
           }
         />
         <div className="filter-bar">
+          <ClassroomDayFilter items={resources} value={dayFilter}
+            onChange={(value) => setResourceDays((days) => ({ ...days, [dayKey]: value }))} />
           {!kind &&
             ["all", ...kinds].map((k) => (
               <button
@@ -1366,13 +1384,14 @@ function App() {
             {items.length} {items.length === 1 ? "resource" : "resources"}
           </span>
         </div>
-        {items.length ? (
-          <div className="resource-grid">
-            {items.map((c) => (
-              <ResourceCard key={c.id} c={c} />
-            ))}
-          </div>
-        ) : (
+        {items.length ? groupByClassDay(items).map(([day, resources]) => (
+          <section className="resource-day" key={day} aria-labelledby={`resource-day-${day}`}>
+            <h2 id={`resource-day-${day}`}>Day {day}</h2>
+            <div className="resource-grid">
+              {resources.map((c) => <ResourceCard key={c.id} c={c} />)}
+            </div>
+          </section>
+        )) : (
           <Empty
             title={
               kind === "recording"
@@ -1719,6 +1738,8 @@ function App() {
         return <Overview />;
       case "resources":
         return <Resources />;
+      case "projects":
+        return <Resources kind="project" />;
       case "recording":
         return <Resources kind="recording" />;
       case "lab":
@@ -3318,6 +3339,7 @@ function App() {
                       value={contentBatchFilter}
                       onChange={(e) => {
                         setContentBatchFilter(e.target.value);
+                        setContentDayFilter("all");
                         setResourceSelection([]);
                       }}
                     >
@@ -3332,6 +3354,12 @@ function App() {
                       ))}
                     </select>
                   </label>
+                  <ClassroomDayFilter items={a.content.filter((item) =>
+                    contentBatchFilter === "all" || (contentBatchFilter === "course_wide" ? !item.batch_id : item.batch_id === contentBatchFilter)
+                  )} value={contentDayFilter} onChange={(value) => {
+                    setContentDayFilter(value);
+                    setResourceSelection([]);
+                  }} />
                   <label className="row gap">
                     <span>Format / Type</span>
                     <select
@@ -3344,6 +3372,8 @@ function App() {
                     >
                       <option value="all">All formats &amp; types</option>
                       <option value="pdf">PDF</option>
+                      <option value="zip">ZIP archive</option>
+                      <option value="project">Real-world project</option>
                       <option value="docx">DOCX / Google Doc</option>
                       <option value="pptx">PPTX / Google Slides</option>
                       <option value="form">Google Form</option>
@@ -3564,6 +3594,7 @@ function App() {
                         ? a.payments.filter((p) => a.enrollments.some((e) => e.id === p.enrollment_id && e.batch_id === paymentBatch))
                         : adminTab === "content"
                           ? (a.content || []).filter((item) => {
+                              if (contentDayFilter !== "all" && String(item.topic_order) !== contentDayFilter) return false;
                               if (
                                 contentBatchFilter === "course_wide" &&
                                 item.batch_id
@@ -3587,7 +3618,9 @@ function App() {
                                 return false;
                               if (contentFormatFilter !== "all") {
                                 const fmt = detectResourceFormat(item);
-                                if (contentFormatFilter === "guide") {
+                                if (contentFormatFilter === "project") {
+                                  if (item.kind !== "project") return false;
+                                } else if (contentFormatFilter === "guide") {
                                   if (
                                     item.kind !== "guide" &&
                                     item.kind !== "sop"
@@ -3933,7 +3966,7 @@ function App() {
                                   </div>
                                 </td>
                                 <td>
-                                  {v.topic_order}. {v.topic}
+                                  Day {v.topic_order} · {v.topic}
                                 </td>
                                 <td>
                                   {v.batch_id
@@ -6332,6 +6365,7 @@ function ResourceDetail({
   const downloadHref = c.file_id ? "/api/files/" + c.file_id : "";
 
   const fmt = detectResourceFormat(c);
+  const projectFile = c.kind === "project" && projectAssetKind(c);
 
   return (
     <>
@@ -6339,7 +6373,7 @@ function ResourceDetail({
         <Badge tone="blue">{kindName[c.kind] || c.kind}</Badge>
         <Badge tone={fmt.tone}>{fmt.label}</Badge>
         <span className="muted">
-          Topic {c.topic_order} · {c.topic}
+          Day {c.topic_order} · {c.topic}
         </span>
       </div>
       {isImageFile && (
@@ -6364,6 +6398,10 @@ function ResourceDetail({
               ? "Join live session"
               : isRecording
                 ? "Watch recording"
+                : projectFile === "zip"
+                  ? "Open source code ZIP"
+                  : projectFile === "pdf"
+                    ? "Open project PDF"
                 : isPptFile || c.kind === "slides"
                   ? "Open & Read Presentation Online"
                   : "Open resource"}{" "}
@@ -6431,7 +6469,7 @@ function ResourceDetail({
           !isTextFile &&
           !isPptFile && (
             <a className="button secondary" href={downloadHref}>
-              <Download size={16} /> Download attachment
+              <Download size={16} /> {projectFile === "zip" ? "Download source code ZIP" : "Download attachment"}
             </a>
           )}
         {["notes", "slides", "recording", "guide", "image"].includes(
@@ -7517,7 +7555,7 @@ function Editor({ entity, item, data, user, save }) {
           )}
           <div className="form-grid">
             {field("topic", "Topic name")}
-            {field("topic_order", "Topic number", "number")}
+            {field("topic_order", "Class day / topic number", "number")}
           </div>
           {field(
             "body",
@@ -7548,7 +7586,13 @@ function Editor({ entity, item, data, user, save }) {
               {field("duration", "Duration (minutes)", "number")}
             </div>
           )}
-          <FileUpload onUploaded={(id) => setV((current) => ({ ...current, file_id: id }))} />
+          {v.kind === "project" && (
+            <small>Upload the source ZIP and guide or challenge PDF as separate resources with the same class day.</small>
+          )}
+          <FileUpload
+            accept={v.kind === "project" ? ".zip,.pdf,application/zip,application/pdf" : undefined}
+            onUploaded={(id) => setV((current) => ({ ...current, file_id: id }))}
+          />
           {v.kind === "slides" && <div className="panel">
             <h4>PDF slide preview</h4>
             <p className="help-note">Attach a PDF export to show the full slide layout in the campus. Students can still download the PowerPoint file.</p>

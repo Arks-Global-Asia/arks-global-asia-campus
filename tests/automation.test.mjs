@@ -168,6 +168,42 @@ test("Drive paths preserve original filenames and an unchanged re-scan fills leg
   assert.equal(published.source_path, undefined);
 });
 
+test("day folders keep project ZIP and PDF drafts together without publishing instructor files", async () => {
+  const { call, source } = await setup();
+  const { run_id } = (await call("automation/claim", { source_id: source })).data;
+  const folder = "batch/Day 16 - Docker and assessment/Real-world Projects/Container build";
+  const material = (key, name, source_path, mime) => item({
+    drive_file_id: key, name, source_path, mime,
+    url: `https://drive.google.com/file/d/${key}/view`,
+  });
+  const zip = material("project_source_123", "starter.zip", "batch/Day 07/Notes", "application/octet-stream");
+  const first = (await call("automation/ingest", { run_id, items: [zip] })).data.items[0];
+  const result = await call("automation/ingest", {
+    run_id, items: [
+      { ...zip, source_path: folder },
+      material("project_guide_123", "assessment-challenge.pdf", folder, "application/pdf"),
+      material("project_key_1234", "Solutions.pdf", folder, "application/pdf"),
+      material("day_notes_123456", "Overview.pdf", "batch/Day 16 - Docker and assessment/Notes", "application/pdf"),
+    ],
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.items[0].id, first.id);
+  assert.equal(result.data.items[0].kind, "project");
+  const { data: state } = await call("admin/automation/state", null, owner);
+  const drafts = result.data.items.map(({ id }) => state.items.find((row) => row.id === id));
+  assert.deepEqual(drafts.map(({ kind, topic_order }) => [kind, topic_order]),
+    [["project", 16], ["project", 16], ["private", 16], ["notes", 16]]);
+  const campus = async () => (await call("campus?batch=sandbox", null, owner)).data.content;
+  assert.equal((await campus()).filter((row) => row.kind === "project").length, 0);
+  const approval = await call("admin/automation/approve-batch", {
+    item_ids: drafts.map(({ id }) => id), confirmed_student_safe: true,
+  }, owner);
+  assert.equal(approval.data.approved_count, 3);
+  const published = (await campus()).filter((row) => row.kind === "project");
+  assert.deepEqual(published.map(detectResourceFormat).map(({ id }) => id).sort(), ["pdf", "zip"]);
+  assert.ok(published.every((row) => row.topic_order === 16 && row.source_path === undefined));
+});
+
 test("answer keys, results and out-of-folder files cannot leak through approval", async () => {
   assert.equal(
     classifyMaterial(

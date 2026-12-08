@@ -1181,6 +1181,36 @@ async function adminApi(req, db, u, p, env) {
   if (req.method !== "POST") fail(405, "Method not allowed.");
   const d = await req.json();
   const action = p.split("/").pop();
+  if (action === "create-project") {
+    const batch = await member(db, u, required(d.batch_id, "Batch", 100));
+    const title = required(d.title, "Project title", 160);
+    const day = integer(d.topic_order, "class day", 1, 100);
+    const projectId = required(d.request_id, "Project request ID", 36);
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(projectId))
+      fail(400, "Invalid project request ID.");
+    const files = [
+      { fileId: d.source_file_id, type: "zip", label: "Source code ZIP" },
+      { fileId: d.guide_file_id, type: "pdf", label: "Guide or challenge PDF" },
+    ];
+    for (const { fileId, type, label } of files) {
+      const file = fileId && await one(db, "SELECT name,mime FROM files WHERE id=? AND owner_id=?", fileId, u.id);
+      if (!file || projectAssetKind(file) !== type) fail(400, `Upload a valid ${label} for this project.`);
+    }
+    const published = d.published === true ? 1 : 0;
+    const created = now();
+    const results = await db.batch([
+      ...files.map(({ fileId, type, label }) =>
+        db.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,file_id,published,created)
+          VALUES (?,?,?,'project',?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+          .bind(`${projectId}-${type}`, batch.course_id, batch.id, `${title} · ${label}`, title, day,
+            String(d.body || "").slice(0, 30000), fileId, published, created),
+      ),
+      db.prepare("INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(projectId, u.id, "save:project", projectId, created),
+    ]);
+    if (published && results[0]?.meta?.changes) await notifyCampus(env, { batchId: batch.id });
+    return json({ id: projectId, published });
+  }
   if (action === "publish-test") {
     const test = await one(
       db,

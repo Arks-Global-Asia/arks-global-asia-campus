@@ -1006,18 +1006,65 @@ main {
   font-size: 10px;
   line-height: 1.8;
 }
-.resource-day + .resource-day {
-  margin-top: 1.75rem;
+.day-folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 14px;
 }
 
-.resource-day > h2 {
-  margin: 0 0 .75rem;
+.day-folder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  min-height: 76px;
+  border: 1px solid #d7e5ee;
+  border-radius: 12px;
+  background: #f8fbfd;
+  color: #154b66;
+  text-align: left;
+}
+
+.day-folder:hover,
+.day-folder:focus-visible {
+  background: #eaf4fa;
+  border-color: #74a7c0;
+}
+
+.day-folder span {
+  flex: 1;
+}
+
+.day-folder strong,
+.day-folder small {
+  display: block;
+}
+
+.day-folder small {
+  margin-top: 3px;
+  color: #526a7d;
+}
+
+.resource-day-heading {
+  margin-bottom: 14px;
+}
+
+.resource-day-heading h2 {
+  margin: 0;
 }
 
 .class-day-filter {
   display: inline-flex;
   align-items: center;
   gap: .5rem;
+}
+
+.class-day-filter select {
+  padding: 7px 9px;
+  border: 1px solid #d7e5ee;
+  border-radius: 8px;
+  background: white;
+  color: inherit;
 }
 
 .resource-grid {

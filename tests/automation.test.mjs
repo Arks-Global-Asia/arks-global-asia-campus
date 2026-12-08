@@ -204,6 +204,31 @@ test("day folders keep project ZIP and PDF drafts together without publishing in
   assert.ok(published.every((row) => row.topic_order === 16 && row.source_path === undefined));
 });
 
+test("staff can publish a project ZIP and PDF together for one batch and day", async () => {
+  const { env, call } = await setup();
+  for (const [file, name, mime] of [
+    ["zip-project-123", "starter.zip", "application/zip"],
+    ["pdf-project-123", "guide.pdf", "application/pdf"],
+  ]) {
+    await env.DB.prepare("INSERT INTO files (id,owner_id,name,mime,size,created) VALUES (?,?,?,?,?,?)")
+      .bind(file, owner.id, name, mime, 1, new Date().toISOString()).run();
+  }
+  const project = {
+    batch_id: "sandbox", title: "Docker project", topic_order: 16, published: true,
+    source_file_id: "zip-project-123", guide_file_id: "pdf-project-123",
+    request_id: crypto.randomUUID(),
+  };
+  assert.equal((await call("admin/create-project", { ...project, guide_file_id: project.source_file_id }, owner)).status, 400);
+  assert.equal((await call("admin/create-project", project, { id: "student", email: "student@example.test" })).status, 403);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await call("admin/create-project", project, owner)).status, 200);
+  }
+  const { data } = await call("campus?batch=sandbox", null, owner);
+  const assets = data.content.filter((row) => row.kind === "project");
+  assert.deepEqual(assets.map(({ file_id }) => file_id).sort(), [project.guide_file_id, project.source_file_id]);
+  assert.ok(assets.every((row) => row.topic_order === 16 && row.batch_id === "sandbox"));
+});
+
 test("answer keys, results and out-of-folder files cannot leak through approval", async () => {
   assert.equal(
     classifyMaterial(

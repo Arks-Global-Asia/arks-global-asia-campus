@@ -600,6 +600,15 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     assert.match(document.body.textContent, /Audio · M4A/);
     assert.doesNotMatch(document.body.textContent, /Video · MP4/);
 
+    await settle(() => button("Real-world projects").click());
+    assert.match(document.body.textContent, /Docker starter code/);
+    assert.doesNotMatch(document.body.textContent, /K8s Architecture Diagram/);
+    await settle(() => button("Add project").click());
+    assert.ok(document.querySelector('[aria-label="Source code ZIP"]'));
+    assert.ok(document.querySelector('[aria-label="Setup guide or challenge PDF"]'));
+    assert.equal(button("Save project").disabled, true);
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
+
     // Switch to Student View -> Learning library -> verify Inline Image & PDF readers
     await settle(() => button("Switch to student view").click());
     const skip2 = button("Skip");
@@ -607,15 +616,11 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     const studentTab = (label) => [...document.querySelectorAll("nav button")]
       .find((item) => item.textContent.includes(label));
     await settle(() => studentTab("Real-world projects").click());
-    const projectDay = document.querySelector(".resource-day");
-    assert.equal(projectDay.querySelector("h2").textContent, "Day 2");
-    assert.match(projectDay.textContent, /Docker starter code/);
-    assert.match(projectDay.textContent, /Docker setup challenge/);
-    await settle(() => {
-      const day = document.querySelector(".class-day-filter select");
-      day.value = "2";
-      day.dispatchEvent(new window.Event("change", { bubbles: true }));
-    });
+    assert.equal(document.querySelectorAll(".resource-card").length, 0);
+    assert.ok(document.querySelector('[aria-label="Open Day 3 folder"]'));
+    await settle(() => document.querySelector('[aria-label="Open Day 2 folder"]').click());
+    assert.match(document.querySelector('[aria-label="Day 2 resources"]').textContent, /Docker starter code/);
+    assert.match(document.querySelector('[aria-label="Day 2 resources"]').textContent, /Docker setup challenge/);
     assert.doesNotMatch(document.body.textContent, /Next day project/);
     const zipCard = [...document.querySelectorAll(".resource-card")]
       .find((card) => card.textContent.includes("Docker starter code"));
@@ -633,8 +638,9 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
         .find((b) => b.textContent.includes("Learning library"))
         .click(),
     );
-    const lesson = [...document.querySelectorAll(".resource-day")]
-      .find((group) => group.querySelector("h2").textContent === "Day 2");
+    assert.equal(document.querySelectorAll(".resource-card").length, 0);
+    await settle(() => document.querySelector('[aria-label="Open Day 2 folder"]').click());
+    const lesson = document.querySelector('[aria-label="Day 2 resources"]');
     assert.match(lesson.textContent, /K8s Architecture Diagram/);
     assert.match(lesson.textContent, /Docker Deep Dive PDF/);
 
@@ -667,6 +673,9 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     assert.equal(document.querySelector("iframe.inline-preview-frame"), null);
     assert.match(document.body.textContent, /Open PDF in New Tab/);
     assert.match(document.body.textContent, /Download PDF/);
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
+    await settle(() => button("← Back to day folders").click());
+    assert.equal(document.querySelectorAll(".resource-card").length, 0);
   } finally {
     globalThis.fetch = originalFetch;
     dom.window.close();

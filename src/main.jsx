@@ -67,6 +67,7 @@ import {
   Terminal,
   GitBranch,
   Box,
+  Folder,
   Cloud,
   CheckCircle2,
 } from "lucide-react";
@@ -130,7 +131,7 @@ const ADMIN_WORKSPACES = [
     id: "classroom",
     label: "Classroom & Content",
     defaultTab: "automation",
-    tabs: ["automation", "content", "schedule"],
+    tabs: ["automation", "content", "projects", "schedule"],
   },
   {
     id: "assessments",
@@ -503,6 +504,14 @@ function App() {
   }
 
   function applyLocation(location) {
+    if (location.adminTab !== adminTab) {
+      setResourceSelection([]);
+      if (location.adminTab === "projects" || adminTab === "projects") {
+        setContentDayFilter("all");
+        setContentFormatFilter("all");
+        setContentStatusFilter("all");
+      }
+    }
     setPage(location.page);
     setAdminMode(location.adminMode);
     setAdminTab(location.adminTab);
@@ -1331,6 +1340,7 @@ function App() {
     const kinds = kind ? [kind] : ["notes", "slides", "guide", "image", "recording", "lab"];
     const dayKey = batch.id + "/" + (kind || "library");
     const dayFilter = resourceDays[dayKey] || "all";
+    const selectDay = (value) => setResourceDays((days) => ({ ...days, [dayKey]: value }));
     const resources = data.content.filter((c) => kinds.includes(c.kind));
     const items = resources.filter(
       (c) =>
@@ -1360,12 +1370,11 @@ function App() {
                 ? "Revisit a concept, catch up on a class, or learn at your own pace."
                 : kind === "project"
                   ? "Find your source code ZIP and project setup guide or challenge PDF by class day."
-                  : "Find notes, slides, diagrams, recordings and labs together by class day."
+                  : "Open a day folder to find its notes, slides, diagrams, recordings and labs."
           }
         />
         <div className="filter-bar">
-          <ClassroomDayFilter items={resources} value={dayFilter}
-            onChange={(value) => setResourceDays((days) => ({ ...days, [dayKey]: value }))} />
+          <ClassroomDayFilter items={resources} value={dayFilter} onChange={selectDay} />
           {!kind &&
             ["all", ...kinds].map((k) => (
               <button
@@ -1384,14 +1393,30 @@ function App() {
             {items.length} {items.length === 1 ? "resource" : "resources"}
           </span>
         </div>
-        {items.length ? groupByClassDay(items).map(([day, resources]) => (
-          <section className="resource-day" key={day} aria-labelledby={`resource-day-${day}`}>
-            <h2 id={`resource-day-${day}`}>Day {day}</h2>
-            <div className="resource-grid">
-              {resources.map((c) => <ResourceCard key={c.id} c={c} />)}
-            </div>
+        {dayFilter !== "all" && (
+          <div className="resource-day-heading row between wrap gap">
+            <h2>Day {dayFilter}</h2>
+            <Button secondary onClick={() => selectDay("all")}>← Back to day folders</Button>
+          </div>
+        )}
+        {items.length ? dayFilter === "all" ? (
+          <div className="day-folder-grid">
+            {groupByClassDay(items).map(([day, entries]) => (
+              <button key={day} type="button" className="day-folder"
+                aria-label={`Open Day ${day} folder`} onClick={() => selectDay(String(day))}>
+                <Folder size={27} aria-hidden="true" />
+                <span><strong>Day {day}</strong>
+                  <small>{entries.length} {entries.length === 1 ? "resource" : "resources"}</small>
+                </span>
+                <ChevronRight size={18} aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <section className="resource-grid" aria-label={`Day ${dayFilter} resources`}>
+            {items.map((c) => <ResourceCard key={c.id} c={c} />)}
           </section>
-        )) : (
+        ) : (
           <Empty
             title={
               kind === "recording"
@@ -1872,6 +1897,8 @@ function App() {
       );
     const a = adminData;
     const isHeadAdmin = boot.user.role === "admin";
+    const projectTab = adminTab === "projects";
+    const resourceTab = adminTab === "content" || projectTab;
     const allTabs = [
       ["overview", "Overview"],
       ["students", "Students"],
@@ -1882,6 +1909,7 @@ function App() {
       ["settings", "Batch experience"],
       ["automation", "Drive Sync & Inbox"],
       ["content", "Published Library"],
+      ["projects", "Real-world projects"],
       ["schedule", "Live Sessions & Recordings"],
       ["engine", "AI Studio & 9 AM Schedule"],
       ["tests", "Assessments"],
@@ -1899,6 +1927,7 @@ function App() {
       batches: "Batches / Groups",
       invitations: "Welcome your next cohort",
       content: "Your teaching toolkit",
+      projects: "Real-world projects",
       tests: "Build meaningful assessments",
       retries: "Full-Screen Disruption & Retry Requests",
       submissions: "Help every student grow",
@@ -2287,7 +2316,7 @@ function App() {
       <>
         <AdminSubNav />
         <AssessmentBatchFilterBar />
-        {adminTab === "content" && resourceSelection.length > 0 && <div className="row gap spaced"><Button secondary disabled={busy} onClick={async () => {
+        {resourceTab && resourceSelection.length > 0 && <div className="row gap spaced"><Button secondary disabled={busy} onClick={async () => {
           if (await act(() => api("admin/unpublish-content", { ids: resourceSelection }), "Selected resources unpublished.")) setResourceSelection([]);
         }}>Unpublish selected ({resourceSelection.length})</Button><button className="text-btn" onClick={() => setResourceSelection([])}>Clear selection</button></div>}
         <PageHeading
@@ -2299,10 +2328,16 @@ function App() {
           subtitle={
             adminTab === "overview"
               ? isHeadAdmin ? "Your students, classes, Drive Sync Up and 9:00 AM IST assessments — thoughtfully connected." : "Manage your batches, release class materials, generate assessments, and review student work."
-              : "Manage your campus with changes saved across devices."
+              : projectTab
+                ? "Add a source code ZIP and a setup guide or challenge PDF for a batch and class day."
+                : "Manage your campus with changes saved across devices."
           }
           action={
-            create ? (
+            projectTab ? (
+              <Button onClick={() => setModal({ type: "project_upload" })}>
+                <Plus size={16} /> Add project
+              </Button>
+            ) : create ? (
               <Button onClick={() => edit(adminTab, null)}>
                 <Plus size={16} />
                 {adminTab === "invitations"
@@ -3326,7 +3361,7 @@ function App() {
                 </small>
               </div>
             )}
-            {adminTab === "content" && (
+            {resourceTab && (
               <div
                 className="row between wrap gap"
                 style={{ padding: "12px 16px 8px" }}
@@ -3355,7 +3390,8 @@ function App() {
                     </select>
                   </label>
                   <ClassroomDayFilter items={a.content.filter((item) =>
-                    contentBatchFilter === "all" || (contentBatchFilter === "course_wide" ? !item.batch_id : item.batch_id === contentBatchFilter)
+                    (!projectTab || item.kind === "project") &&
+                    (contentBatchFilter === "all" || (contentBatchFilter === "course_wide" ? !item.batch_id : item.batch_id === contentBatchFilter))
                   )} value={contentDayFilter} onChange={(value) => {
                     setContentDayFilter(value);
                     setResourceSelection([]);
@@ -3592,8 +3628,9 @@ function App() {
                         )
                       : adminTab === "payments" && paymentBatch !== "all"
                         ? a.payments.filter((p) => a.enrollments.some((e) => e.id === p.enrollment_id && e.batch_id === paymentBatch))
-                        : adminTab === "content"
+                        : resourceTab
                           ? (a.content || []).filter((item) => {
+                              if (projectTab && item.kind !== "project") return false;
                               if (contentDayFilter !== "all" && String(item.topic_order) !== contentDayFilter) return false;
                               if (
                                 contentBatchFilter === "course_wide" &&
@@ -3710,7 +3747,7 @@ function App() {
                               ]
                             : adminTab === "invitations"
                               ? ["Email", "Batch", "Role", "Agreed fee", ""]
-                              : adminTab === "content"
+                              : resourceTab
                                 ? [
                                     "Resource",
                                     "Type & Format",
@@ -3931,7 +3968,7 @@ function App() {
                               </div>
                             </td>
                           </>
-                        ) : adminTab === "content" ? (
+                        ) : resourceTab ? (
                           (() => {
                             const fmt = detectResourceFormat(v);
                             return (
@@ -4912,6 +4949,7 @@ function App() {
                             profile: "Your campus profile",
                             result: "A little feedback goes a long way",
                             payment: "Record a payment",
+                            project_upload: "Add real-world project",
                             payment_lookup: "Find recorded payment",
                             install_app: "Install the campus app",
                             review: "Review lab submission",
@@ -5123,6 +5161,22 @@ function App() {
             />
           ) : modal.type === "performance" ? (
             <Performance result={modal.result} back={() => viewResult(modal.result.id)} open={(resource) => setModal({ type: "resource", item: resource, previous: modal })} />
+          ) : modal.type === "project_upload" ? (
+            <ProjectUpload
+              batches={adminData.batches.filter((entry) => entry.course_id !== "unassigned")}
+              selectedBatch={contentBatchFilter !== "all" && contentBatchFilter !== "course_wide" ? contentBatchFilter : batch?.id}
+              selectedDay={contentDayFilter}
+              busy={busy}
+              save={async (values) => {
+                if (await act(() => api("admin/create-project", values), values.published ? "Project published." : "Project saved as draft.")) {
+                  setContentBatchFilter(values.batch_id);
+                  setContentDayFilter(String(values.topic_order));
+                  setContentFormatFilter("all");
+                  setContentStatusFilter("all");
+                  setModal(null);
+                }
+              }}
+            />
           ) : modal.type === "editor" ? (
             <Editor
               entity={modal.entity}
@@ -6273,7 +6327,56 @@ function ProfileForm({ user, save, onboarding, onLogout }) {
   );
 }
 
-function FileUpload({ accept, onUploaded, onUploadedMeta }) {
+function ProjectUpload({ batches, selectedBatch, selectedDay, busy, save }) {
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [sourceId, setSourceId] = useState(null);
+  const [guideId, setGuideId] = useState(null);
+  if (!batches.length) return <p>Add a teaching batch before uploading a project.</p>;
+
+  return (
+    <form className="form" onSubmit={(event) => {
+      event.preventDefault();
+      if (!sourceId || !guideId || busy) return;
+      const fields = new FormData(event.currentTarget);
+      save({
+        request_id: requestId,
+        batch_id: fields.get("batch_id"),
+        title: fields.get("title"),
+        topic_order: fields.get("topic_order"),
+        source_file_id: sourceId,
+        guide_file_id: guideId,
+        published: fields.get("visibility") === "publish",
+      });
+    }}>
+      <label>Project title<input name="title" required maxLength={160} /></label>
+      <div className="form-grid">
+        <label>Batch
+          <select name="batch_id" defaultValue={batches.some((entry) => entry.id === selectedBatch) ? selectedBatch : ""} required>
+            <option value="" disabled>Select a batch</option>
+            {batches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+          </select>
+        </label>
+        <label>Class day
+          <input name="topic_order" type="number" min="1" max="100"
+            defaultValue={selectedDay === "all" ? "" : selectedDay} required />
+        </label>
+      </div>
+      <div className="form-grid">
+        <FileUpload label="Source code ZIP" accept=".zip,application/zip" onUploaded={setSourceId} />
+        <FileUpload label="Setup guide or challenge PDF" accept=".pdf,application/pdf" onUploaded={setGuideId} />
+      </div>
+      <label>Visibility
+        <select name="visibility" defaultValue="draft">
+          <option value="draft">Save as draft</option>
+          <option value="publish">Publish to this batch</option>
+        </select>
+      </label>
+      <Button disabled={busy || !sourceId || !guideId}>Save project</Button>
+    </form>
+  );
+}
+
+function FileUpload({ accept, label, onUploaded, onUploadedMeta }) {
   const [name, setName] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -6281,10 +6384,10 @@ function FileUpload({ accept, onUploaded, onUploadedMeta }) {
     <div>
       <label className="upload-zone">
         <Upload size={22} />
-        <strong>{busy ? "Uploading…" : name || "Add a file"}</strong>
-        <span>PDF, images, YAML/scripts, text, ZIP, Office · Up to 20 MB</span>
+        <strong>{busy ? "Uploading…" : name || label || "Add a file"}</strong>
+        <span>{label ? "Up to 20 MB" : "PDF, images, YAML/scripts, text, ZIP, Office · Up to 20 MB"}</span>
         <input
-          aria-label="Upload file"
+          aria-label={label || "Upload file"}
           disabled={busy}
           type="file"
           accept={
@@ -6294,6 +6397,7 @@ function FileUpload({ accept, onUploaded, onUploadedMeta }) {
           onChange={async (e) => {
             const f = e.target.files[0];
             if (!f) return;
+            if (label && onUploaded) onUploaded(null);
             setBusy(true);
             setError("");
             try {

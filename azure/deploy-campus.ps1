@@ -14,8 +14,10 @@ $site = az staticwebapp show @target --query '{hostname:defaultHostname,domains:
 if ($LASTEXITCODE -ne 0 -or $site.hostname -ne $azureHost -or $domain -notin $site.domains) {
     throw 'Could not verify the production Static Web App and its custom domain.'
 }
-$workerHost = az functionapp show @workerTarget --query defaultHostName -o tsv
-if ($LASTEXITCODE -ne 0 -or $workerHost -ne 'arks-drive-d649a759ed-mig.azurewebsites.net') {
+$workerResource = "/subscriptions/$subscription/resourceGroups/rg-arks-drive-automation/providers/Microsoft.Web/sites/arks-drive-d649a759ed-mig"
+$worker = az rest --method get --url "https://management.azure.com${workerResource}?api-version=2025-05-01" --only-show-errors --query '{kind:kind,hostname:properties.defaultHostName}' -o json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $worker.kind -notlike 'functionapp*' -or
+    $worker.hostname -ne 'arks-drive-d649a759ed-mig.azurewebsites.net') {
     throw 'Could not verify the production assessment worker.'
 }
 

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { api } from "../server/api.js";
 import { database, memoryBucket } from "../scripts/database.mjs";
 import { classifyMaterial, folderInput } from "../server/automation.js";
+import { detectResourceFormat } from "../shared/formats.js";
 const token = "test-only-worker-token",
   root = "folder_123456789",
   owner = { id: "owner", email: "owner@arks.test" };
@@ -133,6 +134,40 @@ test("imports deduplicate and stay hidden until explicit admin approval", async 
     404,
   );
 });
+test("Drive paths preserve original filenames and an unchanged re-scan fills legacy metadata", async () => {
+  const { env, call, source } = await setup();
+  const { run_id } = (await call("automation/claim", { source_id: source })).data;
+  await call("automation/resolve", { run_id, folder_id: root, folder_name: "DevOps batch" });
+  const media = [
+    item({ name: "Day 15 Docker.m4a", mime: "audio/mp4", source_path: "batch/Recordings/Audio" }),
+    item({ drive_file_id: "file_video_12345", name: "Day 15 Docker.mp4", mime: "video/mp4",
+      url: "https://drive.google.com/file/d/file_video_12345/view", source_path: "batch/Recordings/Video" }),
+  ];
+  const ingest = () => call("automation/ingest", { run_id, items: media });
+  const first = await ingest();
+  assert.equal(first.status, 200);
+  const audioId = first.data.items[0].id;
+  await env.DB.prepare("UPDATE import_items SET title='Reviewed title',source_path='batch/Recordings/Audio' WHERE id=?").bind(audioId).run();
+  assert.equal((await ingest()).data.items[0].id, audioId);
+  const { data } = await call("admin/automation/state", null, owner);
+  const audio = data.items.find((row) => row.id === audioId);
+  const video = data.items.find((row) => row.id === first.data.items[1].id);
+  assert.equal(audio.title, "Reviewed title");
+  assert.equal(audio.source_path, "/DevOps batch/Recordings/Audio/Day 15 Docker.m4a");
+  assert.equal(video.source_path, "/DevOps batch/Recordings/Video/Day 15 Docker.mp4");
+  assert.equal(audio.source_folder_id, root);
+  assert.equal(detectResourceFormat(audio).label, "Audio · M4A");
+  assert.equal(detectResourceFormat(video).label, "Video · MP4");
+  assert.equal(detectResourceFormat({ kind: "recording" }).label, "Recording · Format unknown");
+  assert.equal(detectResourceFormat({ kind: "recording", mime: "audio/webm", name: "sample.webm" }).id, "audio");
+  assert.equal(classifyMaterial("voice.wav", "batch/materials", "application/octet-stream"), "recording");
+  assert.equal((await call("admin/automation/review", { id: audioId, action: "approve", confirmed_student_safe: true }, owner)).status, 200);
+  const campus = await call("campus?batch=sandbox", null, owner);
+  const published = campus.data.content.find((row) => row.title === "Reviewed title");
+  assert.equal(detectResourceFormat(published).label, "Audio · M4A");
+  assert.equal(published.source_path, undefined);
+});
+
 test("answer keys, results and out-of-folder files cannot leak through approval", async () => {
   assert.equal(
     classifyMaterial(

@@ -4,10 +4,19 @@ import { sanitizeStudentFolderName } from "../shared/formats.js";
 import {
   hasDirectDeepSeek,
   dispatchDirectEngineJob,
+  DIRECT_GENERATION_LEASE,
+  deepSeekModelOptions,
+  acceptGenerationBatch,
+  generationEvent,
+  generationExhausted,
+  questionPromptKey,
+  weeklyQuestionHistory,
+  assessmentDraftReview,
+  applyAssessmentDraftReview,
+  runDirectEngineJob,
 } from "./deepseek.js";
 import { checklistRoadmap, wordBodyText } from "./sop.js";
 import {
-  QUESTION_TYPES,
   validQuestion,
   normalizeQuestions,
   written,
@@ -20,6 +29,7 @@ import {
   rows,
   run,
   uid,
+  hash,
   now,
   fail,
   json,
@@ -34,27 +44,7 @@ import {
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-
-export const ELIGIBLE_LEARNING_KINDS = [
-  "notes",
-  "slides",
-  "guide",
-  "recording",
-  "lab",
-  "image",
-];
-
-export const COMPREHENSIVE_QUESTION_TYPES = [
-  "mcq",
-  "multi_select",
-  "true_false",
-  "fill_blank",
-  "short_answer",
-  "scenario",
-  "code",
-  "matching",
-  "ordering",
-];
+import { INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 
 const VERIFIED_DOC_FALLBACKS = [
   { match: /k8s|kubernetes|kubectl|pod|deployment|helm/i, url: "https://kubernetes.io/docs/home/", title: "Kubernetes Official Documentation" },
@@ -89,7 +79,7 @@ export function calculateAssessmentSpec(resources = [], kind = "daily") {
   return {
     count,
     duration,
-    question_types: [...COMPREHENSIVE_QUESTION_TYPES],
+    question_types: [...INTERVIEW_QUESTION_TYPES],
   };
 }
 
@@ -256,6 +246,35 @@ export async function queueJob(db, kind, batch, entity, payload) {
   return queued?.id || id;
 }
 
+async function dispatchSavedJobs(db, env, jobs) {
+  const canUseDirect = hasDirectDeepSeek(env) && jobs.every((j) => ["generate_test", "evaluate_test"].includes(j.kind));
+  const stageInPortal = canUseDirect && env.PORTAL_MANAGED_HTTP && jobs.every((j) => j.kind === "generate_test");
+  let dispatchError = "";
+  if (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY) {
+    try {
+      if (await wakeEngine(env)) return "";
+    } catch (e) {
+      dispatchError = e.status === 503 ? e.message : "The configured Azure engine endpoint is invalid.";
+    }
+  }
+  if (stageInPortal) {
+    for (const job of jobs) {
+      await run(db, "UPDATE engine_jobs SET lease=?,result=COALESCE(result,?),error=NULL WHERE id=? AND status='pending'",
+        DIRECT_GENERATION_LEASE, JSON.stringify({ directGeneration: true, questions: [] }), job.id);
+    }
+    return "";
+  }
+  if (canUseDirect) {
+    for (const job of jobs) await dispatchDirectEngineJob(db, env, job.id);
+    return "";
+  }
+  dispatchError ||= "The job was saved. Configure the Azure engine before dispatching it.";
+  for (const job of jobs) {
+    await run(db, "UPDATE engine_jobs SET error=? WHERE id=? AND status='pending'", dispatchError, job.id);
+  }
+  return dispatchError;
+}
+
 function validClassDate(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + "T00:00:00Z");
@@ -371,7 +390,8 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          WHERE c.course_id = ?
           AND (c.batch_id = ? OR c.batch_id IS NULL)
           AND c.published = 1
-          AND c.kind IN ('notes','slides','guide','lab','recording','image')
+          AND c.kind IN ('notes','slides') AND c.topic_order <= ?
+          AND (TRIM(COALESCE(c.body,'')) <> '' OR c.file_id IS NOT NULL)
           AND (
             (i.class_date >= ? AND i.class_date <= ?)
             OR (COALESCE(i.class_date, '') = '' AND c.created >= ? AND c.created <= ?)
@@ -379,6 +399,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
         b.id,
+        b.covered,
         weekStart,
         weekEnd,
         rangeStartUtc,
@@ -416,6 +437,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         course_id: b.course_id,
         topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
         source_ids: uniqueMaterials.map((c) => c.id),
+        concept_interview: true,
         auto_publish: false,
       });
       queuedAny = true;
@@ -459,7 +481,8 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          WHERE c.course_id = ?
            AND (c.batch_id = ? OR c.batch_id IS NULL)
            AND c.published = 1
-           AND c.kind IN ('notes','slides','guide','lab','recording','image')
+           AND c.kind IN ('notes','slides') AND c.topic_order <= ?
+           AND (TRIM(COALESCE(c.body,'')) <> '' OR c.file_id IS NOT NULL)
            AND (
              i.class_date = ?
              OR (COALESCE(i.class_date, '') = '' AND c.created >= ? AND c.created <= ?)
@@ -467,6 +490,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
         b.id,
+        b.covered,
         targetClassDate,
         windowStartUtc,
         windowEndUtc,
@@ -502,6 +526,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         course_id: b.course_id,
         topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
         source_ids: uniqueMaterials.map((c) => c.id),
+        concept_interview: true,
         auto_publish: false,
       });
       queuedAny = true;
@@ -520,29 +545,19 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
     }
   }
 
-  if (queuedAny) {
-    let wokeAzure = false;
-    if (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY) {
-      try {
-        wokeAzure = await wakeEngine(env);
-      } catch {}
-    }
-    if (!wokeAzure && hasDirectDeepSeek(env)) {
-      for (const jobId of queuedJobIds) {
-        await dispatchDirectEngineJob(db, env, jobId);
-      }
-    }
-  }
+  const dispatchError = queuedAny
+    ? await dispatchSavedJobs(db, env, queuedJobIds.map((id) => ({ id, kind: "generate_test" })))
+    : "";
 
   const queuedCount = results.filter((r) => r.status === "queued").length;
   const skippedReason = results[0]?.reason || "";
   const message =
     queuedCount > 0
-      ? `Generated/queued ${queuedCount} ${mode} draft assessment${queuedCount > 1 ? "s" : ""}. Review & publish in Assessments.`
+      ? dispatchError || `Saved ${queuedCount} ${mode} draft request${queuedCount > 1 ? "s" : ""}. Track generation in Assessments.`
       : skippedReason === "no_class_materials"
-        ? `No published class materials found for ${results[0]?.class_date || "selected date"}.`
+        ? `No published notes or slides for covered topics on ${results[0]?.class_date || "the selected date"}.`
         : skippedReason === "no_classes_this_week"
-          ? `No published class materials found between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
+          ? `No published notes or slides for covered topics between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
           : skippedReason === "already_generated"
             ? "An assessment for this date/range already exists."
             : "Schedule check completed.";
@@ -551,6 +566,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
     mode,
     ist_date: info.dateKey,
     results,
+    dispatch_error: dispatchError,
     message,
   };
 }
@@ -683,7 +699,7 @@ export async function parseSopIntoWeeklyAndDailyGoals(rawText, env = {}) {
           Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`,
         },
         body: JSON.stringify({
-          model: env.DEEPSEEK_MODEL || "deepseek-chat",
+          ...deepSeekModelOptions(env),
           temperature: 0.2,
           response_format: { type: "json_object" },
           messages: [
@@ -910,6 +926,49 @@ export async function ensureDefaultBatchGroup(db, batchId, batchName) {
 export async function featureRoutes(req, env, u) {
   const db = env.DB,
     p = new URL(req.url).pathname;
+  if (p === "/api/admin/assessment-generation" && req.method === "GET") {
+    staff(u);
+    const batchId = new URL(req.url).searchParams.get("batch");
+    const batches = batchId ? [await member(db, u, batchId)] : await rows(db, "SELECT id,config FROM batches");
+    const allowed = batches.filter((batch) => isBatchAssignedToTrainer(batch, u)).map((batch) => batch.id);
+    if (!allowed.length) return json({ jobs: [] });
+    const jobs = await rows(db, `SELECT id,batch_id,entity_id,status,error,created,started,finished,payload,result,lease
+      FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY
+        CASE WHEN status='complete' THEN 0 WHEN status IN ('pending','running') THEN 1 ELSE 2 END,
+        created DESC, id DESC) AS position
+        FROM engine_jobs WHERE kind='generate_test' AND batch_id IN (${allowed.map(() => "?").join(",")})) AS generations
+      WHERE position=1
+      ORDER BY CASE WHEN status IN ('pending','running') THEN 0 WHEN status='failed' THEN 1 ELSE 2 END, created DESC LIMIT 25`, ...allowed);
+    return json({ jobs: jobs.map(({ payload, result, lease, started, ...job }) => {
+      const request = JSON.parse(payload);
+      const progress = JSON.parse(result || "{}");
+      const age = Date.now() - Date.parse(started);
+      const canAdvance = hasDirectDeepSeek(env) && (
+        (job.status === "pending" && lease === DIRECT_GENERATION_LEASE) ||
+        (job.status === "running" && progress.directGeneration && age > 120000)
+      );
+      const expired = job.status === "running" && age > 45 * 60000;
+      const directUnavailable = job.status === "pending" && lease === DIRECT_GENERATION_LEASE && !hasDirectDeepSeek(env);
+      return {
+        ...job, started, title: request.title, question_count: request.count,
+        source_count: request.source_ids?.length || 0,
+        events: progress.events || [],
+        generated_count: progress.questions?.length || 0, can_advance: Boolean(canAdvance),
+        can_retry: job.status === "failed" || (job.status === "pending" && !canAdvance) || (expired && !canAdvance),
+        error: job.error || (expired && !canAdvance ? "The generation job stopped reporting progress. Use Retry to resume." : directUnavailable ? "DeepSeek is no longer configured on the portal server." : null),
+      };
+    }) });
+  }
+  if (p === "/api/admin/assessment-generation" && req.method === "POST") {
+    staff(u);
+    if (!hasDirectDeepSeek(env)) fail(503, "DeepSeek is not configured on the portal server.");
+    const { id } = await req.json();
+    const job = await one(db, "SELECT batch_id FROM engine_jobs WHERE id=? AND kind='generate_test'", id);
+    if (!job?.batch_id) fail(404, "Assessment job not found.");
+    await member(db, u, job.batch_id);
+    await runDirectEngineJob(db, env, id, true);
+    return json({ ok: true });
+  }
   if (p === "/api/admin/features" && req.method === "GET") {
     staff(u);
     let allBatches = await rows(db, "SELECT id,config FROM batches");
@@ -1191,12 +1250,7 @@ export async function featureRoutes(req, env, u) {
       );
       if (!g) fail(404, "Batch group not found.");
     } else if (d.batch_id) {
-      const bRow = await one(
-        db,
-        "SELECT * FROM batches WHERE id=?",
-        String(d.batch_id || ""),
-      );
-      if (!bRow) fail(404, "Batch not found.");
+      const bRow = await member(db, u, String(d.batch_id));
       g = await ensureDefaultBatchGroup(db, bRow.id, bRow.name);
     }
     if (!g) fail(404, "Batch group not found.");
@@ -1674,7 +1728,7 @@ export async function featureRoutes(req, env, u) {
       b = await member(db, u, d.batch_id);
     if (!["daily", "weekly", "monthly"].includes(d.kind))
       fail(400, "Choose daily, weekly or monthly.");
-    const ids = [...new Set(d.source_ids || [])];
+    const ids = [...new Set(Array.isArray(d.source_ids) ? d.source_ids : [])];
     if (!ids.length || ids.length > 30)
       fail(400, "Choose 1–30 approved resources.");
     const selected = [];
@@ -1686,8 +1740,9 @@ export async function featureRoutes(req, env, u) {
         b.course_id,
         b.id,
       );
-      if (!c || !ELIGIBLE_LEARNING_KINDS.includes(c.kind))
-        fail(400, "Only approved learning materials are eligible.");
+      if (!c || !INTERVIEW_SOURCE_KINDS.includes(c.kind) || c.topic_order > b.covered ||
+          (!String(c.body || "").trim() && !c.file_id))
+        fail(400, "Choose published class notes or slides for topics marked covered in this batch.");
       selected.push(c);
     }
     const spec = calculateAssessmentSpec(selected, d.kind);
@@ -1696,17 +1751,17 @@ export async function featureRoutes(req, env, u) {
       fail(400, "Choose 1–100 questions.");
     const types = [
       ...new Set(
-        d.question_types?.length ? d.question_types : spec.question_types,
+        Array.isArray(d.question_types) && d.question_types.length ? d.question_types : spec.question_types.slice(0, count),
       ),
     ];
     if (
       !types.length ||
-      types.some((t) => !QUESTION_TYPES[t]) ||
+      types.some((t) => !INTERVIEW_QUESTION_TYPES.includes(t)) ||
       types.length > count
     )
       fail(
         400,
-        "Choose valid question types and at least one question per type.",
+        "Choose scenario or short-answer questions and at least one question per selected type.",
       );
     const id = await queueJob(db, "generate_test", b.id, uid(), {
       title: String(d.title || "Class assessment").slice(0, 200),
@@ -1717,23 +1772,14 @@ export async function featureRoutes(req, env, u) {
       course_id: b.course_id,
       topic_order: Math.max(...selected.map((c) => c.topic_order)),
       source_ids: ids,
+      concept_interview: true,
       auto_publish: false,
     });
-    let dispatched = false;
-    if (azureReady) {
-      try {
-        dispatched = await wakeEngine(env);
-      } catch {}
-    }
-    if (!dispatched && deepseekDirect) {
-      dispatched = await dispatchDirectEngineJob(db, env, id);
-    }
+    const dispatchError = await dispatchSavedJobs(db, env, [{ id, kind: "generate_test" }]);
     return json({
       id,
-      dispatched,
-      message: dispatched
-        ? "Draft assessment generation started. Review & publish in Assessments when ready."
-        : "The draft request is saved. The engine did not acknowledge it. Check the job status before submitting another request.",
+      dispatched: !dispatchError,
+      message: dispatchError || "Draft request saved. Track generation in Assessments.",
     });
   }
   if (p === "/api/admin/trigger-scheduled-tests" && req.method === "POST") {
@@ -1878,22 +1924,31 @@ export async function featureRoutes(req, env, u) {
   if (p === "/api/admin/retry-job" && req.method === "POST") {
     staff(u);
     const d = await req.json();
-    const job = await one(db, "SELECT batch_id FROM engine_jobs WHERE id=?", d.id);
+    const job = await one(db, "SELECT id,batch_id,entity_id,kind,status,result FROM engine_jobs WHERE id=?", d.id);
     if (!job) fail(404, "Job not found.");
     if (job.batch_id) await member(db, u, job.batch_id);
     else admin(u);
-    await run(
-      db,
-      "UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL WHERE id=? AND status='failed'",
-      d.id,
-    );
-    let dispatched = false;
-    if (env.AZURE_ENGINE_URL && env.AZURE_ENGINE_KEY) {
-      dispatched = await wakeEngine(env);
-    } else if (hasDirectDeepSeek(env)) {
-      dispatched = await dispatchDirectEngineJob(db, env, d.id);
+    if (job.kind === "generate_test" && await one(db, "SELECT id FROM tests WHERE id=?", job.entity_id)) {
+      fail(409, "A draft for this assessment already exists. Open it in Assessments.");
     }
-    return json({ ok: true, dispatched });
+    const progress = JSON.parse(job.result || "{}");
+    const retryResult = job.kind === "generate_test"
+      ? JSON.stringify(generationEvent({ ...progress, attempts: 0, emptyAttempts: 0, reviewRounds: 0 }, "retry_queued"))
+      : job.result;
+    const reset = await run(
+      db,
+      `UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL,finished=NULL,result=?
+       WHERE id=? AND (status='failed' OR status='pending' OR (status='running' AND started<?))
+       AND NOT EXISTS (SELECT 1 FROM engine_jobs AS active WHERE active.kind=? AND active.entity_id=?
+         AND active.id<>? AND active.status IN ('pending','running'))`,
+      retryResult,
+      d.id,
+      new Date(Date.now() - 45 * 60000).toISOString(),
+      job.kind, job.entity_id, job.id,
+    );
+    if (!reset.meta?.changes) fail(409, "This job is already running or complete.");
+    const dispatchError = await dispatchSavedJobs(db, env, [job]);
+    return json({ ok: true, dispatched: !dispatchError, message: dispatchError || "Job retry requested." });
   }
   if (p.startsWith("/api/result-pdf/") && req.method === "GET") {
     const a = await one(
@@ -1970,7 +2025,8 @@ export async function engineRoutes(req, env) {
     return json({
       jobs: await rows(
         db,
-        "SELECT id,kind FROM engine_jobs WHERE status='pending' OR (status='running' AND started<?) ORDER BY created LIMIT 30",
+        "SELECT id,kind FROM engine_jobs WHERE (status='pending' AND COALESCE(lease,'')<>?) OR (status='running' AND started<?) ORDER BY created LIMIT 30",
+        DIRECT_GENERATION_LEASE,
         new Date(Date.now() - 45 * 60000).toISOString(),
       ),
     });
@@ -1979,10 +2035,11 @@ export async function engineRoutes(req, env) {
     const lease = uid();
     const r = await run(
       db,
-      "UPDATE engine_jobs SET status='running',started=?,lease=? WHERE id=? AND (status='pending' OR (status='running' AND started<?))",
+      "UPDATE engine_jobs SET status='running',started=?,lease=?,error=NULL WHERE id=? AND ((status='pending' AND COALESCE(lease,'')<>?) OR (status='running' AND started<?))",
       now(),
       lease,
       d.id,
+      DIRECT_GENERATION_LEASE,
       new Date(Date.now() - 45 * 60000).toISOString(),
     );
     if (!r.meta?.changes) fail(409, "Job is already claimed.");
@@ -1990,13 +2047,27 @@ export async function engineRoutes(req, env) {
       payload = JSON.parse(j.payload);
     if (j.kind === "generate_test") {
       payload.resources = [];
+      if (payload.concept_interview) payload.interview_instructions = INTERVIEW_INSTRUCTIONS;
+      const batch = payload.concept_interview
+        ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", j.batch_id)
+        : null;
+      if (payload.kind === "weekly") {
+        payload.prior_weekly_questions_to_avoid = (await weeklyQuestionHistory(db, j, payload))
+          .map((q) => q.prompt.slice(0, 200));
+      }
       for (const id of payload.source_ids) {
         const c = await one(
           db,
           "SELECT c.*,f.name AS file_name FROM content c LEFT JOIN files f ON f.id=c.file_id WHERE c.id=? AND c.published=1",
           id,
         );
-        if (!c) fail(409, "A source is no longer approved.");
+        if (!c || (payload.concept_interview && (!batch || c.course_id !== batch.course_id ||
+            (c.batch_id && c.batch_id !== j.batch_id) || c.topic_order > batch.covered ||
+            !INTERVIEW_SOURCE_KINDS.includes(c.kind)))) {
+          const error = "An assessment source is no longer approved or covered. Check the batch coverage and materials.";
+          await run(db, "UPDATE engine_jobs SET status='failed',error=?,finished=? WHERE id=? AND lease=?", error, now(), j.id, lease);
+          fail(409, error);
+        }
         payload.resources.push(c);
       }
     }
@@ -2010,6 +2081,7 @@ export async function engineRoutes(req, env) {
       payload.questions = JSON.parse(a.snapshot).questions;
       payload.answers = JSON.parse(a.answers);
       payload.score = a.score;
+      payload.written_grading_instructions = WRITTEN_GRADING_INSTRUCTIONS;
     }
     if (j.kind === "drive_submission") {
       const s = await one(
@@ -2057,13 +2129,65 @@ export async function engineRoutes(req, env) {
     d.lease,
   );
   if (!j) fail(409, "Job lease is invalid.");
+  if (p.endsWith("/generation-progress")) {
+    if (j.kind !== "generate_test") fail(400, "Assessment generation job required.");
+    const progress = { ...JSON.parse(j.result || "{}"), directGeneration: false };
+    const questions = progress.questions || [];
+    const payload = JSON.parse(j.payload);
+    const history = await weeklyQuestionHistory(db, j, payload);
+    const batchSize = 10;
+    let next;
+    let review;
+    if (d.stage === "batch_checked") {
+      if (!Array.isArray(d.candidates) || d.candidates.length > 20 || JSON.stringify(d.candidates).length > 60000) {
+        fail(400, "Generation batch is too large or invalid.");
+      }
+      next = acceptGenerationBatch(payload, progress, d.candidates, batchSize, history);
+    } else if (d.stage === "reviewing_uniqueness" || d.stage === "uniqueness_checked") {
+      if ((!payload.concept_interview && payload.kind !== "weekly") ||
+          questions.length !== payload.count || (progress.reviewRounds || 0) >= 5)
+        fail(400, "The draft is unavailable for review.");
+      if (d.stage === "reviewing_uniqueness") {
+        review = assessmentDraftReview(questions, history, payload.concept_interview);
+        next = generationEvent({ ...progress, reviewFingerprint: await hash(JSON.stringify(review.input)) }, d.stage, { saved: questions.length });
+      } else {
+        const current = assessmentDraftReview(questions, history, payload.concept_interview);
+        if (progress.reviewFingerprint !== await hash(JSON.stringify(current.input)))
+          fail(409, "The weekly question bank changed during review. Retry the uniqueness check.");
+        try {
+          next = applyAssessmentDraftReview(progress, history, d.review_result, payload.concept_interview);
+        } catch (error) {
+          fail(400, error.message);
+        }
+      }
+    } else {
+      const stages = ["reading_sources", "requesting_questions", "finishing_draft"];
+      if (!stages.includes(d.stage)) fail(400, "Unknown generation stage.");
+      const counts = { saved: questions.length };
+      if (d.stage === "requesting_questions") counts.requested = Math.min(batchSize, payload.count - questions.length);
+      next = generationEvent(progress, d.stage, counts);
+    }
+    const updated = await run(db,
+      "UPDATE engine_jobs SET result=? WHERE id=? AND lease=? AND status='running' AND COALESCE(result,'')=?",
+      JSON.stringify(next), j.id, j.lease, j.result || "");
+    if (!updated.meta?.changes) fail(409, "Generation progress has changed.");
+    return json({
+      questions: next.questions || [],
+      exhausted: generationExhausted(next, payload.count, batchSize),
+      attempts: next.attempts || 0,
+      uniqueness_reviewed: Boolean(next.uniquenessReviewed),
+      rejected_prompts: next.rejectedPrompts || [],
+      review,
+    });
+  }
   if (d.error) {
     await run(
       db,
-      "UPDATE engine_jobs SET status='failed',error=?,finished=? WHERE id=?",
+      "UPDATE engine_jobs SET status='failed',error=?,finished=? WHERE id=? AND lease=? AND status='running'",
       String(d.error).slice(0, 500),
       now(),
       j.id,
+      j.lease,
     );
     if (j.kind === "evaluate_test")
       await run(
@@ -2081,16 +2205,24 @@ export async function engineRoutes(req, env) {
   }
   if (JSON.stringify(d.result || {}).length > 200000)
     fail(400, "Job result is too large.");
-  const result = d.result || {},
-    payload = JSON.parse(j.payload);
+  let result = d.result || {};
+  const payload = JSON.parse(j.payload);
   if (j.kind === "generate_test") {
+    const checkpoint = JSON.parse(j.result || "{}");
+    if (payload.kind === "weekly" || payload.concept_interview) {
+      if (!checkpoint.uniquenessReviewed)
+        fail(400, "The draft must pass the DeepSeek review before saving.");
+      result = { questions: checkpoint.questions };
+    }
     if (
       !Array.isArray(result.questions) ||
       result.questions.length !== payload.count ||
-      result.questions.some((q) => !validQuestion(q))
+      result.questions.some((q) => !validQuestion(q)) ||
+      new Set(result.questions.map((q) => questionPromptKey(q.prompt))).size !== payload.count
     )
       fail(400, "Generated questions do not match the requested schema.");
     const qs = normalizeQuestions(result.questions);
+    result = { questions: qs, events: JSON.parse(j.result || "{}").events || [] };
     if (
       payload.question_types?.length &&
       payload.question_types.some((type) => !qs.some((q) => q.type === type))
@@ -2148,7 +2280,7 @@ export async function engineRoutes(req, env) {
         text = feedbackText(v);
       if (!text || text.length > 3000) fail(400, "Invalid feedback.");
       let marks = objectiveCorrect(q, answers[i]) ? q.marks : 0;
-      if (written(q) && answers[i]) {
+      if (written(q) && String(answers[i] ?? "").trim()) {
         if (
           typeof v !== "object" ||
           typeof v.marks !== "number" ||
@@ -2219,10 +2351,11 @@ export async function engineRoutes(req, env) {
   }
   await run(
     db,
-    "UPDATE engine_jobs SET status='complete',result=?,finished=? WHERE id=?",
+    "UPDATE engine_jobs SET status='complete',result=?,finished=? WHERE id=? AND lease=? AND status='running'",
     JSON.stringify(result),
     now(),
     j.id,
+    j.lease,
   );
   return json({ ok: true });
 }

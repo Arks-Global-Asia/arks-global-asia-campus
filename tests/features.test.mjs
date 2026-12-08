@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { api } from "../server/api.js";
 import { database, memoryBucket } from "../scripts/database.mjs";
 import { hash } from "../server/common.js";
@@ -97,12 +98,70 @@ test("disabled users and revoked batch-group members cannot access campus or res
     (await call("campus?batch=sandbox", null, "student")).status,
     403,
   );
-  assert.equal(
-    (await (await call("bootstrap", null, "student")).json()).batches.length,
-    0,
-  );
+  const blocked = await (await call("bootstrap", null, "student")).json();
+  assert.equal(blocked.batches.length, 0);
+  assert.deepEqual(blocked.pending_group_batches.map((batch) => batch.id), ["sandbox"]);
   await call("admin/access", { user_id: "student", active: false });
   assert.equal((await call("bootstrap", null, "student")).status, 403);
+});
+test("verified Google sign-in preserves legacy enrollments and distinguishes a missing batch group", async () => {
+  const { env, call } = await fixture();
+  env.AUTH_MODE = "google";
+  env.GOOGLE_CLIENT_ID = "oauth-test";
+  env.GOOGLE_CLIENT_SECRET = "oauth-fixture-secret";
+  await env.DB.prepare("INSERT INTO users(id,email,name,role,created) VALUES ('legacy-student','Legacy.Student@arks.test','Legacy Student','student',?)").bind(new Date().toISOString()).run();
+  await env.DB.prepare("INSERT INTO invitations(id,email,batch_id,role,fee) VALUES ('legacy-invite','Legacy.Student@arks.test','sandbox','student',0)").run();
+  await env.DB.prepare("INSERT INTO enrollments(id,user_id,batch_id,fee,created) VALUES ('legacy-enrollment','legacy-student','sandbox',0,?)").bind(new Date().toISOString()).run();
+  await env.DB.prepare("UPDATE batches SET config=? WHERE id='sandbox'").bind(JSON.stringify({ require_google_group: true })).run();
+  const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+  const keys = [{ ...await exportJWK(publicKey), kid: "enrollment-fixture" }];
+  const originalFetch = globalThis.fetch;
+  let token;
+  globalThis.fetch = async (url) => {
+    const address = String(url);
+    if (address === "https://oauth2.googleapis.com/token") return Response.json({ id_token: token });
+    if (address === "https://www.googleapis.com/oauth2/v3/certs") return Response.json({ keys });
+    throw new Error("Unexpected upstream request: " + address);
+  };
+  async function signIn(email) {
+    const start = await call("auth/google/start", null, null);
+    assert.equal(start.status, 302);
+    const params = new URL(start.headers.get("location")).searchParams;
+    token = await new SignJWT({ email, email_verified: true, nonce: params.get("nonce") })
+      .setProtectedHeader({ alg: "RS256", kid: "enrollment-fixture" })
+      .setIssuer("https://accounts.google.com").setAudience(env.GOOGLE_CLIENT_ID)
+      .setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1000) + 300).sign(privateKey);
+    return call("auth/google/callback?code=fixture&state=" + params.get("state"), null, null, start.headers.get("set-cookie").split(";")[0]);
+  }
+  try {
+    const login = await signIn("legacy.student@arks.test");
+    assert.equal(login.status, 302);
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    const blocked = await (await call("bootstrap", null, null, cookie)).json();
+    assert.equal(blocked.user.id, "legacy-student");
+    assert.deepEqual(blocked.batches, []);
+    assert.deepEqual(blocked.pending_group_batches.map((batch) => batch.id), ["sandbox"]);
+    assert.equal((await call("campus?batch=sandbox", null, null, cookie)).status, 403);
+    await env.DB.prepare("INSERT INTO access_groups VALUES ('legacy-group','Batch learners','','sandbox')").run();
+    await env.DB.prepare("INSERT INTO group_members VALUES ('legacy-group','LEGACY.STUDENT@arks.test')").run();
+    const allowed = await (await call("bootstrap", null, null, cookie)).json();
+    assert.equal(allowed.batches[0].id, "sandbox");
+    assert.deepEqual(allowed.pending_group_batches, []);
+    assert.equal((await call("campus?batch=sandbox", null, null, cookie)).status, 200);
+    assert.equal((await signIn("different.account@arks.test")).status, 403);
+
+    await env.DB.prepare("DELETE FROM group_members WHERE group_id='legacy-group'").run();
+    await env.DB.prepare("DELETE FROM access_groups WHERE id='legacy-group'").run();
+    env.AUTH_MODE = "local";
+    assert.equal((await call("admin/group-members", {
+      batch_id: "sandbox", action: "add", user_ids: ["legacy-student"],
+    })).status, 200);
+    const restored = await (await call("bootstrap", null, null, cookie)).json();
+    assert.equal(restored.batches[0].id, "sandbox");
+    assert.equal((await env.DB.prepare("SELECT id FROM enrollments WHERE user_id='legacy-student' AND batch_id='sandbox'").first()).id, "legacy-enrollment");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 test("class series can be created, cancelled as a series and individually restored", async () => {
   const { env, call } = await fixture();
@@ -493,7 +552,7 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
     .bind(runDaily.results[0].job_id)
     .first();
   const dailyPayload = JSON.parse(dailyJob.payload);
-  assert.ok(dailyPayload.question_types.includes("code"));
+  assert.deepEqual(dailyPayload.question_types, ["scenario", "short_answer"]);
   assert.equal(dailyPayload.auto_publish, false);
 
   // 4. Sunday 9:00 AM IST never runs a daily test even if mode='daily' is requested on Sunday

@@ -626,6 +626,7 @@ export default async function gateway(context, req, customEnv = null) {
     const baseEnv = customEnv || process.env;
     const env = {
       ...baseEnv,
+      PORTAL_MANAGED_HTTP: true,
       DB: baseEnv.DB || createPgDb(baseEnv),
       BUCKET: baseEnv.BUCKET || createBlobBucket(baseEnv),
     };

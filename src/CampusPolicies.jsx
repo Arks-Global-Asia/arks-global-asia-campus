@@ -37,6 +37,11 @@ export default function CampusPolicies() {
         before staff reach a conclusion.
       </p>
       <p>
+        Complete the fullscreen check before starting the timer. If your
+        browser blocks fullscreen during the check, the attempt stays
+        available. Contact your trainer if the check keeps failing.
+      </p>
+      <p>
         Objective answers are scored against answer keys. Written responses may
         be scored against rubrics with AI assistance. Use the result feedback to
         guide your study and contact your trainer to ask for a human review or

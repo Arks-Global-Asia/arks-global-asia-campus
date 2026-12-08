@@ -6,7 +6,7 @@ self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(f
 self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification("ARKS Campus", {
     body: "You have a campus update. Open the campus to see what’s new.",
-    icon: "/icon-192.png",
+    icon: "/icon-192.png?v=2",
     tag: "campus-update",
   }));
 });

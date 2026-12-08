@@ -8,6 +8,28 @@ import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'function'))
 from engine import extract, generate, evaluate, source_text, upload_submission
 from scanner import ScanError
+
+
+class ProgressPortal:
+    def __init__(self):
+        self.questions = []
+        self.attempts = 0
+        self.stages = []
+
+    def call(self, action, body):
+        assert action == 'jobs/generation-progress'
+        stage = body['stage']
+        self.stages.append(stage)
+        if stage == 'batch_checked':
+            self.attempts += 1
+            seen = {q['prompt'] for q in self.questions}
+            for candidate in body['candidates']:
+                if candidate['prompt'] not in seen:
+                    self.questions.append(candidate)
+                    seen.add(candidate['prompt'])
+        return {'questions': self.questions, 'attempts': self.attempts, 'exhausted': self.attempts >= 4}
+
+
 class EngineTests(unittest.TestCase):
     def test_office_yaml_script_extraction_and_image_metadata_in_source_text(self):
         f = io.BytesIO()
@@ -49,12 +71,15 @@ class EngineTests(unittest.TestCase):
             }
 
         all_types = ['mcq', 'multi_select', 'true_false', 'fill_blank', 'short_answer', 'scenario', 'code', 'matching', 'ordering']
+        portal = ProgressPortal()
         with patch('engine.source_text', return_value='approved class notes ' * 50), patch('engine.deepseek', side_effect=mock_ai):
-            qs = generate(None, {'payload': {'count': 22, 'question_types': all_types}})['questions']
+            qs = generate(portal, {'id': 'job', 'lease': 'lease', 'payload': {'count': 22, 'question_types': all_types}})['questions']
 
         self.assertEqual(len(qs), 22)
-        self.assertEqual([len(batch) for batch in calls], [6, 6, 6, 4])
+        self.assertEqual([len(batch) for batch in calls], [10, 10, 2])
         self.assertEqual([q['type'] for q in qs[:9]], all_types)
+        self.assertEqual(portal.stages[0], 'reading_sources')
+        self.assertEqual(portal.stages[-1], 'finishing_draft')
 
     def test_generation_rejects_duplicate_questions(self):
         def mock_dup(system, content):
@@ -63,7 +88,46 @@ class EngineTests(unittest.TestCase):
 
         with patch('engine.source_text', return_value='approved class notes ' * 50), patch('engine.deepseek', side_effect=mock_dup):
             with self.assertRaises(ScanError):
-                generate(None, {'payload': {'count': 2, 'question_types': ['mcq']}})
+                generate(ProgressPortal(), {'id': 'job', 'lease': 'lease', 'payload': {'count': 2, 'question_types': ['mcq']}})
+
+    def test_weekly_worker_reviews_the_full_draft_and_replaces_rejected_questions(self):
+        portal = ProgressPortal()
+        stages = []
+        call_base = portal.call
+        review_passes = 0
+
+        def checkpoint(action, body):
+            nonlocal review_passes
+            stages.append(body['stage'])
+            if body['stage'] == 'reviewing_uniqueness':
+                return {'review': {'system': 'Check for paraphrases', 'input': {'draft': portal.questions}}}
+            if body['stage'] == 'uniqueness_checked':
+                review_passes += 1
+                rejected = [d['index'] for d in body['review_result']['decisions'] if d['duplicate_of']]
+                portal.questions = [q for index, q in enumerate(portal.questions) if index not in rejected]
+                return {'questions': portal.questions, 'attempts': portal.attempts,
+                        'uniqueness_reviewed': not rejected, 'rejected_prompts': ['Rephrased question'] if rejected else []}
+            return call_base(action, body)
+
+        def provider(system, content):
+            data = json.loads(content)
+            if 'draft' in data:
+                return {'decisions': [
+                    {'index': i, 'duplicate_of': 'draft:0' if i == 1 and review_passes == 0 else None}
+                    for i in range(len(data['draft']))
+                ]}
+            if data['earlier_questions']:
+                self.assertEqual(data['rejected_questions_to_avoid'], ['Rephrased question'])
+                prompts = ['Replacement question']
+            else:
+                prompts = ['Original question', 'Rephrased question']
+            return {'questions': [{'type': 'mcq', 'prompt': prompt} for prompt in prompts]}
+
+        with patch.object(portal, 'call', side_effect=checkpoint), patch('engine.source_text', return_value='approved notes ' * 20), patch('engine.deepseek', side_effect=provider):
+            result = generate(portal, {'id': 'job', 'lease': 'lease', 'payload': {'kind': 'weekly', 'count': 2}})
+        self.assertEqual([q['prompt'] for q in result['questions']], ['Original question', 'Replacement question'])
+        self.assertEqual(stages.count('reviewing_uniqueness'), 2)
+        self.assertEqual(stages[-1], 'finishing_draft')
 
     def test_evaluation_carries_rubric_marks_and_diagnostic_summary(self):
         call_count = {'n': 0}
@@ -93,7 +157,8 @@ class EngineTests(unittest.TestCase):
                 }
             d = json.loads(content)
             self.assertEqual(d[0]['question']['rubric'], 'Explain rollback')
-            self.assertIn('Do not execute code', system)
+            self.assertIn('execute code', system)
+            self.assertIn('full marks to concise, correct answers', system)
             return {'feedback': [{'marks': 5, 'feedback': 'Add verification.'}, {'marks': 10, 'feedback': 'Correct YAML.'}]}
 
         with patch('engine.deepseek', side_effect=mock_ai):

@@ -45,10 +45,10 @@ class ApiError(ScanError):
         super().__init__(f"Upstream HTTP {status}; inspect access/quota and retry.")
 
 
-def request(session, method, url, *, retry=False, **kwargs):
+def request(session, method, url, *, retry=False, timeout=(10, 90), **kwargs):
     for attempt in range(4 if retry else 1):
         try:
-            response = session.request(method, url, timeout=(10, 90), allow_redirects=False, **kwargs)
+            response = session.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
         except requests.RequestException:
             if retry and attempt < 3:
                 time.sleep(2 ** attempt)
@@ -86,6 +86,7 @@ class Portal:
             "jobs",
             "jobs/claim",
             "jobs/finish",
+            "jobs/generation-progress",
             "groups",
             "groups/snapshot",
             "schedule-assessments",

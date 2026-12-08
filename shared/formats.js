@@ -1,3 +1,14 @@
+const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "wma", "aif", "aiff"]);
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mkv", "mov", "avi", "m4v", "ogv", "wmv", "mpeg", "mpg", "3gp"]);
+const MEDIA_FORMATS = {
+  "audio/mpeg": "MP3", "audio/mp4": "M4A", "audio/x-m4a": "M4A",
+  "audio/wav": "WAV", "audio/x-wav": "WAV", "audio/wave": "WAV",
+  "audio/aac": "AAC", "audio/flac": "FLAC", "audio/ogg": "OGG",
+  "audio/opus": "OPUS", "audio/webm": "WEBM",
+  "video/mp4": "MP4", "video/webm": "WEBM", "video/quicktime": "MOV",
+  "video/x-matroska": "MKV", "video/x-msvideo": "AVI",
+  "video/mpeg": "MPEG", "video/ogg": "OGV", "video/3gpp": "3GP",
+};
 const KNOWN_EXTENSIONS = new Set([
   "pdf",
   "docx",
@@ -13,12 +24,8 @@ const KNOWN_EXTENSIONS = new Set([
   "svg",
   "webp",
   "gif",
-  "mp4",
-  "webm",
-  "mkv",
-  "mov",
-  "mp3",
-  "m4a",
+  ...AUDIO_EXTENSIONS,
+  ...VIDEO_EXTENSIONS,
   "yml",
   "yaml",
   "sh",
@@ -55,14 +62,13 @@ export function detectResourceFormat(item) {
     return { id: "other", label: "Resource", group: "other", tone: "" };
   }
   const kind = String(item.kind || "").trim().toLowerCase();
-  const mime = String(item.file_mime || item.mime || "")
-    .trim()
-    .toLowerCase();
+  const mime = String(item.file_mime || item.source_mime || item.mime || "")
+    .split(";", 1)[0].trim().toLowerCase();
   const url = String(item.url || item.source_url || "").trim();
   const ext = extractExtension([
     item.file_name,
     item.name,
-    item.source_path,
+    String(item.source_path || "").startsWith("/") ? item.source_path : "",
     item.title,
     url,
   ]);
@@ -179,19 +185,15 @@ export function detectResourceFormat(item) {
     return { id: "image", label: imgLabel, group: "image", tone: "purple" };
   }
 
-  if (
-    kind === "recording" ||
-    mime.startsWith("video/") ||
-    mime.startsWith("audio/") ||
-    ["mp4", "webm", "mkv", "mov", "mp3", "m4a"].includes(ext)
-  ) {
-    return {
-      id: "recording",
-      label: "Video / Recording",
-      group: "recording",
-      tone: "green",
-    };
+  const media = mime.startsWith("audio/") ? "audio" : mime.startsWith("video/") ? "video"
+    : AUDIO_EXTENSIONS.has(ext) ? "audio" : VIDEO_EXTENSIONS.has(ext) ? "video" : "";
+  if (media) {
+    const name = media === "audio" ? "Audio" : "Video";
+    const mediaExtension = AUDIO_EXTENSIONS.has(ext) || VIDEO_EXTENSIONS.has(ext) ? ext.toUpperCase() : "";
+    const format = mediaExtension || MEDIA_FORMATS[mime];
+    return { id: media, label: format ? `${name} · ${format}` : name, group: "recording", tone: media === "audio" ? "purple" : "green" };
   }
+  if (kind === "recording") return { id: "recording", label: "Recording · Format unknown", group: "recording", tone: "" };
 
   if (
     ["yml", "yaml", "sh", "py", "json"].includes(ext) ||

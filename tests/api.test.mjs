@@ -215,8 +215,8 @@ test("future tests stay locked; active attempts resume; snapshots survive test e
     100,
   );
 });
-test("payments require admin and reject duplicate references and overpayment", async () => {
-  const { call } = await campus();
+test("payment references replay safely, locate conflicts across enrollments, and reject overpayment", async () => {
+  const { call, env } = await campus();
   await call(owner, "admin/save", {
     entity: "invitations",
     values: { email: student.email, batch_id: "sandbox", fee: 10000 },
@@ -230,8 +230,33 @@ test("payments require admin and reject duplicate references and overpayment", a
     paid_at: "2026-11-15",
   };
   assert.equal((await call(student, "admin/payment", p)).status, 403);
-  assert.equal((await call(owner, "admin/payment", p)).status, 200);
-  assert.equal((await call(owner, "admin/payment", p)).status, 400);
+  const recorded = await call(owner, "admin/payment", p);
+  assert.equal(recorded.status, 200);
+  assert.ok(recorded.data.payment.id);
+  assert.deepEqual(recorded.data.payment, { id: recorded.data.payment.id, ...p });
+  const duplicate = await call(owner, "admin/payment", p);
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.data.already_recorded, true);
+  assert.deepEqual(duplicate.data.payment, recorded.data.payment);
+
+  await call(outsider, "bootstrap");
+  const night = await call(owner, "admin/save", { entity: "batches", values: {
+    course_id: "devops", name: "Night session", start_date: "2026-12-01", end_date: "2026-12-31",
+    timezone: "Asia/Kolkata", covered: 1, status: "active",
+  } });
+  assert.equal(night.status, 200);
+  await env.DB.prepare("INSERT INTO enrollments(id,user_id,batch_id,fee,created) VALUES ('night-enrollment','outsider',?,10000,'2026-11-30')").bind(night.data.id).run();
+  const conflict = await call(owner, "admin/payment", { ...p, enrollment_id: "night-enrollment" });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.data.batch_id, "sandbox");
+  assert.equal(conflict.data.payment.id, recorded.data.payment.id);
+  assert.equal(conflict.data.paid_total, 6000);
+  assert.equal((await call(student, "admin/payment-lookup", { reference: p.reference })).status, 403);
+  const located = await call(owner, "admin/payment-lookup", { reference: p.reference });
+  assert.equal(located.status, 200);
+  assert.equal(located.data.payment.id, recorded.data.payment.id);
+  assert.equal((await call(owner, "admin/payment-lookup", { reference: "not-recorded" })).status, 404);
+  assert.equal((await call(owner, "admin/data")).data.payment_totals[e.id], 6000);
   assert.equal(
     (await call(owner, "admin/payment", { ...p, reference: "BANK-002" }))
       .status,
@@ -241,6 +266,28 @@ test("payments require admin and reject duplicate references and overpayment", a
     (await call(student, "campus?batch=sandbox")).data.payments.length,
     1,
   );
+  assert.equal((await call(outsider, "campus?batch=" + night.data.id)).data.payments.length, 0);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS total FROM audit WHERE action='record:payment'").first()).total, 1);
+});
+test("concurrent payments cannot exceed the balance and create one audit record", async () => {
+  const { call, env } = await campus();
+  await call(owner, "admin/save", {
+    entity: "invitations",
+    values: { email: student.email, batch_id: "sandbox", fee: 10000 },
+  });
+  await call(student, "bootstrap");
+  const e = (await call(student, "campus?batch=sandbox")).data.enrollment;
+  const payment = { enrollment_id: e.id, amount: 6000, paid_at: "2026-11-30" };
+  const results = await Promise.all(["CONCURRENT-A", "CONCURRENT-B"].map((reference) =>
+    call(owner, "admin/payment", { ...payment, reference }),
+  ));
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 400]);
+  assert.match(results.find((r) => r.status === 400).data.error, /outstanding fees/);
+  const ledger = (await call(student, "campus?batch=sandbox")).data.payments;
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0].amount, 6000);
+  const audit = await env.DB.prepare("SELECT COUNT(*) AS total FROM audit WHERE action='record:payment' AND entity=?").bind(e.id).first();
+  assert.equal(audit.total, 1);
 });
 test("unsafe URLs, mismatched course scopes and foreign files are rejected", async () => {
   const { call } = await campus();

@@ -1,4 +1,5 @@
 import PushPreferences from "./PushPreferences.jsx";
+import { readApiResponse } from "./api-response.js";
 import ResourcePreview from "./ResourcePreview.jsx";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { QuestionInput, MixedQuestionBuilder } from "./QuestionControls.jsx";
@@ -24,9 +25,10 @@ import {
   Assessments,
   Roadmap,
   AdminTools,
+  AssessmentGenerationStatus,
 } from "./Features.jsx";
 import AutomationPanel from "./AutomationPanel.jsx";
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   LayoutDashboard,
@@ -167,13 +169,7 @@ async function api(path, body) {
           }
         : {},
   );
-  const d = await r.json();
-  if (!r.ok) {
-    const e = new Error(d.error || "Something went wrong.");
-    e.status = r.status;
-    throw e;
-  }
-  return d;
+  return readApiResponse(r);
 }
 
 const date = (s) =>
@@ -189,8 +185,13 @@ const money = (n, c = "INR") =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: c,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format((n || 0) / 100);
+
+const paidForEnrollment = (data, enrollmentId) =>
+  data.payment_totals?.[enrollmentId] ??
+  data.payments.filter((p) => p.enrollment_id === enrollmentId).reduce((sum, p) => sum + Number(p.amount), 0);
 
 function Badge({ children, tone = "" }) {
   return <span className={"badge " + tone}>{children}</span>;
@@ -231,6 +232,7 @@ function App() {
   const [adminTab, setAdminTab] = useState("overview");
   const [workspaceId, setWorkspaceId] = useState("overview");
   const [paymentBatch, setPaymentBatch] = useState("all");
+  const [locatedPayment, setLocatedPayment] = useState(null);
   const [resourceSelection, setResourceSelection] = useState([]);
   const [resourceFilter, setResourceFilter] = useState("all");
   const [contentBatchFilter, setContentBatchFilter] = useState("all");
@@ -266,6 +268,9 @@ function App() {
     [busy, setBusy] = useState(false),
     [onboarding, setOnboarding] = useState(false),
     [install, setInstall] = useState(null);
+  const [appInstalled, setAppInstalled] = useState(() =>
+    navigator.standalone === true || Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches),
+  );
   const noticeTimer = useRef();
   const examRunning = useRef(null);
   const examStarting = useRef(false);
@@ -275,6 +280,10 @@ function App() {
   const workspaceError = adminMode ? adminLoadError : campusLoadError;
   const firstLogin = useRef(true);
   const [loginRequired, setLoginRequired] = useState(false);
+  const openingCampus = !boot && !loginRequired && !error;
+  useLayoutEffect(() => {
+    document.getElementById("campus-startup")?.toggleAttribute("hidden", !openingCampus);
+  }, [openingCampus]);
   const batch = boot?.batches.find((b) => b.id === batchId),
     course = boot?.courses.find((c) => c.id === batch?.course_id),
     syllabus = course ? JSON.parse(course.syllabus) : [];
@@ -298,6 +307,7 @@ function App() {
         setAdminData(null);
         setResourceSelection([]);
         setPaymentBatch("all");
+        setLocatedPayment(null);
         setContentBatchFilter("all");
         setContentFormatFilter("all");
         setContentStatusFilter("all");
@@ -359,6 +369,9 @@ function App() {
     setCampusLoadError("");
     setAdminLoadError("");
     setModal(null);
+    setOnboarding(false);
+    setBoot(null);
+    setLoginRequired(true);
   }
 
   async function refresh() {
@@ -366,6 +379,22 @@ function App() {
       batchId && api("campus?batch=" + encodeURIComponent(batchId)).then(setData),
       adminMode && api("admin/data").then(setAdminData),
     ]);
+  }
+
+  function showRecordedPayment(record, message, locateBatch = true) {
+    const { payment, batch_id, paid_total, fee } = record;
+    const updateHistory = (payments) => [payment, ...payments.filter((row) => row.id !== payment.id)];
+    setAdminData((previous) => previous && ({
+      ...previous,
+      payments: updateHistory(previous.payments),
+      payment_totals: { ...previous.payment_totals, [payment.enrollment_id]: paid_total },
+    }));
+    setData((previous) => previous?.enrollment?.id === payment.enrollment_id
+      ? { ...previous, payments: updateHistory(previous.payments), enrollment: { ...previous.enrollment, fee } }
+      : previous);
+    if (locateBatch) setPaymentBatch(batch_id);
+    setLocatedPayment({ ...record, message });
+    setModal(null);
   }
 
   async function retryWorkspace() {
@@ -389,7 +418,13 @@ function App() {
       e.preventDefault();
       setInstall(e);
     };
+    function onInstalled() {
+      setAppInstalled(true);
+      setInstall(null);
+      setModal((current) => current?.type === "install_app" ? null : current);
+    }
     window.addEventListener("beforeinstallprompt", fn);
+    window.addEventListener("appinstalled", onInstalled);
     function openUpdates(event) {
       if (event.data?.type === "open-campus-updates" && !examRunning.current) setModal({ type: "updates" });
     }
@@ -397,9 +432,25 @@ function App() {
     if (new URL(window.location.href).searchParams.get("updates") === "1") setModal({ type: "updates" });
     return () => {
       window.removeEventListener("beforeinstallprompt", fn);
+      window.removeEventListener("appinstalled", onInstalled);
       navigator.serviceWorker?.removeEventListener("message", openUpdates);
     };
   }, []);
+
+  async function installCampus() {
+    if (appInstalled) return;
+    if (!install) {
+      setModal({ type: "install_app" });
+      return;
+    }
+    setInstall(null);
+    try {
+      const choice = (await install.prompt()) ?? (await install.userChoice);
+      if (choice?.outcome === "accepted") setAppInstalled(true);
+    } catch {
+      setModal({ type: "install_app" });
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -500,29 +551,69 @@ function App() {
     setModal({ type: "resource", item: c });
   }
 
-  async function startAssessment(test) {
+  function assessmentSetupIssue(fullscreen) {
+    if (document.hidden || !document.hasFocus())
+      return "Return to the assessment window and check fullscreen again.";
+    if (fullscreen && !document.fullscreenElement)
+      return "Fullscreen closed during setup. Return to this window and try again.";
+    return "";
+  }
+
+  function leaveAssessmentFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
+
+  async function prepareAssessment() {
     if (examStarting.current) return;
     examStarting.current = true;
     setBusy(true);
-    let session = null;
-    let fullscreen = false;
+    const setup = modal.setup || {};
+    const fullscreen = typeof document.documentElement.requestFullscreen === "function";
+    let issue = "";
     try {
-      if (!isStaffRole(boot.user.role)) {
-        session = crypto.randomUUID();
-        if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
-          await document.documentElement.requestFullscreen();
-          fullscreen = true;
-        }
-      }
+      if (fullscreen && !document.fullscreenElement)
+        await document.documentElement.requestFullscreen();
+      issue = assessmentSetupIssue(fullscreen);
+    } catch {
+      issue = "Your browser or device blocked fullscreen. Try again in your approved browser, or ask your trainer for help.";
+    } finally {
+      setModal((current) => current === modal
+        ? { ...current, setup: { ...setup, fullscreen, ready: !issue, issue } }
+        : current);
+      examStarting.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function startAssessment(test, setup) {
+    if (examStarting.current) return;
+    const studentExam = !isStaffRole(boot.user.role);
+    if (studentExam && !setup?.ready) return;
+    const issue = studentExam ? assessmentSetupIssue(setup.fullscreen) : "";
+    if (issue) {
+      setModal({ type: "assessment-start", item: test, setup: { ...setup, ready: false, issue } });
+      return;
+    }
+    examStarting.current = true;
+    setBusy(true);
+    const session = studentExam ? setup.session || crypto.randomUUID() : null;
+    try {
       const attempt = await api("tests/start", { test_id: test.id, batch_id: batchId, session });
-      if (session) examRunning.current = { ...attempt, fullscreen };
-      setModal({ type: "quiz", test: attempt });
-      if (session && (document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()) || (fullscreen && !document.fullscreenElement))) {
-        await interruptAssessment(document.hidden ? "hidden" : fullscreen && !document.fullscreenElement ? "fullscreen" : "blur");
+      const startIssue = studentExam ? assessmentSetupIssue(setup.fullscreen) : "";
+      if (startIssue) {
+        setModal({ type: "assessment-start", item: test, setup: {
+          ...setup, session, ready: false,
+          issue: startIssue + " Return promptly to continue the same timed session.",
+        } });
+        return;
       }
+      if (studentExam) examRunning.current = { ...attempt, fullscreen: setup.fullscreen };
+      setModal({ type: "quiz", test: attempt });
     } catch (e) {
-      if (fullscreen && document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-      toast(e.message);
+      if (studentExam) {
+        leaveAssessmentFullscreen();
+        setModal({ type: "assessment-start", item: test, setup: { ...setup, session, ready: false, issue: e.message } });
+      } else toast(e.message);
       await refresh().catch(() => {});
     } finally {
       examStarting.current = false;
@@ -532,7 +623,7 @@ function App() {
 
   function endAssessment() {
     examRunning.current = null;
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    leaveAssessmentFullscreen();
   }
 
   async function interruptAssessment(reason) {
@@ -576,13 +667,21 @@ function App() {
   useEffect(() => {
     if (modal?.type !== "quiz" || !modal.test.session) return;
     const visibility = () => { if (document.hidden) interruptAssessment("hidden"); };
-    const blur = () => interruptAssessment(document.hidden ? "hidden" : "blur");
+    let focusCheck;
+    const focus = () => clearTimeout(focusCheck);
+    const blur = () => {
+      focus();
+      focusCheck = setTimeout(() => {
+        if (!document.hasFocus()) interruptAssessment(document.hidden ? "hidden" : "blur");
+      }, 500);
+    };
     const fullscreen = () => { if (examRunning.current?.fullscreen && !document.fullscreenElement) interruptAssessment("fullscreen"); };
     const close = () => interruptAssessment("closed");
     const back = () => interruptAssessment("navigation");
     document.addEventListener("visibilitychange", visibility);
     document.addEventListener("fullscreenchange", fullscreen);
     window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
     window.addEventListener("pagehide", close);
     window.addEventListener("popstate", back);
     const heartbeat = setInterval(() => {
@@ -592,9 +691,11 @@ function App() {
     }, 10_000);
     return () => {
       clearInterval(heartbeat);
+      focus();
       document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("fullscreenchange", fullscreen);
       window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
       window.removeEventListener("pagehide", close);
       window.removeEventListener("popstate", back);
     };
@@ -640,37 +741,30 @@ function App() {
 
   if (loginRequired)
     return (
-      <Login
-        onLogin={() => {
-          firstLogin.current = true;
-          init();
-        }}
-      />
+      <>
+        <Login
+          installApp={appInstalled ? null : installCampus}
+          onLogin={() => {
+            firstLogin.current = true;
+            init();
+          }}
+        />
+        {modal?.type === "install_app" && (
+          <Modal title="Install the campus app" close={() => setModal(null)}>
+            <InstallInstructions />
+          </Modal>
+        )}
+      </>
     );
 
+  if (openingCampus) return null;
   if (!boot)
     return (
       <div className="loading-page">
-        <div className="brand-text">
-          ARKS<span>GLOBAL ASIA INSTITUTES</span>
-        </div>
-        {error ? (
-          <>
-            <p>{error}</p>
-            <button
-              className="button"
-              onClick={() => setLoginRequired(true)}
-            >
-              Sign in to your campus
-            </button>
-            <button onClick={init}>Retry</button>
-          </>
-        ) : (
-          <>
-            <LoaderCircle className="spin" />
-            <p>Opening your campus…</p>
-          </>
-        )}
+        <img src="/icon.svg?v=2" width="76" height="66" alt="Arks Global Asia" />
+        <p role="alert">{error}</p>
+        <button className="button" onClick={() => setLoginRequired(true)}>Sign in to your campus</button>
+        <button onClick={init}>Retry</button>
       </div>
     );
 
@@ -1384,7 +1478,7 @@ function App() {
   }
 
   function Fees() {
-    const paid = data.payments.reduce((s, p) => s + p.amount, 0),
+    const paid = data.payments.reduce((s, p) => s + Number(p.amount), 0),
       total = data.enrollment?.fee || 0;
     return (
       <>
@@ -1557,14 +1651,28 @@ function App() {
 
   function Content() {
     if (adminMode) return Admin();
-    if (!batchId)
+    if (!batchId) {
+      const pending = boot.pending_group_batches || [];
       return (
         <Empty
-          title="Your campus account is ready"
-          body="Your administrator needs to enroll your sign-in email in a batch. Once enrolled, refresh to start learning."
-          action={<Button onClick={init}>Check enrollment</Button>}
+          title={pending.length ? "Your enrollment is recorded" : "No batch enrollment for this account"}
+          body={
+            <>
+              Signed in as <strong>{boot.user.email}</strong>.{" "}
+              {pending.length
+                ? `Group access is still required for ${pending.map((batch) => batch.name).join(", ")}. Ask your administrator to check the batch group for this email, then check again.`
+                : "Use the Google account listed on your enrollment, or ask your administrator to enroll this address."}
+            </>
+          }
+          action={
+            <div className="row gap wrap">
+              <Button onClick={init}>Check enrollment</Button>
+              <Button secondary onClick={() => logout().catch((e) => toast(e.message))}>Switch Google account</Button>
+            </div>
+          }
         />
       );
+    }
     if (!data && workspaceError) return null;
     if (!data)
       return (
@@ -1811,7 +1919,10 @@ function App() {
       act(
         () => api("admin/delete", { entity, id: itemId }),
         `Deleted ${labelText || entity}.`,
-      );
+      ).then((saved) => {
+        if (saved && entity === "payments" && locatedPayment?.payment.id === itemId)
+          setLocatedPayment(null);
+      });
     }
 
     function csv() {
@@ -2121,9 +2232,6 @@ function App() {
               await refresh();
             }}
             edit={edit}
-            onPreviewTest={(testItem) =>
-              setModal({ type: "test_preview", item: testItem })
-            }
             onNavigateTab={navigateAdmin}
             onSelectBatch={(nextBatchId) => {
               setBatchId(nextBatchId);
@@ -2195,9 +2303,12 @@ function App() {
                 <Plus size={16} /> Create Trainer / Admin
               </Button>
             ) : adminTab === "payments" && isHeadAdmin ? (
-              <Button onClick={() => setModal({ type: "payment" })}>
-                <Plus size={16} /> Record payment
-              </Button>
+              <div className="row gap wrap">
+                <Button secondary onClick={() => setModal({ type: "payment_lookup" })}>Find payment</Button>
+                <Button onClick={() => setModal({ type: "payment" })}>
+                  <Plus size={16} /> Record payment
+                </Button>
+              </div>
             ) : adminTab === "reports" ? (
               <Button onClick={csv}>
                 <Download size={16} /> Export CSV
@@ -3032,7 +3143,10 @@ function App() {
             {adminTab === "payments" && (
               <div style={{ padding: "12px 16px" }}>
                 <div className="row between wrap gap"><h3>Student Fee Ledger</h3>
-                  <label>Batch <select aria-label="Filter fee payments by batch" value={paymentBatch} onChange={(e) => setPaymentBatch(e.target.value)}>
+                  <label>Batch <select aria-label="Filter fee payments by batch" value={paymentBatch} onChange={(e) => {
+                    setPaymentBatch(e.target.value);
+                    setLocatedPayment(null);
+                  }}>
                     <option value="all">All batches</option>
                     {a.batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select></label>
@@ -3042,6 +3156,14 @@ function App() {
                   immutable fee. Record payments against any student enrollment
                   below.
                 </p>
+                {locatedPayment && (
+                  <div className="info-strip" role="status">
+                    <strong>{locatedPayment.message}</strong>{" "}
+                    {locatedPayment.student_name} · {locatedPayment.batch_name} ·{" "}
+                    {money(locatedPayment.payment.amount, locatedPayment.currency)} ·{" "}
+                    {date(locatedPayment.payment.paid_at)} · Reference {locatedPayment.payment.reference}
+                  </div>
+                )}
                 {(() => {
                   const studentEnrollments = (a.enrollments || []).filter(
                     (enr) => {
@@ -3079,9 +3201,7 @@ function App() {
                               Number(cRow.fee) > 0
                                 ? Number(cRow.fee)
                                 : Number(enr.fee) || 0;
-                            const paidAmt = a.payments
-                              .filter((p) => p.enrollment_id === enr.id)
-                              .reduce((s, p) => s + p.amount, 0);
+                            const paidAmt = paidForEnrollment(a, enr.id);
                             const remAmt = Math.max(0, courseFee - paidAmt);
                             const cur = cRow?.currency || "INR";
                             return (
@@ -3231,7 +3351,9 @@ function App() {
                       <option value="image">Image (PNG / JPG / SVG)</option>
                       <option value="script">YAML / Shell / Python / JSON</option>
                       <option value="text">Markdown / TXT</option>
-                      <option value="recording">Video / Recording</option>
+                      <option value="recording">All recordings</option>
+                      <option value="audio">Audio recordings</option>
+                      <option value="video">Video recordings</option>
                       <option value="lab">Practice Lab</option>
                       <option value="guide">Guide / SOP</option>
                       <option value="live">Live Session</option>
@@ -3260,6 +3382,17 @@ function App() {
               </div>
             )}
             {adminTab === "tests" && (
+              <>
+              {assessmentBatchFilter !== "course_wide" && (
+                <AssessmentGenerationStatus
+                  batchId={assessmentBatchFilter === "all" ? "" : assessmentBatchFilter}
+                  onDraftReady={async (ids) => {
+                    if (ids.some((id) => !a.tests.some((test) => test.id === id))) {
+                      setAdminData(await api("admin/data"));
+                    }
+                  }}
+                />
+              )}
               <div
                 className="row between wrap gap"
                 style={{ padding: "12px 16px 8px" }}
@@ -3295,6 +3428,7 @@ function App() {
                   before publishing to students
                 </small>
               </div>
+              </>
             )}
             {adminTab === "submissions" && (
               <div
@@ -3471,7 +3605,7 @@ function App() {
                                     fmt.group !== "live"
                                   )
                                     return false;
-                                } else if (fmt.group !== contentFormatFilter) {
+                                } else if (fmt.group !== contentFormatFilter && fmt.id !== contentFormatFilter) {
                                   return false;
                                 }
                               }
@@ -4591,6 +4725,11 @@ function App() {
                 <kbd>⌕</kbd>
               </label>
             )}
+            {!appInstalled && (
+              <button type="button" className="button secondary campus-install-header" aria-label="Install campus app" onClick={installCampus}>
+                <Download size={16} aria-hidden="true" /> Install app
+              </button>
+            )}
             {(() => {
               const activeNotifications =
                 (adminMode ? adminData?.notifications : data?.notifications) ||
@@ -4740,6 +4879,8 @@ function App() {
                             profile: "Your campus profile",
                             result: "A little feedback goes a long way",
                             payment: "Record a payment",
+                            payment_lookup: "Find recorded payment",
+                            install_app: "Install the campus app",
                             review: "Review lab submission",
                             reply: "Reply to a query",
                             role: "Change account role",
@@ -4756,6 +4897,11 @@ function App() {
           close={() => {
             if (onboarding) setOnboarding(false);
             else if (examRunning.current) interruptAssessment("navigation");
+            else if (modal?.type === "assessment-start") {
+              if (examStarting.current) return;
+              leaveAssessmentFullscreen();
+              setModal(null);
+            }
             else setModal(modal?.previous || null);
           }}
         >
@@ -4763,12 +4909,7 @@ function App() {
             <ProfileForm
               user={boot.user}
               onboarding={onboarding}
-              onLogout={async () => {
-                await logout();
-                setModal(null);
-                setBoot(null);
-                setLoginRequired(true);
-              }}
+              onLogout={() => logout().catch((e) => toast(e.message))}
               save={async (values) => {
                 if (
                   await act(
@@ -4847,10 +4988,9 @@ function App() {
             <div className="prose">
               <div className="info-strip">
                 <span>
-                  <b>Supervised Full-Screen Assessment (100 Points):</b> This
-                  assessment opens in full-screen mode. Exiting full-screen,
-                  switching tabs or windows, minimizing, or leaving the page
-                  immediately ends your attempt.
+                  <b>Supervised assessment (100 points).</b> Check fullscreen
+                  before starting the timer. Once the test starts, leaving the
+                  assessment can end the attempt.
                 </span>
               </div>
               <p>
@@ -4864,9 +5004,15 @@ function App() {
                 feedback. Contact your trainer before starting if you need an
                 accommodation.
               </p>
-              <Button disabled={busy} onClick={() => startAssessment(modal.item)}>
-                Enter full-screen &amp; start assessment
-              </Button>
+              {modal.setup?.issue && <p className="form-error" role="alert">{modal.setup.issue}</p>}
+              {modal.setup?.ready ? (
+                <>
+                  <p role="status">{modal.setup.fullscreen ? "Fullscreen is ready." : "This browser uses a supervised browser window."}</p>
+                  <Button disabled={busy} onClick={() => startAssessment(modal.item, modal.setup)}>Start timed assessment</Button>
+                </>
+              ) : (
+                <Button disabled={busy} onClick={prepareAssessment}>Check fullscreen</Button>
+              )}
             </div>
           ) : modal.type === "request-retry" ? (
             <>
@@ -4962,19 +5108,30 @@ function App() {
                 }
               }}
             />
+          ) : modal.type === "install_app" ? (
+            <InstallInstructions />
+          ) : modal.type === "payment_lookup" ? (
+            <SimpleForm
+              fields={[["reference", "Bank or payment provider reference", "text"]]}
+              label="Find payment"
+              save={async ({ reference }) => {
+                const record = await api("admin/payment-lookup", { reference });
+                showRecordedPayment(record, "Recorded payment found.");
+              }}
+            />
           ) : modal.type === "payment" ? (
             <PaymentForm
               data={adminData}
               initialEnrollmentId={modal.enrollment_id}
               batchId={paymentBatch}
               save={async (values) => {
-                if (
-                  await act(
-                    () => api("admin/payment", values),
-                    "Payment recorded.",
-                  )
-                )
-                  setModal(null);
+                try {
+                  const record = await api("admin/payment", values);
+                  showRecordedPayment(record, record.already_recorded ? "Payment already recorded." : "Payment recorded.", Boolean(record.already_recorded));
+                } catch (error) {
+                  if (!error.recordedPayment?.payment) throw error;
+                  showRecordedPayment(error.recordedPayment, "This reference is already used for the payment shown below.");
+                }
               }}
             />
           ) : modal.type === "review" ? (
@@ -5424,25 +5581,25 @@ function App() {
                     <p>{s.feedback}</p>
                   </div>
                 ))}
-              <Button
-                secondary
-                onClick={async () => {
-                  if (install) {
-                    await install.prompt();
-                    setInstall(null);
-                  } else
-                    toast(
-                      "On Android, open this site in Chrome and choose ⋮ → Add to Home screen → Install.",
-                    );
-                }}
-              >
-                Install campus on your phone <Download size={15} />
-              </Button>
             </>
           ) : null}
         </Modal>
       )}
     </div>
+  );
+}
+
+function InstallInstructions() {
+  return (
+    <>
+      <p>Open this portal in your device’s browser and follow the steps below to add Arks Campus to your home screen or app launcher.</p>
+      <ul className="campus-install-steps">
+        <li><strong>Android · Chrome</strong><span>Menu (⋮) → Install and create shortcut or Add to Home screen → Install.</span></li>
+        <li><strong>iPhone or iPad · Safari</strong><span>Share → Add to Home Screen → Open as Web App (if shown) → Add.</span></li>
+        <li><strong>Computer · Chrome</strong><span>Menu (⋮) → Cast, save, and share → Install page as app.</span></li>
+        <li><strong>Computer · Microsoft Edge</strong><span>Menu (…) → More tools → Apps → Install this site as an app.</span></li>
+      </ul>
+    </>
   );
 }
 
@@ -5578,6 +5735,9 @@ function AssessmentPreviewModal({
             )}
             {q.explanation && (
               <p className="muted prewrap">Explanation: {q.explanation}</p>
+            )}
+            {q.source_quote && (
+              <p className="muted prewrap"><b>Class material excerpt</b><br />{q.source_quote}</p>
             )}
           </div>
         );
@@ -5818,9 +5978,7 @@ function Student360({
       <h4>Enrolled Batches ({enrollments.length})</h4>
       {enrollments.map((e) => {
         const b = data.batches.find((x) => x.id === e.batch_id);
-        const paid = data.payments
-          .filter((p) => p.enrollment_id === e.id)
-          .reduce((s, p) => s + p.amount, 0);
+        const paid = paidForEnrollment(data, e.id);
         const doneCount = data.completions.filter(
           (c) => c.user_id === student.id && c.batch_id === e.batch_id,
         ).length;
@@ -5977,6 +6135,7 @@ function SimpleForm({
   save,
   label = "Save changes",
   children,
+  noValidate = false,
 }) {
   const [values, setValues] = useState(initial),
     [saving, setSaving] = useState(false),
@@ -5994,7 +6153,7 @@ function SimpleForm({
     }
   }
   return (
-    <form className="form" onSubmit={submit}>
+    <form className="form" onSubmit={submit} noValidate={noValidate}>
       {children}
       {fields.map(([key, label, type, opts, help]) => (
         <label key={key}>
@@ -6034,6 +6193,7 @@ function SimpleForm({
               }
               step={key === "amount" ? "0.01" : undefined}
               min={key === "amount" ? "0.01" : undefined}
+              inputMode={key === "amount" ? "decimal" : undefined}
               type={type || "text"}
               value={values[key] ?? ""}
               onChange={(e) => setValues({ ...values, [key]: e.target.value })}
@@ -7462,9 +7622,10 @@ function PaymentForm({ data, initialEnrollmentId, batchId, save }) {
       cRow && cRow.id !== "unassigned" && Number(cRow.fee) > 0
         ? Number(cRow.fee)
         : Number(e.fee) || 0;
+    const paid = paidForEnrollment(data, e.id);
     return {
       value: e.id,
-      label: `${data.users.find((u) => u.id === e.user_id)?.name} · ${bRow?.name} · fee ${courseFee / 100}`,
+      label: `${data.users.find((u) => u.id === e.user_id)?.name} · ${bRow?.name} · ${money(Math.max(0, courseFee - paid), cRow?.currency || "INR")} outstanding`,
     };
   });
   if (!options.length) return <p>No student enrollments in this batch.</p>;
@@ -7475,17 +7636,29 @@ function PaymentForm({ data, initialEnrollmentId, batchId, save }) {
         provider reference to prevent duplicates.
       </p>
       <SimpleForm
+        noValidate
         initial={{
-          enrollment_id: initialEnrollmentId || options[0]?.value || "",
+          enrollment_id: options.some((option) => option.value === initialEnrollmentId) ? initialEnrollmentId : options[0].value,
           paid_at: new Date().toISOString().slice(0, 10),
         }}
         fields={[
           ["enrollment_id", "Student enrollment", "select", options],
-          ["amount", "Amount (major currency units)", "number"],
-          ["reference", "Unique payment reference", "text"],
+          ["amount", "Amount in the course currency (e.g. 1,500.00)", "text"],
+          ["reference", "Unique payment reference", "text", undefined, "Enter the transaction ID or receipt reference. For UPI, use the transaction’s unique ID from the receipt."],
           ["paid_at", "Payment date", "date"],
         ]}
-        save={(v) => save({ ...v, amount: Math.round(Number(v.amount) * 100) })}
+        save={(v) => {
+          if (!options.some((option) => option.value === v.enrollment_id)) throw new Error("Choose a student enrollment.");
+          const input = String(v.amount || "").trim();
+          const amount = Math.round(Number(input.replaceAll(",", "")) * 100);
+          if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d{1,2})?$/.test(input) || !Number.isSafeInteger(amount) || amount < 1) {
+            throw new Error("Enter a positive payment amount, such as 1,500.00.");
+          }
+          const reference = String(v.reference || "").trim();
+          if (!reference) throw new Error("Enter the bank or payment provider reference.");
+          if (!v.paid_at) throw new Error("Choose the payment date.");
+          return save({ ...v, amount, reference });
+        }}
         label="Record payment"
       />
     </>

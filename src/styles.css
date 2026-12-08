@@ -1659,21 +1659,6 @@ td small {
   flex-direction: column;
   gap: 20px;
 }
-.brand-text {
-  font-size: 50px;
-  letter-spacing: 4px;
-  color: var(--navy);
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  gap: 5px;
-}
-.brand-text span {
-  font-size: 8px;
-  letter-spacing: 3px;
-  margin-bottom: 20px;
-}
 .spin {
   animation: spin 1s linear infinite;
 }
@@ -3060,10 +3045,15 @@ td small {
 .source-path {
   display: block;
   font-family: monospace;
-  font-size: 9px;
-  color: #9aaebb;
+  font-size: .78rem;
+  color: #36566b;
   overflow-wrap: anywhere;
   line-height: 1.6;
+}
+.import-source {
+  display: grid;
+  gap: .3rem;
+  justify-items: start;
 }
 .import-meta {
   display: flex;
@@ -3272,6 +3262,15 @@ article.resource-card {
 }
 .login-panel details {
   margin-top: 25px;
+}
+.login-install { margin-inline-start: .5rem; margin-block: .4rem; }
+.campus-install-header { flex: none; min-height: 38px; padding-inline: .65rem; white-space: nowrap; }
+.campus-install-steps { display: grid; gap: .9rem; padding-inline-start: 1.25rem; }
+.campus-install-steps span { display: block; margin-top: .2rem; }
+@media (max-width: 450px) {
+  .campus-install-header { gap: .25rem; padding-inline: .4rem; font-size: .75rem; }
+  .campus-install-header + .notification { flex: none; }
+  .header-right .search input { width: 4.5rem; }
 }
 .login-panel form {
   display: grid;

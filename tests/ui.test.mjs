@@ -4,9 +4,18 @@ import fs from "node:fs/promises";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { api } from "../server/api.js";
+import { readApiResponse } from "../src/api-response.js";
 import { database, memoryBucket } from "../scripts/database.mjs";
+test("an upstream non-JSON failure preserves the HTTP status and shows a useful message", async () => {
+  await assert.rejects(readApiResponse(new Response("The service is unavailable.", { status: 503 })), {
+    status: 503, message: /campus service is temporarily unavailable/,
+  });
+  await assert.rejects(readApiResponse(Response.json({ error: "Sign in to access your campus." }, { status: 401 })), {
+    status: 401, message: "Sign in to access your campus.",
+  });
+});
 test("student and administrator DOM workflows render and assessment interaction saves results", async () => {
-  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', {
+  const dom = new JSDOM(await fs.readFile("index.html", "utf8"), {
     url: "https://campus.test",
   });
   Object.assign(globalThis, {
@@ -26,7 +35,10 @@ test("student and administrator DOM workflows render and assessment interaction 
     LOCAL_DEV_OWNER: "true",
   };
   const originalFetch = globalThis.fetch;
+  let readyToBoot;
+  const initialBootstrap = new Promise((resolve) => { readyToBoot = resolve; });
   globalThis.fetch = async (path, options = {}) => {
+    if (path === "/api/bootstrap") await initialBootstrap;
     const headers = new Headers(options.headers);
     headers.set("oai-authenticated-user-id", "owner");
     headers.set("oai-authenticated-user-email", "owner@arks.test");
@@ -58,6 +70,12 @@ test("student and administrator DOM workflows render and assessment interaction 
   }
   try {
     await settle(() => import("../.local/ui-test.mjs?test=" + Date.now()));
+    const splash = document.getElementById("campus-startup");
+    assert.equal(splash.hidden, false);
+    assert.match(splash.querySelector(".campus-startup-mark").getAttribute("src"), /icon\.svg/);
+    assert.equal(splash.querySelector(".campus-startup-lettering image").getAttribute("href"), "/campus-brand-lockup.png");
+    await settle(() => readyToBoot());
+    assert.equal(splash.hidden, true);
     assert.match(document.body.textContent, /Your next chapter starts here/);
     await settle(() =>
       document.querySelector('[aria-label="Close dialog"]').click(),
@@ -67,6 +85,13 @@ test("student and administrator DOM workflows render and assessment interaction 
         (b) => b.textContent.trim() === s,
       );
     await settle(() => button("Skip").click());
+    const portalInstall = () => document.querySelector('[aria-label="Install campus app"]');
+    assert.ok(portalInstall());
+    await settle(() => portalInstall().click());
+    const installGuide = document.querySelector('[role="dialog"]');
+    assert.match(installGuide.textContent, /Android.*Add to Home screen/);
+    assert.match(installGuide.textContent, /iPhone or iPad.*Open as Web App/);
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
     await settle(() => button("Switch to student view").click());
     await settle(() => button("Skip").click());
     assert.match(document.body.textContent, /Welcome back, Campus/);
@@ -119,6 +144,22 @@ test("student and administrator DOM workflows render and assessment interaction 
     await settle(() => button("+ Create Batch / Group").click());
     assert.ok(document.querySelector('input[type="date"]'));
     await settle(() => button("Close Form").click());
+    await env.DB.prepare(
+      "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created,status,result) VALUES ('weekly-status','generate_test','sandbox','weekly-preview',?,?,'running',?)",
+    ).bind(
+      JSON.stringify({ title: "Weekly assessment progress fixture", count: 50, source_ids: ["notes"] }),
+      new Date().toISOString(),
+      JSON.stringify({ questions: [{ prompt: "Question one" }], events: [{ stage: "batch_checked", at: new Date().toISOString(), accepted: 1, duplicates: 1, invalid: 0, saved: 1 }] }),
+    ).run();
+    await settle(() => button("Assessments & Labs").click());
+    const details = [...document.querySelectorAll("details")].find((entry) =>
+      entry.querySelector("summary")?.textContent === "Weekly assessment progress fixture",
+    );
+    assert.ok(details);
+    assert.equal(details.open, false);
+    await settle(() => details.querySelector("summary").click());
+    assert.equal(details.open, true);
+    assert.match(details.textContent, /1 saved, 1 duplicates skipped/);
     await settle(() => button("Switch to student view").click());
     await settle(() =>
       [...document.querySelectorAll("nav button")]
@@ -154,6 +195,127 @@ test("student and administrator DOM workflows render and assessment interaction 
       ).score,
       100,
     );
+    const workingFetch = globalThis.fetch;
+    let authApiAvailable = false;
+    globalThis.fetch = (path, options) => path === "/api/auth/config"
+      ? Promise.resolve(authApiAvailable
+        ? Response.json({ google_ready: true })
+        : new Response("The service is unavailable.", { status: 503 }))
+      : workingFetch(path, options);
+    await settle(() => button("Sign out").click());
+    assert.match(document.querySelector('[role="alert"]').textContent, /campus service is temporarily unavailable/);
+    assert.doesNotMatch(document.body.textContent, /awaiting configuration/);
+    authApiAvailable = true;
+    await settle(() => button("Retry sign-in connection").click());
+    assert.ok(document.querySelector('a[href="/api/auth/google/start"]'));
+    assert.ok(button("Install campus app"));
+    let promptCalls = 0;
+    await settle(() => {
+      const event = new dom.window.Event("beforeinstallprompt", { cancelable: true });
+      event.prompt = async () => {
+        promptCalls++;
+        return { outcome: "accepted" };
+      };
+      window.dispatchEvent(event);
+      assert.equal(event.defaultPrevented, true);
+    });
+    await settle(() => button("Install campus app").click());
+    assert.equal(promptCalls, 1);
+    assert.equal(button("Install campus app"), undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    dom.window.close();
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  }
+});
+
+test("student fullscreen setup can fail and recover without consuming an attempt", async () => {
+  const dom = new JSDOM(await fs.readFile("index.html", "utf8"), {
+    url: "https://campus.test", pretendToBeVisual: true,
+  });
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
+    sessionStorage: dom.window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator, configurable: true });
+  const env = { DB: await database(), BUCKET: memoryBucket(), LOCAL_DEV_OWNER: "true" };
+  const originalFetch = globalThis.fetch;
+  const startTokens = [];
+  let interrupts = 0, fullscreen = null, denied = true, closeWhileStarting = false;
+  Object.defineProperty(document, "fullscreenElement", { get: () => fullscreen });
+  document.hasFocus = () => true;
+  document.documentElement.requestFullscreen = async () => {
+    if (denied) throw new Error("Fullscreen blocked");
+    fullscreen = document.documentElement;
+  };
+  document.exitFullscreen = async () => { fullscreen = null; };
+  const call = (path, options = {}, user = "student") => {
+    const headers = new Headers(options.headers);
+    headers.set("oai-authenticated-user-id", user);
+    headers.set("oai-authenticated-user-email", user + "@arks.test");
+    return api(new Request(new URL(path, "https://campus.test"), { ...options, headers }), env);
+  };
+  await call("/api/bootstrap", {}, "owner");
+  await call("/api/admin/save", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entity: "invitations", values: { email: "student@arks.test", batch_id: "sandbox", fee: 0 } }),
+  }, "owner");
+  globalThis.fetch = async (path, options) => {
+    if (path === "/api/tests/start") {
+      startTokens.push(JSON.parse(options.body).session);
+      const response = await call(path, options);
+      if (closeWhileStarting) fullscreen = null;
+      return response;
+    }
+    if (path === "/api/tests/interrupt") interrupts++;
+    return call(path, options);
+  };
+  const bundle = ".local/ui-test-fullscreen.mjs";
+  await fs.mkdir(".local", { recursive: true });
+  await build({ entryPoints: ["src/main.jsx"], bundle: true, format: "esm", platform: "node",
+    outfile: bundle, packages: "external", loader: { ".css": "empty" } });
+  const { act } = await import("react");
+  const click = (label) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label).click();
+  const settle = (action) => act(async () => {
+    await action();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  try {
+    await settle(() => import("../" + bundle + "?test=" + Date.now()));
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
+    await settle(() => click("Skip"));
+    await settle(() => [...document.querySelectorAll("nav button")].find((b) => b.textContent.startsWith("Assessments")).click());
+    await settle(() => click("Start test"));
+    await settle(() => click("Check fullscreen"));
+    assert.match(document.querySelector('[role="alert"]').textContent, /blocked fullscreen/);
+    assert.equal(startTokens.length, 0);
+    denied = false;
+    await settle(() => click("Check fullscreen"));
+    fullscreen = null;
+    document.dispatchEvent(new dom.window.Event("fullscreenchange"));
+    await settle(() => click("Start timed assessment"));
+    assert.match(document.querySelector('[role="alert"]').textContent, /Fullscreen closed during setup/);
+    assert.equal(startTokens.length, 0);
+    assert.equal(interrupts, 0);
+    await settle(() => click("Check fullscreen"));
+    closeWhileStarting = true;
+    await settle(() => click("Start timed assessment"));
+    assert.match(document.querySelector('[role="alert"]').textContent, /continue the same timed session/);
+    assert.doesNotMatch(document.body.textContent, /Question 1 of 3/);
+    assert.equal(interrupts, 0);
+    closeWhileStarting = false;
+    await settle(() => click("Check fullscreen"));
+    await settle(() => click("Start timed assessment"));
+    assert.match(document.body.textContent, /Question 1 of 3/);
+    assert.equal(startTokens.length, 2);
+    assert.equal(startTokens[0], startTokens[1]);
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) AS total FROM attempts").first()).total, 1);
+    await settle(() => {
+      fullscreen = null;
+      document.dispatchEvent(new dom.window.Event("fullscreenchange"));
+    });
+    assert.equal(interrupts, 1);
+    assert.match(document.body.textContent, /Request an assessment retry/);
   } finally {
     globalThis.fetch = originalFetch;
     dom.window.close();
@@ -387,6 +549,8 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
 
     // Click Reject Selected (2)
     await settle(() => rejectBtn.click());
+    assert.match(document.body.textContent, /Reject 2 selected imports\?/);
+    await settle(() => button("Confirm rejection").click());
     assert.match(document.body.textContent, /Your review queue is clear/);
     const rejRows = (
       await env.DB.prepare(
@@ -395,6 +559,34 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     ).results;
     assert.equal(rejRows.length, 2);
     assert.ok(rejRows.every((r) => r.status === "rejected"));
+
+    for (const [extension, mime] of [["m4a", "audio/mp4"], ["mp4", "video/mp4"]]) {
+      const driveId = `drv_recording_${extension}`;
+      await env.DB.prepare(
+        "INSERT INTO import_items (id,source_id,generation,drive_file_id,revision,kind,title,topic,topic_order,source_path,source_url,mime,size,status,class_date,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      ).bind(
+        driveId, "src-1", 1, driveId, "v1", "recording", "Docker class", "Docker", 2,
+        `/DevOps Folder/recordings/Docker class.${extension}`,
+        `https://drive.google.com/file/d/${driveId}/view`, mime, 200, "pending", "2026-11-22", now,
+      ).run();
+    }
+    await settle(() => button("Refresh status").click());
+    assert.match(document.body.textContent, /Audio · M4A/);
+    assert.match(document.body.textContent, /Video · MP4/);
+    assert.match(document.body.textContent, /DevOps Folder\/recordings\/Docker class\.m4a/);
+    await settle(() => button("Select all visible").click());
+    const videoCard = [...document.querySelectorAll(".import-card")]
+      .find((card) => card.textContent.includes("Video · MP4"));
+    await settle(() => videoCard.querySelector(".button").click());
+    await settle(() => button("Reject this import").click());
+    assert.equal((await env.DB.prepare("SELECT status FROM import_items WHERE id='drv_recording_mp4'").first()).status, "rejected");
+    assert.equal((await env.DB.prepare("SELECT status FROM import_items WHERE id='drv_recording_m4a'").first()).status, "pending");
+    await settle(() => {
+      fileTypeSelect.value = "audio";
+      fileTypeSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.match(document.body.textContent, /Audio · M4A/);
+    assert.doesNotMatch(document.body.textContent, /Video · MP4/);
 
     // Switch to Student View -> Learning library -> verify Inline Image & PDF readers
     await settle(() => button("Switch to student view").click());
@@ -523,6 +715,12 @@ test("Students & Team cleanly separates Students, Trainers & Admins, and Batch G
         members: "",
       }),
     });
+    await globalThis.fetch("/api/admin/group-members", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batch_id: "sandbox", action: "add", emails: ["rohan.learner@arks.test"] }),
+    });
+    await env.DB.prepare("UPDATE enrollments SET fee=120000 WHERE user_id=(SELECT id FROM users WHERE email='rohan.learner@arks.test')").run();
 
     await settle(() =>
       import("../.local/ui-test-people.mjs?test=" + Date.now()),
@@ -605,6 +803,53 @@ test("Students & Team cleanly separates Students, Trainers & Admins, and Batch G
     );
     assert.match(document.body.textContent, /Recorded Payments History/);
     assert.ok(button("Record payment"), "Expected Record payment button");
+    const fetchCampus = globalThis.fetch;
+    let paymentSubmitted = false;
+    globalThis.fetch = async (path, options) => {
+      if (paymentSubmitted && ["/api/admin/data", "/api/campus?batch=sandbox"].includes(path)) {
+        return Response.json({ error: "Workspace refresh unavailable." }, { status: 503 });
+      }
+      const result = await fetchCampus(path, options);
+      if (path === "/api/admin/payment") paymentSubmitted = true;
+      return result;
+    };
+    await settle(() => button("Quick Record Payment").click());
+    const field = (label) => [...document.querySelectorAll('[role="dialog"] label')].find((entry) => entry.textContent.startsWith(label)).querySelector("input");
+    const setInput = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
+    const submitPayment = () => document.querySelector('[role="dialog"] button[type="submit"]').click();
+    await settle(() => submitPayment());
+    assert.match(document.querySelector('[role="dialog"] [role="alert"]').textContent, /Enter a positive payment amount/);
+    assert.equal(paymentSubmitted, false);
+    await settle(() => {
+      for (const [input, value] of [[field("Amount"), "1,050.25"], [field("Unique payment reference"), "PAYMENT-UI-TEST"]]) {
+        setInput.call(input, value);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      }
+    });
+    await settle(() => submitPayment());
+    assert.ok(paymentSubmitted);
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.match(document.body.textContent, /Payment recorded\./);
+    assert.match(document.querySelector(".table-panel").textContent, /PAYMENT-UI-TEST/);
+    assert.match(document.querySelector(".table-panel").textContent, /1,050\.25/);
+    assert.match(document.querySelector(".table-panel").textContent, /149\.75/);
+    assert.equal((await env.DB.prepare("SELECT amount FROM payments WHERE reference='PAYMENT-UI-TEST'").first()).amount, 105025);
+    globalThis.fetch = fetchCampus;
+    const batchFilter = document.querySelector('[aria-label="Filter fee payments by batch"]');
+    await settle(() => {
+      batchFilter.value = "all";
+      batchFilter.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await settle(() => button("Find payment").click());
+    await settle(() => {
+      const reference = field("Bank or payment provider reference");
+      setInput.call(reference, "PAYMENT-UI-TEST");
+      reference.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await settle(() => submitPayment());
+    assert.equal(batchFilter.value, "sandbox");
+    assert.match(document.querySelector(".table-panel [role='status']").textContent, /Recorded payment found.*Rohan Learner.*1,050\.25/);
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) AS count FROM payments WHERE reference='PAYMENT-UI-TEST'").first()).count, 1);
 
     // Tab 5: Creating Trainer & Admins
     await settle(() => button("Creating Trainer & Admins").click());

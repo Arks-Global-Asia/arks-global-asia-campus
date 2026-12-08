@@ -57,6 +57,16 @@ export function isBatchAssignedToTrainer(batchRow, user, includeUnassigned = tru
   return false;
 }
 
+export async function hasRequiredBatchGroupMembership(db, user, batch) {
+  if (!JSON.parse(batch.config || "{}").require_google_group) return true;
+  return Boolean(await one(
+    db,
+    "SELECT g.id FROM access_groups g JOIN group_members m ON m.group_id=g.id WHERE g.batch_id=? AND lower(trim(m.email))=?",
+    batch.id,
+    user.email.trim().toLowerCase(),
+  ));
+}
+
 export async function member(db, u, id) {
   const b = await one(db, "SELECT * FROM batches WHERE id=?", id);
   if (!b) fail(404, "Batch not found.");
@@ -73,15 +83,8 @@ export async function member(db, u, id) {
     ))
   )
     fail(403, "Batch access denied.");
-  if (!isStaff(u) && JSON.parse(b.config || "{}").require_google_group) {
-    const membership = await one(
-      db,
-      "SELECT g.id FROM access_groups g JOIN group_members m ON m.group_id=g.id WHERE g.batch_id=? AND m.email=?",
-      id,
-      u.email,
-    );
-    if (!membership) fail(403, "Group membership is required for this batch.");
-  }
+  if (!isStaff(u) && !(await hasRequiredBatchGroupMembership(db, u, b)))
+    fail(403, "Group membership is required for this batch.");
   return b;
 }
 

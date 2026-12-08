@@ -120,8 +120,14 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     kind: "daily",
     count: 1,
     source_ids: [note.id],
-    question_types: ["mcq"],
+    question_types: ["scenario"],
   };
+  for (const [id, kind, order] of [["lab-only-source", "lab", 1], ["uncovered-note", "notes", 100]]) {
+    await DB.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,published,created)
+      VALUES (?,'devops','sandbox',?,'Test material','Git',?,'A lesson about Git concepts and operations.',1,'2026-12-06T02:00:00.000Z')`)
+      .bind(id, kind, order).run();
+    assert.equal((await call("trainer", "admin/generate-test", { ...request, source_ids: [id] })).status, 400);
+  }
   const beforeFetch = globalThis.fetch;
   let woke = false;
   globalThis.fetch = async (url) => {
@@ -142,20 +148,40 @@ test("trainer Studio queues a generation request and the worker publishes a revi
       await call("service", "automation/jobs/claim", { id: queued.id })
     ).json();
     assert.equal(claim.kind, "generate_test");
+    assert.equal(claim.payload.concept_interview, true);
+    const skipped = await call("trainer", "admin/trigger-scheduled-tests", {
+      mode: "daily", batch_id: "sandbox", class_date: "2026-12-06",
+    });
+    assert.equal((await skipped.json()).results[0].reason, "no_class_materials");
+    const candidate = {
+      type: "scenario",
+      prompt: "A teammate wants to inspect which files changed before committing. What should they check and why?",
+      answer: "Use git status to see modified, staged, and untracked files.",
+      rubric: "Identify how to inspect the working tree before committing.",
+      source_quote: "Git status reports changes in the working tree.",
+    };
+    assert.equal((await call("service", "automation/jobs/generation-progress", {
+      id: queued.id, lease: claim.lease, stage: "batch_checked", candidates: [candidate],
+    })).status, 200);
+    const checkpoint = (stage, fields) => call("service", "automation/jobs/generation-progress", {
+      id: queued.id, lease: claim.lease, stage, ...fields,
+    });
+    assert.equal((await checkpoint("reviewing_uniqueness")).status, 200);
+    const rejected = await checkpoint("uniqueness_checked", {
+      review_result: { decisions: [{ index: 0, duplicate_of: null, supported: false }] },
+    });
+    assert.deepEqual((await rejected.json()).questions, []);
+    await checkpoint("batch_checked", {
+      candidates: [{ ...candidate, prompt: "Why would you check the working tree before staging files?" }],
+    });
+    assert.equal((await checkpoint("reviewing_uniqueness")).status, 200);
+    assert.equal((await checkpoint("uniqueness_checked", {
+      review_result: { decisions: [{ index: 0, duplicate_of: null, supported: true }] },
+    })).status, 200);
     const completed = await call("service", "automation/jobs/finish", {
       id: queued.id,
       lease: claim.lease,
-      result: {
-        questions: [
-          {
-            type: "mcq",
-            prompt: "Which Git command shows the working tree status?",
-            options: ["git status", "git log"],
-            answer: 0,
-            explanation: "It reports changes and untracked files.",
-          },
-        ],
-      },
+      result: { questions: [] },
     });
     assert.equal(completed.status, 200);
     const [draft] = (
@@ -179,6 +205,220 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     const campus = await (await call("learner", "campus?batch=sandbox")).json();
     assert.ok(campus.tests.some((item) => item.id === draft.id));
     assert.ok(campus.notifications.some((notice) => notice.kind === "test_published" && notice.entity_id === draft.id));
+  } finally {
+    globalThis.fetch = beforeFetch;
+  }
+});
+
+test("managed Azure weekly draft saves progress and resumes through DeepSeek after a failed step", async () => {
+  const { call, DB } = await fixture({
+    PORTAL_MANAGED_HTTP: true,
+    DEEPSEEK_API_KEY: "fixture-key",
+    DEEPSEEK_MODEL: "deepseek-chat",
+  });
+  await DB.prepare("UPDATE content SET created='2026-11-20T10:00:00.000Z' WHERE kind='notes' AND course_id='devops'").run();
+  const evidence = "Git status shows staged, modified, and untracked files in the working tree.";
+  await DB.prepare("UPDATE content SET body=? WHERE kind='notes' AND course_id='devops'").bind(evidence).run();
+  const beforeFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(String(url), "https://api.deepseek.com/chat/completions");
+    const request = JSON.parse(options.body);
+    assert.equal(request.model, "deepseek-flash");
+    assert.deepEqual(request.thinking, { type: "disabled" });
+    const input = JSON.parse(request.messages[1].content);
+    providerCalls++;
+    if (providerCalls === 2) return new Response(null, { status: 429 });
+    if (input.draft) return Response.json({ choices: [{ message: { content: JSON.stringify({
+      decisions: input.draft.map((_, index) => ({ index, duplicate_of: null, supported: true })),
+    }) } }] });
+    assert.match(request.messages[0].content, /written|writing/i);
+    assert.deepEqual([...new Set(input.requested_types)].sort(), ["scenario", "short_answer"]);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      questions: [{
+        type: input.requested_types[0], prompt: "What is specific to the untaught product?",
+        answer: "Recall an unsupported fact.", rubric: "Recall the feature.",
+        source_quote: "A fabricated excerpt about an untaught product.",
+      }, ...input.requested_types.map((type, index) => ({
+        type,
+        prompt: `Explain Git topic ${input.earlier_questions.length + index + 1}.`,
+        options: ["Git status", "Git log", "Git diff"],
+        matches: ["Working tree", "History", "Changes"],
+        answer: ["short_answer", "essay", "scenario", "code"].includes(type)
+          ? "Inspect the working tree with git status."
+          : ["matching", "ordering"].includes(type) ? [0, 1, 2]
+            : type === "multi_select" ? [0, 2] : 0,
+        accepted_answers: ["git status"],
+        explanation: "Git status shows the state of the working tree.",
+        rubric: "Technical accuracy and coverage of the key idea.",
+        source_quote: evidence,
+      }))],
+    }) } }] });
+  };
+  try {
+    const queue = await call("trainer", "admin/trigger-scheduled-tests", {
+      batch_id: "sandbox",
+      mode: "weekly",
+      week_start: "2026-11-16",
+      week_end: "2026-11-21",
+    });
+    assert.equal(queue.status, 200);
+    const [outcome] = (await queue.json()).results;
+    assert.equal(outcome.status, "queued");
+    assert.equal(providerCalls, 0);
+    const route = "admin/assessment-generation";
+    const advance = () => call("trainer", route, { id: outcome.job_id });
+    const status = async () => (await (await call("trainer", route + "?batch=sandbox")).json()).jobs[0];
+    assert.equal((await status()).can_advance, true);
+    assert.equal((await call("other", route, { id: outcome.job_id })).status, 403);
+    await advance();
+    assert.equal((await status()).generated_count, 7);
+    assert.equal((await status()).events.at(-1).invalid, 1);
+    await advance();
+    const failed = await status();
+    assert.equal(failed.can_retry, true);
+    assert.match(failed.error, /DeepSeek API returned HTTP 429/);
+    assert.equal(failed.generated_count, 7);
+    assert.equal((await call("trainer", "admin/retry-job", { id: outcome.job_id })).status, 200);
+
+    for (let saved = 7; saved < outcome.count; saved += 7) {
+      assert.equal((await status()).can_advance, true);
+      assert.equal((await advance()).status, 200);
+    }
+    assert.equal((await status()).status, "pending");
+    assert.equal((await advance()).status, 200);
+    const completed = await status();
+    assert.equal(completed.status, "complete");
+    assert.equal(completed.generated_count, outcome.count);
+    assert.equal(providerCalls, Math.ceil(outcome.count / 7) + 2);
+    const admin = await (await call("trainer", "admin/data")).json();
+    const draft = admin.tests.find((item) => item.id === outcome.test_id);
+    assert.equal(draft.published, 0);
+    assert.equal(JSON.parse(draft.questions).length, outcome.count);
+    assert.ok(admin.notifications.some((notice) => notice.kind === "draft_test_ready" && notice.entity_id === draft.id));
+  } finally {
+    globalThis.fetch = beforeFetch;
+  }
+});
+
+test("weekly worker replaces duplicates within the draft and from prior weekly assessments", async () => {
+  const { call, DB } = await fixture({ IMPORTER_TOKEN_SHA256: await hash("test-importer") });
+  await DB.prepare("UPDATE content SET created='2026-11-24T10:00:00.000Z' WHERE kind='notes' AND course_id='devops'").run();
+  const response = await call("trainer", "admin/trigger-scheduled-tests", {
+    batch_id: "sandbox", mode: "weekly", week_start: "2026-11-23", week_end: "2026-11-27", count: 50,
+  });
+  assert.equal(response.status, 200);
+  const [weekly] = (await response.json()).results;
+  const id = weekly.job_id;
+  // Reproduce a previous failed attempt for the same weekly range.
+  await DB.prepare("INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created,status,error) SELECT 'earlier-week','generate_test',batch_id,entity_id,payload,'2026-11-28T12:00:00.000Z','failed','Duplicate questions' FROM engine_jobs WHERE id=?").bind(id).run();
+  const lease = (await (await call("service", "automation/jobs/claim", { id })).json()).lease;
+  assert.ok(lease);
+  const checkpoint = (stage, fields) => call("service", "automation/jobs/generation-progress", { id, lease, stage, ...fields });
+  assert.equal((await checkpoint("requesting_questions", { lease: "invalid" })).status, 409);
+  assert.equal((await call("trainer", "automation/jobs/generation-progress", { id, lease, stage: "requesting_questions" })).status, 401);
+  await checkpoint("reading_sources");
+  await checkpoint("requesting_questions");
+  const raw = (type, i) => ({
+    type, prompt: `Test class concept ${i}?`, options: ["One", "Two", "Three"],
+    matches: ["First", "Second", "Third"],
+    answer: ["short_answer", "essay", "scenario", "code"].includes(type) ? "Use the documented approach."
+      : ["matching", "ordering"].includes(type) ? [0, 1, 2] : type === "multi_select" ? [0, 2] : 0,
+    accepted_answers: ["one"],
+    rubric: "Credit the reasoning behind the approach.",
+    source_quote: "Git status shows the state of the working tree.",
+  });
+  const job = await DB.prepare("SELECT payload FROM engine_jobs WHERE id=?").bind(id).first();
+  const types = JSON.parse(job.payload).question_types;
+  const previousPrompt = "Which Git command shows modified files in the working tree?";
+  await DB.prepare("INSERT INTO tests(id,course_id,title,kind,topic_order,duration,questions,published,batch_id) VALUES ('earlier-weekly-test','devops','Prior week','weekly',1,30,?,1,'sandbox')")
+    .bind(JSON.stringify([{ ...raw(types[0], 90), prompt: previousPrompt }])).run();
+  const first = raw(types[0], 0);
+  const duplicate = { ...first, prompt: "  TEST  class concept 0." };
+  const checked = await checkpoint("batch_checked", { candidates: [first, duplicate, { type: types[1] }] });
+  assert.equal(checked.status, 200);
+  assert.equal((await checked.json()).questions.length, 1);
+  const status = async () => (await (await call("trainer", "admin/assessment-generation?batch=sandbox")).json()).jobs;
+  const [progress] = await status();
+  assert.equal((await status()).length, 1);
+  assert.equal(progress.generated_count, 1);
+  assert.equal(progress.question_count, 50);
+  assert.equal(progress.status, "running");
+  assert.equal(progress.events.at(-1).duplicates, 1);
+  assert.equal(progress.events.at(-1).invalid, 1);
+  assert.equal(progress.questions, undefined);
+  let saved = [first];
+  while (saved.length < 50) {
+    const candidates = Array.from({ length: Math.min(10, 50 - saved.length) }, (_, index) => raw(types[(saved.length + index) % types.length], saved.length + index));
+    const result = await checkpoint("batch_checked", { candidates });
+    assert.equal(result.status, 200);
+    saved = (await result.json()).questions;
+  }
+  const finish = () => call("service", "automation/jobs/finish", { id, lease, result: { questions: saved } });
+  assert.equal((await finish()).status, 400);
+  const { review } = await (await checkpoint("reviewing_uniqueness")).json();
+  assert.equal(review.input.history[0].prompt, previousPrompt);
+  assert.equal((await checkpoint("uniqueness_checked", { review_result: { decisions: [] } })).status, 400);
+  const decide = (questions, duplicates = {}) => questions.map((_, index) => ({
+    index, duplicate_of: duplicates[index] || null, supported: true,
+  }));
+  const afterReview = await (await checkpoint("uniqueness_checked", {
+    review_result: { decisions: decide(saved, { 48: "draft:0", 49: "history:0" }) },
+  })).json();
+  assert.equal(afterReview.questions.length, 48);
+  const removed = saved.slice(48).map((question) => question.prompt);
+  saved = (await (await checkpoint("batch_checked", {
+    candidates: [raw(saved[48].type, 51), raw(saved[49].type, 52)],
+  })).json()).questions;
+  assert.equal(saved.length, 50);
+  assert.ok(saved.every((question) => !removed.includes(question.prompt)));
+  await checkpoint("reviewing_uniqueness");
+  assert.equal((await checkpoint("uniqueness_checked", { review_result: { decisions: decide(saved) } })).status, 200);
+  assert.equal((await checkpoint("finishing_draft")).status, 200);
+  assert.equal((await finish()).status, 200);
+  const [completed] = await status();
+  assert.equal(completed.generated_count, 50);
+  assert.equal(completed.events.at(-1).stage, "finishing_draft");
+  assert.equal(completed.status, "complete");
+  const draft = await DB.prepare("SELECT published FROM tests WHERE id=?").bind(weekly.test_id).first();
+  assert.equal(draft.published, 0);
+});
+
+test("written grading gives full credit for a concise correct answer and zero for blank", async () => {
+  const { call, DB } = await fixture({ DEEPSEEK_API_KEY: "fixture-key" });
+  const question = {
+    type: "scenario", prompt: "How can you undo a shared Git commit and preserve its history?",
+    answer: "Run git revert against the commit. It creates a new commit that reverses the original changes without rewriting shared history.",
+    rubric: "Explain that reverting records the inverse change without rewriting history.",
+    marks: 50,
+  };
+  await DB.prepare(`INSERT INTO tests(id,course_id,title,kind,topic_order,duration,questions,published,batch_id)
+    VALUES ('written-git','devops','Written interview','daily',1,30,?,1,'sandbox')`)
+    .bind(JSON.stringify([question, { ...question, prompt: "Explain an alternate case." }])).run();
+  const reply = "Revert it with an inverse commit.";
+  const beforeFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, request) => {
+    const [instructions, input] = JSON.parse(request.body).messages;
+    if (Array.isArray(JSON.parse(input.content))) {
+      assert.match(instructions.content, /full marks to a short, accurate response/);
+      assert.match(instructions.content, /sound alternative approaches/);
+      assert.equal(JSON.parse(input.content)[0].student_answer, reply);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({
+        feedback: [{ marks: 50, feedback: "Correct. An inverse commit preserves history." }, { marks: 50, feedback: "Blank." }],
+      }) } }] });
+    }
+    return Response.json({ choices: [{ message: { content: "{}" } }] });
+  };
+  try {
+    const start = await call("learner", "tests/start", { batch_id: "sandbox", test_id: "written-git", session: "written-session" });
+    assert.equal(start.status, 200);
+    const attempt = await start.json();
+    const submit = await call("learner", "tests/submit", { attempt_id: attempt.id, session: attempt.session, answers: [reply, ""] });
+    assert.equal(submit.status, 200);
+    const result = await submit.json();
+    assert.equal(result.grading_status, "complete");
+    assert.equal(result.score, 50);
+    assert.deepEqual(result.feedback.map((item) => item.marks), [50, 0]);
   } finally {
     globalThis.fetch = beforeFetch;
   }

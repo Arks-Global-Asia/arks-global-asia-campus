@@ -1,6 +1,7 @@
 import { notifyCampus } from "./push.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
 import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
+import { detectResourceFormat } from "../shared/formats.js";
 
 const now = () => new Date().toISOString(),
   uuid = () => crypto.randomUUID();
@@ -165,8 +166,7 @@ export function classifyMaterial(name, path, mime = "", sourceConfig = {}) {
     return "test_link";
   if (
     /recording/.test(s) ||
-    mime.startsWith("video/") ||
-    mime.startsWith("audio/")
+    detectResourceFormat({ name, mime }).group === "recording"
   )
     return "recording";
   if (/lab_questions|(^|[ /_-])labs?([ /_.-]|$)/.test(s)) return "lab";
@@ -306,7 +306,11 @@ export async function automationState(db, u = null) {
   );
   let items = await all(
     db,
-    "SELECT i.*,f.name file_name,f.mime file_mime,s.batch_id,b.name batch_name,b.config batch_config FROM import_items i LEFT JOIN files f ON f.id=i.file_id JOIN automation_sources s ON s.id=i.source_id JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500",
+    `SELECT i.*,f.name file_name,f.mime file_mime,s.batch_id,b.name batch_name,b.config batch_config,
+      CASE WHEN i.generation=s.generation THEN s.folder_name END source_folder_name,
+      CASE WHEN i.generation=s.generation THEN s.folder_id END source_folder_id
+      FROM import_items i LEFT JOIN files f ON f.id=i.file_id JOIN automation_sources s ON s.id=i.source_id
+      JOIN batches b ON b.id=s.batch_id ORDER BY i.created DESC LIMIT 500`,
   );
   let runs = await all(
     db,
@@ -396,15 +400,16 @@ export async function adminAutomation(req, env, u) {
     if (d.action === "reject") {
       if (i.status !== "pending" && i.status !== "restricted")
         fail(409, "This revision has already been reviewed or is restricted.");
-      await run(
+      const rejected = await run(
         db,
-        "UPDATE import_items SET status='rejected',kind=COALESCE(?,kind),review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?",
-        requestedKind === "private" ? "private" : null,
+        "UPDATE import_items SET status='rejected',review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND status IN ('pending','restricted') AND generation=(SELECT generation FROM automation_sources WHERE id=?)",
         String(d.note || "").slice(0, 2000),
         u.id,
         now(),
         i.id,
+        i.source_id,
       );
+      if (!rejected.meta?.changes) fail(409, "This import changed during review. Refresh the inbox.");
       await audit(db, u.id, "reject:import", i.id);
       return response({ ok: true });
     }
@@ -660,10 +665,13 @@ export async function adminAutomation(req, env, u) {
     for (const itemId of uniqueIds) {
       const row = await one(
         db,
-        "SELECT id,status FROM import_items WHERE id=? AND status IN ('pending','restricted')",
+        "SELECT i.id,i.source_id,s.batch_id FROM import_items i JOIN automation_sources s ON s.id=i.source_id AND s.generation=i.generation WHERE i.id=? AND i.status IN ('pending','restricted')",
         itemId,
       );
-      if (row) eligible.push(row);
+      if (row) {
+        await member(db, u, row.batch_id);
+        eligible.push(row);
+      }
     }
     const reviewNote = String(d.note || "Bulk rejected").slice(0, 2000);
     const timestamp = now();
@@ -672,9 +680,9 @@ export async function adminAutomation(req, env, u) {
         ...eligible.map((row) =>
           db
             .prepare(
-              "UPDATE import_items SET status='rejected',review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND status IN ('pending','restricted')",
+              "UPDATE import_items SET status='rejected',review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND status IN ('pending','restricted') AND generation=(SELECT generation FROM automation_sources WHERE id=?)",
             )
-            .bind(reviewNote, u.id, timestamp, row.id),
+            .bind(reviewNote, u.id, timestamp, row.id, row.source_id),
         ),
         db
           .prepare(
@@ -718,7 +726,7 @@ async function authenticate(req, env) {
 async function activeRun(db, id) {
   const r = await one(
     db,
-    "SELECT r.*,s.folder_id,s.enabled,s.config source_config,s.generation current_generation FROM import_runs r JOIN automation_sources s ON s.id=r.source_id WHERE r.id=?",
+    "SELECT r.*,s.folder_id,s.folder_name,s.enabled,s.config source_config,s.generation current_generation FROM import_runs r JOIN automation_sources s ON s.id=r.source_id WHERE r.id=?",
     id,
   );
   if (
@@ -930,6 +938,8 @@ export async function serviceAutomation(req, env) {
         size = Number(v.size || 0);
       if (!Number.isSafeInteger(size) || size < 0)
         fail(400, "Invalid file size.");
+      const relativeFolder = path.replace(/^batch(?:\/|$)/, "").replace(/^\/+|\/+$/g, "");
+      const sourcePath = "/" + [r.folder_name || "Connected Drive folder", relativeFolder, name].filter(Boolean).join("/");
       const warning =
         kind === "private"
           ? "Instructor-only, excluded folder/type, draft, or result data. Override category only if confirmed safe for students."
@@ -938,13 +948,15 @@ export async function serviceAutomation(req, env) {
             : "Drive links retain their existing sharing permissions. A copied attachment can be opened within the portal after approval.";
       const old = await one(
         db,
-        "SELECT id,status,file_id,class_date FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
+        "SELECT id,status,file_id,class_date,source_path,mime FROM import_items WHERE source_id=? AND generation=? AND drive_file_id=? AND revision=?",
         r.source_id,
         r.generation,
         v.drive_file_id,
         revision,
       );
       if (old) {
+        if (old.source_path !== sourcePath || old.mime !== mime)
+          await run(db, "UPDATE import_items SET source_path=?,mime=? WHERE id=?", sourcePath, mime, old.id);
         if (old.status === "restricted" && kind !== "private") {
           await run(
             db,
@@ -979,7 +991,7 @@ export async function serviceAutomation(req, env) {
           ? "Needs topic review"
           : `Day ${order}`,
         Math.min(100, Math.max(1, order)),
-        path,
+        sourcePath,
         url,
         mime,
         size,

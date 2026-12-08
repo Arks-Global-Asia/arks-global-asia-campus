@@ -197,18 +197,22 @@ export async function authRoutes(req, env) {
     }
     if (claims.nonce !== saved.verifier || claims.email_verified !== true)
       fail(403, "A verified Google email is required.");
-    const email = String(claims.email).toLowerCase(),
-      invites = await rows(
+    const email = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
+    if (!email) fail(403, "A verified Google email is required.");
+    const invites = await rows(
         db,
-        "SELECT * FROM invitations WHERE email=?",
+        "SELECT * FROM invitations WHERE lower(trim(email))=?",
         email,
       ),
       groups = await rows(
         db,
-        "SELECT g.* FROM access_groups g JOIN group_members m ON m.group_id=g.id WHERE m.email=?",
+        "SELECT g.* FROM access_groups g JOIN group_members m ON m.group_id=g.id WHERE lower(trim(m.email))=?",
         email,
       );
-    let u = await one(db, "SELECT * FROM users WHERE email=?", email);
+    const matchedUsers = await rows(db, "SELECT * FROM users WHERE lower(trim(email))=? LIMIT 2", email);
+    if (matchedUsers.length > 1)
+      fail(409, "Multiple campus profiles use this email. Ask your administrator to verify your account.");
+    let [u] = matchedUsers;
     if (u && !u.active) fail(403, "Your account is disabled.");
     if (!invites.length && !groups.length && !isStaff(u))
       fail(403, "Your administrator has not granted access to this email.");

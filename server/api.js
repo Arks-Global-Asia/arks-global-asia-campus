@@ -26,6 +26,7 @@ import {
   staff,
   isStaff,
   isBatchAssignedToTrainer,
+  hasRequiredBatchGroupMembership,
   verifyOrigin,
 } from "./common.js";
 import { authRoutes, sessionUser } from "./auth.js";
@@ -338,7 +339,8 @@ async function handle(req, env) {
     }
     await purgeTestSandboxBatchIfRealBatchExists(db);
     await syncEnrollmentFeesToCourse(db);
-    let batches = isStaff(u)
+    const staffUser = isStaff(u);
+    let batches = staffUser
       ? await rows(db, "SELECT * FROM batches ORDER BY start_date DESC")
       : await rows(
           db,
@@ -348,24 +350,23 @@ async function handle(req, env) {
     if (u.role === "trainer") {
       batches = batches.filter((b) => isBatchAssignedToTrainer(b, u));
     }
-    const courses = isStaff(u)
+    const pendingGroupBatches = [];
+    if (!staffUser) {
+      const permitted = [];
+      for (const b of batches) {
+        if (await hasRequiredBatchGroupMembership(db, u, b)) permitted.push(b);
+        else pendingGroupBatches.push({ id: b.id, name: b.name });
+      }
+      batches = permitted;
+    }
+    const courses = staffUser
       ? await rows(db, "SELECT * FROM courses")
       : await rows(
           db,
           "SELECT DISTINCT c.* FROM courses c JOIN batches b ON b.course_id=c.id JOIN enrollments e ON e.batch_id=b.id WHERE e.user_id=?",
           u.id,
         );
-    if (!isStaff(u)) {
-      const permitted = [];
-      for (const b of batches) {
-        try {
-          await member(db, u, b.id);
-          permitted.push(b);
-        } catch {}
-      }
-      batches = permitted;
-    }
-    return json({ user: u, batches, courses });
+    return json({ user: u, batches, courses, pending_group_batches: pendingGroupBatches });
   }
   if (p === "/api/profile" && req.method === "POST") {
     const d = await req.json();
@@ -385,7 +386,9 @@ async function handle(req, env) {
     const b = await member(db, u, batch);
     const content = await rows(
       db,
-      "SELECT c.*, f.name AS file_name, f.mime AS file_mime FROM content c LEFT JOIN files f ON f.id = c.file_id WHERE c.course_id=? AND (c.batch_id IS NULL OR c.batch_id=?) AND c.published=1 ORDER BY c.topic_order, c.created",
+      `SELECT c.*, f.name AS file_name, f.mime AS file_mime,
+        CASE WHEN c.kind='recording' THEN (SELECT i.mime FROM import_items i WHERE i.content_id=c.id AND i.status='published' ORDER BY i.reviewed_at DESC LIMIT 1) END AS source_mime
+        FROM content c LEFT JOIN files f ON f.id = c.file_id WHERE c.course_id=? AND (c.batch_id IS NULL OR c.batch_id=?) AND c.published=1 ORDER BY c.topic_order, c.created`,
       b.course_id,
       batch,
     );
@@ -1051,6 +1054,28 @@ async function requireTeachingScope(db, u, entity) {
   } else admin(u);
 }
 
+async function recordedPayment(db, reference) {
+  const row = await one(db, `SELECT p.*,e.batch_id,e.fee,u.name AS student_name,b.name AS batch_name,c.currency,
+    (SELECT SUM(other.amount) FROM payments other WHERE other.enrollment_id=e.id) AS paid_total
+    FROM payments p JOIN enrollments e ON e.id=p.enrollment_id
+    JOIN users u ON u.id=e.user_id JOIN batches b ON b.id=e.batch_id
+    JOIN courses c ON c.id=b.course_id WHERE p.reference=?`, reference);
+  if (!row) return null;
+  const { batch_id, fee, student_name, batch_name, currency, paid_total, ...payment } = row;
+  return { payment, batch_id, fee, student_name, batch_name, currency, paid_total: Number(paid_total) };
+}
+
+function existingPaymentResponse(record, enrollmentId, amount, paidAt) {
+  const matches = record.payment.enrollment_id === enrollmentId &&
+    Number(record.payment.amount) === amount &&
+    String(record.payment.paid_at).slice(0, 10) === String(paidAt).slice(0, 10);
+  if (matches) return json({ ...record, ok: true, already_recorded: true });
+  return json({
+    ...record,
+    error: "This reference belongs to a payment already on file. Review the student, batch, amount, and date.",
+  }, 409);
+}
+
 async function adminApi(req, db, u, p, env) {
   if (p === "/api/admin/data" && req.method === "GET") {
     await purgeTestSandboxBatchIfRealBatchExists(db);
@@ -1085,13 +1110,21 @@ async function adminApi(req, db, u, p, env) {
       } else if (n === "content") {
         data.content = await rows(
           db,
-          "SELECT c.*, f.name AS file_name, f.mime AS file_mime, (SELECT MAX(NULLIF(i.class_date, '')) FROM import_items i WHERE i.content_id=c.id AND i.status='published') AS class_date FROM content c LEFT JOIN files f ON f.id = c.file_id ORDER BY c.created DESC LIMIT 5000",
+          `SELECT c.*, f.name AS file_name, f.mime AS file_mime,
+            (SELECT MAX(NULLIF(i.class_date, '')) FROM import_items i WHERE i.content_id=c.id AND i.status='published') AS class_date,
+            CASE WHEN c.kind='recording' THEN (SELECT i.mime FROM import_items i WHERE i.content_id=c.id AND i.status='published' ORDER BY i.reviewed_at DESC LIMIT 1) END AS source_mime
+            FROM content c LEFT JOIN files f ON f.id = c.file_id ORDER BY c.created DESC LIMIT 5000`,
         );
       } else if (n === "submissions") {
         data.submissions = await rows(
           db,
           "SELECT s.*, f.name AS file_name, f.mime AS file_mime FROM submissions s LEFT JOIN files f ON f.id = s.file_id ORDER BY s.created DESC LIMIT 5000",
         );
+      } else if (n === "payments") {
+        data.payments = await rows(db, "SELECT * FROM payments ORDER BY paid_at DESC,id DESC LIMIT 5000");
+        data.payment_totals = Object.fromEntries((await rows(db,
+          "SELECT enrollment_id,SUM(amount) AS total FROM payments GROUP BY enrollment_id",
+        )).map((row) => [row.enrollment_id, Number(row.total)]));
       } else data[n] = await rows(db, `SELECT * FROM ${n} LIMIT 5000`);
     }
     if (u.role === "trainer") {
@@ -1917,45 +1950,50 @@ async function adminApi(req, db, u, p, env) {
     await log(db, u, "complete:session", session.id);
     return json({ ok: true, recording_id: recordingId });
   }
+  if (action === "payment-lookup") {
+    admin(u);
+    const record = await recordedPayment(db, required(d.reference, "Payment reference"));
+    if (!record) fail(404, "No recorded payment matches this reference.");
+    return json(record);
+  }
   if (action === "payment") {
     admin(u);
+    const amount = integer(d.amount, "Payment amount", 1);
+    const ref = required(d.reference, "Payment reference");
+    if (!d.paid_at || isNaN(Date.parse(d.paid_at)))
+      fail(400, "Choose a payment date.");
+    const enrollmentId = required(d.enrollment_id, "Student enrollment");
+    const existing = await recordedPayment(db, ref);
+    if (existing) return existingPaymentResponse(existing, enrollmentId, amount, d.paid_at);
     await syncEnrollmentFeesToCourse(db);
     const enrollment = await one(
       db,
       "SELECT * FROM enrollments WHERE id=?",
-      d.enrollment_id,
+      enrollmentId,
     );
     if (!enrollment) fail(400, "Choose an enrollment.");
-    const amount = integer(d.amount, "amount", 1);
-    const paid = await one(
-      db,
-      "SELECT COALESCE(SUM(amount),0) total FROM payments WHERE enrollment_id=?",
-      enrollment.id,
-    );
-    if (amount + paid.total > enrollment.fee)
-      fail(400, "Payment exceeds outstanding fees.");
-    const ref = required(d.reference, "Payment reference");
-    if (await one(db, "SELECT id FROM payments WHERE reference=?", ref))
-      fail(400, "This payment reference is already recorded.");
-    if (!d.paid_at || isNaN(Date.parse(d.paid_at)))
-      fail(400, "Choose a payment date.");
-    const recorded = await run(
-      db,
-      "INSERT INTO payments (id,enrollment_id,amount,reference,paid_at) SELECT ?,?,?,?,? WHERE ? <= (SELECT fee-COALESCE((SELECT SUM(amount) FROM payments WHERE enrollment_id=?),0) FROM enrollments WHERE id=?)",
-      id(),
-      enrollment.id,
-      amount,
-      ref,
-      d.paid_at,
-      amount,
-      enrollment.id,
-      enrollment.id,
-    );
-    if (recorded.meta?.changes === 0)
-      fail(400, "Payment exceeds outstanding fees.");
-    await log(db, u, "record:payment", enrollment.id);
+    const payment = { id: id(), enrollment_id: enrollment.id, amount, reference: ref, paid_at: d.paid_at };
+    const recordedAt = now();
+    await db.batch([
+      // Update and lock this enrollment before checking its outstanding balance.
+      db.prepare("UPDATE enrollments SET fee=fee WHERE id=?").bind(enrollment.id),
+      db.prepare(`INSERT INTO payments (id,enrollment_id,amount,reference,paid_at)
+        SELECT ?,?,?,?,? FROM enrollments e WHERE e.id=?
+        AND ? <= e.fee - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.enrollment_id=e.id),0)
+        ON CONFLICT(reference) DO NOTHING`).bind(
+        payment.id, enrollment.id, amount, ref, d.paid_at, enrollment.id, amount,
+      ),
+      db.prepare(`INSERT INTO audit (id,actor,action,entity,created)
+        SELECT ?,?,'record:payment',?,? FROM payments WHERE id=?`).bind(
+        id(), u.id, enrollment.id, recordedAt, payment.id,
+      ),
+    ]);
+    const record = await recordedPayment(db, ref);
+    if (!record) fail(400, "Payment exceeds outstanding fees.");
+    if (record.payment.id !== payment.id)
+      return existingPaymentResponse(record, enrollmentId, amount, d.paid_at);
     await notifyCampus(env, { userId: enrollment.user_id });
-    return json({ ok: true });
+    return json({ ...record, ok: true });
   }
   if (action === "review") {
     const s = await one(db, "SELECT * FROM submissions WHERE id=?", d.id);

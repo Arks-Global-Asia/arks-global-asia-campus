@@ -1,7 +1,9 @@
 import CampusPolicies from "./CampusPolicies.jsx";
+import { readApiResponse } from "./api-response.js";
 import { QUESTION_TYPES } from "../shared/assessment.js";
+import { INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES } from "../shared/interview.js";
 import { detectResourceFormat } from "../shared/formats.js";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 export async function request(path, body) {
   const r = await fetch(
@@ -14,9 +16,139 @@ export async function request(path, body) {
         }
       : {},
   );
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.error || "Request failed.");
-  return d;
+  return readApiResponse(r);
+}
+
+export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
+  const [jobs, setJobs] = useState([]);
+  const [working, setWorking] = useState("");
+  const [retrying, setRetrying] = useState("");
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const stepInFlight = useRef(null);
+  const refreshDrafts = useRef(onDraftReady);
+  refreshDrafts.current = onDraftReady;
+  const refreshStatus = () => setRevision((value) => value + 1);
+
+  useEffect(() => {
+    let active = true;
+    let timer;
+    const refreshed = new Set();
+    const query = batchId ? "?batch=" + encodeURIComponent(batchId) : "";
+    async function poll() {
+      let delay = 5000;
+      try {
+        const result = await request("admin/assessment-generation" + query);
+        if (!active) return;
+        setJobs(result.jobs);
+        setError("");
+        const ready = result.jobs.filter((job) => job.status === "complete" && !refreshed.has(job.entity_id));
+        if (ready.length) {
+          await refreshDrafts.current?.(ready.map((job) => job.entity_id));
+          ready.forEach((job) => refreshed.add(job.entity_id));
+        }
+        const next = result.jobs.find((job) => job.can_advance);
+        if (active && next && !stepInFlight.current) {
+          setWorking(next.id);
+          stepInFlight.current = request("admin/assessment-generation", { id: next.id })
+            .catch((e) => {
+              if (active) setError(e instanceof SyntaxError ? "The portal did not return a generation status. Checking again shortly." : e.message);
+            })
+            .finally(() => {
+              stepInFlight.current = null;
+              setWorking("");
+            });
+        }
+        if (stepInFlight.current || result.jobs.some((job) => job.status === "running")) delay = 2000;
+      } catch (e) {
+        if (active) setError(e instanceof SyntaxError ? "The portal did not return a generation status. Checking again shortly." : e.message);
+      } finally {
+        if (active) {
+          timer = setTimeout(poll, delay);
+        }
+      }
+    }
+    poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [batchId, revision]);
+
+  async function retry(id) {
+    setRetrying(id);
+    try {
+      await request("admin/retry-job", { id });
+      refreshStatus();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setRetrying("");
+    }
+  }
+
+  function eventLabel(event) {
+    switch (event.stage) {
+      case "retry_queued": return "Retry requested. Any saved questions will be reused.";
+      case "reading_sources": return "Reading approved class materials.";
+      case "requesting_questions": return `DeepSeek is generating up to ${event.requested} questions.`;
+      case "batch_checked": return `${event.accepted} saved, ${event.duplicates} duplicates skipped, ${event.invalid} invalid or unneeded. ${event.saved} saved in total.`;
+      case "reviewing_uniqueness": return "DeepSeek is reviewing the draft for repeated questions and checking the lesson evidence for written interviews.";
+      case "uniqueness_checked": return event.duplicates || event.unsupported
+        ? `DeepSeek flagged ${event.duplicates || 0} repeated and ${event.unsupported || 0} unsupported questions. Generating replacements.`
+        : "DeepSeek completed the draft review.";
+      case "finishing_draft": return "Preparing the draft for review and publishing.";
+      default: return "Generation status updated.";
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="row between wrap gap">
+        <h3>Assessment generation jobs</h3>
+        <button type="button" className="button secondary" onClick={refreshStatus}>Refresh status</button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {!jobs.length && !error && <p>No assessment generation jobs to display.</p>}
+      {(working || jobs.some((job) => job.can_advance)) && (
+      <p>Keep AI Studio or Assessments open while the portal generates questions with DeepSeek.</p>
+      )}
+      {jobs.map((job) => (
+        <div className="session-row" key={job.id}>
+          <div className="grow">
+            <details>
+              <summary><b>{job.title || "Assessment draft"}</b></summary>
+              <p>{job.source_count} approved source materials · Requested {new Date(job.created).toLocaleString()}</p>
+              {job.events?.length ? (
+                <ol aria-label="Generation activity">
+                  {[...job.events].reverse().map((event, i) => (
+                    <li key={`${event.at}-${job.events.length - i}`}>
+                      <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
+                      {" · "}{eventLabel(event)}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p>{job.status === "pending" ? "Waiting for a worker to start." : "Earlier versions did not record detailed activity for this job."}</p>
+              )}
+            </details>
+            <p aria-live="polite">
+              {working === job.id || job.status === "running"
+                ? "Generating with DeepSeek…"
+                : { pending: "Queued", failed: "Generation failed", complete: "Draft generated" }[job.status] || job.status}
+              {job.question_count > 0 && ` · ${job.generated_count} of ${job.question_count} questions saved`}
+            </p>
+            {job.error && <p>{job.error}</p>}
+          </div>
+          {job.can_retry && (
+            <button type="button" className="button secondary" disabled={Boolean(retrying)} onClick={() => retry(job.id)}>
+              {retrying === job.id ? "Retrying…" : "Retry"}
+            </button>
+          )}
+        </div>
+      ))}
+    </section>
+  );
 }
 
 function Field({ label, children, ...props }) {
@@ -42,15 +174,20 @@ function Select({ label, value, onChange, options }) {
   );
 }
 
-export function Login({ onLogin }) {
-  const [config, setConfig] = useState({}),
+export function Login({ onLogin, installApp }) {
+  const [config, setConfig] = useState(null),
+    [configError, setConfigError] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  useEffect(() => {
-    request("auth/config")
-      .then(setConfig)
-      .catch(() => {});
-  }, []);
+  async function checkSignIn() {
+    setConfigError("");
+    try {
+      setConfig(await request("auth/config"));
+    } catch (e) {
+      setConfigError(e.message);
+    }
+  }
+  useEffect(() => { checkSignIn(); }, []);
   return (
     <main className="login-page">
       <section className="panel login-panel">
@@ -64,7 +201,14 @@ export function Login({ onLogin }) {
           Students & instructors: sign in with the Google account enrolled by
           your institute.
         </p>
-        {config.google_ready ? (
+        {configError ? (
+          <div className="info-strip" role="alert">
+            <p>{configError}</p>
+            <button type="button" className="button secondary" onClick={checkSignIn}>Retry sign-in connection</button>
+          </div>
+        ) : !config ? (
+          <p role="status">Checking sign-in availability…</p>
+        ) : config.google_ready ? (
           <a className="button" href="/api/auth/google/start">
             Continue with Google
           </a>
@@ -72,6 +216,11 @@ export function Login({ onLogin }) {
           <p className="info-strip">
             Google sign-in is awaiting configuration by your administrator.
           </p>
+        )}
+        {installApp && (
+          <button type="button" className="button secondary login-install" onClick={installApp}>
+            Install campus app
+          </button>
         )}
         <hr />
         <h2>Administrator & Trainer sign-in</h2>
@@ -416,7 +565,6 @@ export function AdminTools({
   edit,
   onNavigateTab,
   onSelectBatch,
-  onPreviewTest,
 }) {
   const [features, setFeatures] = useState(null),
     [notice, setNotice] = useState(""),
@@ -429,20 +577,19 @@ export function AdminTools({
   useEffect(() => {
     load().catch((e) => setNotice(e.message));
   }, []);
-  const activeJobs = features?.jobs.some((job) => job.batch_id === batch?.id && ["pending", "running"].includes(job.status));
+  const activeJobs = features?.jobs.some((job) => job.batch_id === batch?.id && job.kind !== "generate_test" && ["pending", "running"].includes(job.status));
   useEffect(() => {
     if (!activeJobs || !["engine", "settings"].includes(tab)) return;
     const timer = setInterval(async () => {
       try {
         const next = await request("admin/features");
-        if (next.jobs.some((job) => job.batch_id === batch?.id && job.kind === "generate_test" && job.status === "complete" && !data.tests.some((test) => test.id === job.entity_id))) await refresh();
         setFeatures(next);
       } catch (e) {
         setNotice(e.message);
       }
     }, 5000);
     return () => clearInterval(timer);
-  }, [activeJobs, batch?.id, tab, data.tests, refresh]);
+  }, [activeJobs, batch?.id, tab]);
   async function save(path, body) {
     setPending(true);
     try {
@@ -525,8 +672,6 @@ export function AdminTools({
               save={save}
               features={features}
               pending={pending}
-              edit={edit}
-              onPreviewTest={onPreviewTest}
               refreshJobs={async () => { await load(); await refresh(); }}
             />
           )}
@@ -1211,8 +1356,6 @@ function Studio({
   save,
   features,
   pending,
-  edit,
-  onPreviewTest,
   refreshJobs,
 }) {
   const defaults = istScheduleDefaults();
@@ -1229,9 +1372,9 @@ function Studio({
       c.published &&
       c.course_id === batch.course_id &&
       (!c.batch_id || c.batch_id === batch.id) &&
-      ["notes", "slides", "guide", "lab", "recording", "image"].includes(
-        c.kind,
-      ),
+      c.topic_order <= batch.covered &&
+      INTERVIEW_SOURCE_KINDS.includes(c.kind) &&
+      (String(c.body || "").trim() || c.file_id),
   );
   const availableClassDates = [
     ...new Set(materials.map(materialDate).filter(Boolean)),
@@ -1253,8 +1396,8 @@ function Studio({
             <h3>Automated 9:00 AM IST Daily &amp; Sunday Weekly Schedule</h3>
             <p>
               <b>Mon–Sat 9:00 AM IST:</b> Generates a 20–40+ question{" "}
-              <b>Draft</b> Daily Assessment (including YAML/CLI/code tasks) from
-              approved class materials. Trainers review &amp; publish before
+              <b>Draft</b> written interview using approved notes or slides for
+              topics marked covered in the batch. Trainers review &amp; publish before
               students see it.
               <br />
               <b>Sunday 9:00 AM IST:</b> Generates a 25–50+ question{" "}
@@ -1364,7 +1507,7 @@ function Studio({
                   if (res) setScheduleModal(null);
                 }}
               >
-                {pending ? "Generating…" : "Generate Daily Draft"}
+                {pending ? "Submitting…" : "Generate Daily Draft"}
               </button>
               <button
                 type="button"
@@ -1444,7 +1587,7 @@ function Studio({
                   if (res) setScheduleModal(null);
                 }}
               >
-                {pending ? "Generating…" : "Generate Weekly Draft"}
+                {pending ? "Submitting…" : "Generate Weekly Draft"}
               </button>
               <button
                 type="button"
@@ -1458,6 +1601,12 @@ function Studio({
           </div>
         )}
       </section>
+      <AssessmentGenerationStatus
+        batchId={batch.id}
+        onDraftReady={async (ids) => {
+          if (ids.some((id) => !data.tests.some((test) => test.id === id))) await refreshJobs();
+        }}
+      />
       <form
         className="panel form"
         onSubmit={(e) => {
@@ -1471,12 +1620,11 @@ function Studio({
           });
         }}
       >
-        <h3>Generate custom assessment from approved classes</h3>
+        <h3>Generate a written interview assessment</h3>
         <p>
-          DeepSeek creates a comprehensive draft assessment from readable
-          approved materials (notes, slides, resource creation guides, labs,
-          diagrams, and transcripts), including practical YAML, CLI, and
-          scripting tasks.
+          DeepSeek uses published notes and slides for covered topics to draft
+          scenario questions and short conceptual answers. It needs enough
+          class material to support the chosen number of questions.
         </p>
         {!features.engine_ready && (
           <p className="info-strip">
@@ -1528,27 +1676,17 @@ function Studio({
           </b>
         </p>
         <fieldset>
-          <legend>Question types (all types + YAML/CLI code enabled)</legend>
+          <legend>Written question types</legend>
           <div className="question-type-picker">
-            {Object.entries(QUESTION_TYPES).map(([type, label]) => (
+            {INTERVIEW_QUESTION_TYPES.map((type) => (
               <label className="row gap" key={type}>
                 <input
                   type="checkbox"
                   name="question_type"
                   value={type}
-                  defaultChecked={[
-                    "mcq",
-                    "multi_select",
-                    "true_false",
-                    "fill_blank",
-                    "short_answer",
-                    "scenario",
-                    "code",
-                    "matching",
-                    "ordering",
-                  ].includes(type)}
+                  defaultChecked
                 />
-                {label}
+                {QUESTION_TYPES[type]}
               </label>
             ))}
           </div>
@@ -1558,7 +1696,7 @@ function Studio({
           </small>
         </fieldset>
         <div className="row between wrap">
-          <b>Select approved class materials ({chosen.length} selected)</b>
+          <b>Select notes and slides for covered topics ({chosen.length} selected)</b>
           <div className="row gap">
             <button
               type="button"
@@ -1611,7 +1749,7 @@ function Studio({
       </form>
       <section className="panel">
         <div className="row between wrap gap">
-          <h3>Generation and evaluation jobs</h3>
+          <h3>Evaluation and other jobs</h3>
           <button
             className="button secondary"
             onClick={() => refreshJobs().catch((e) => setJobError(e.message))}
@@ -1620,29 +1758,17 @@ function Studio({
           </button>
         </div>
         {jobError && <p role="alert">{jobError}</p>}
-        {!features.jobs.some((job) => job.batch_id === batch.id) && (
+        {!features.jobs.some((job) => job.batch_id === batch.id && job.kind !== "generate_test") && (
           <p>No jobs for this batch yet.</p>
         )}
         {features.jobs
-          .filter((j) => j.batch_id === batch.id)
-          .map((j) => {
-            const matchedTest =
-              j.kind === "generate_test" && j.status === "complete"
-                ? data.tests.find((t) => t.id === j.entity_id)
-                : null;
-            return (
+          .filter((j) => j.batch_id === batch.id && j.kind !== "generate_test")
+          .map((j) => (
               <div className="session-row" key={j.id}>
                 <div className="grow">
-                  <b>
-                    {matchedTest
-                      ? matchedTest.title
-                      : j.kind.replaceAll("_", " ")}
-                  </b>
+                  <b>{j.kind.replaceAll("_", " ")}</b>
                   <p>
                     {j.status}
-                    {matchedTest
-                      ? ` · ${matchedTest.published ? "Published" : "Draft awaiting review"}`
-                      : ""}
                     {j.error ? " · " + j.error : ""}
                   </p>
                 </div>
@@ -1654,31 +1780,8 @@ function Studio({
                     Retry
                   </button>
                 )}
-                {matchedTest && (
-                  <div className="row gap wrap">
-                    <button
-                      className="button"
-                      onClick={() =>
-                        onPreviewTest
-                          ? onPreviewTest(matchedTest)
-                          : edit("tests", matchedTest)
-                      }
-                    >
-                      {matchedTest.published
-                        ? "Preview"
-                        : "Preview & Publish"}
-                    </button>
-                    <button
-                      className="button secondary"
-                      onClick={() => edit("tests", matchedTest)}
-                    >
-                      Edit
-                    </button>
-                  </div>
-                )}
               </div>
-            );
-          })}
+          ))}
       </section>
     </>
   );
@@ -2631,6 +2734,12 @@ function UnifiedBatchesGroups({
   const batchEnrollments = currentBatch
     ? (data.enrollments || []).filter((e) => e.batch_id === currentBatch.id)
     : [];
+  const batchGroups = features.groups.filter((group) => group.batch_id === currentBatch?.id);
+  const batchGroupIds = new Set(batchGroups.map((group) => group.id));
+  const groupEmails = new Set(features.members
+    .filter((membership) => batchGroupIds.has(membership.group_id))
+    .map((membership) => membership.email.trim().toLowerCase()));
+  const localGroup = batchGroups.find((group) => !group.google_group);
   const isCourseLocked =
     Boolean(taggedCourse) && batchEnrollments.length > 0;
 
@@ -3391,6 +3500,8 @@ function UnifiedBatchesGroups({
                 const person = (data.users || []).find(
                   (u) => u.id === enr.user_id,
                 );
+                const needsGroup = currentCfg.require_google_group && person?.email &&
+                  !groupEmails.has(person.email.trim().toLowerCase());
                 return (
                   <div className="session-row" key={enr.id}>
                     <div className="grow">
@@ -3402,7 +3513,23 @@ function UnifiedBatchesGroups({
                           taggedCourse?.currency || "INR",
                         )}
                       </p>
+                      {needsGroup && <p>Access group membership required.</p>}
                     </div>
+                    {needsGroup && person.active !== 0 && (localGroup || !batchGroups.length) && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={pending}
+                        onClick={() => save("admin/group-members", {
+                          batch_id: currentBatch.id,
+                          group_id: localGroup?.id,
+                          action: "add",
+                          user_ids: [person.id],
+                        })}
+                      >
+                        Add to access group
+                      </button>
+                    )}
                     {person?.email && (
                       <button
                         type="button"

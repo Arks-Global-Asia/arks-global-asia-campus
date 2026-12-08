@@ -1,9 +1,9 @@
 {
   "navigationFallback": {
     "rewrite": "/index.html",
-    "exclude": ["/api/*", "/assets/*", "/*.png", "/*.svg", "/*.webmanifest", "/sw.js"]
+    "exclude": ["/api/*", "/assets/*", "/*.png", "/*.svg", "/*.webmanifest", "/campus-startup.css", "/sw.js"]
   },
-  "mimeTypes": { ".mjs": "application/javascript" },
+  "mimeTypes": { ".mjs": "application/javascript", ".webmanifest": "application/manifest+json" },
   "globalHeaders": {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",

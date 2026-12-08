@@ -91,7 +91,9 @@ const fileTypeOptions = [
   ["image", "Images (PNG / JPG / SVG / WEBP)"],
   ["script", "YAML / Shell / Python / JSON"],
   ["text", "Markdown / Text (.md / .txt)"],
-  ["recording", "Recordings / Video"],
+  ["audio", "Audio recordings"],
+  ["video", "Video recordings"],
+  ["recording", "All recordings"],
   ["lab", "Practice Labs"],
   ["guide", "Guides & SOPs"],
   ["private", "Instructor Only / Restricted"],
@@ -127,6 +129,9 @@ function matchesFileType(i, fileType) {
       return i.kind === "lab" || fmt.group === "lab";
     case "recording":
       return fmt.group === "recording" || i.kind === "recording";
+    case "audio":
+    case "video":
+      return fmt.id === fileType;
     case "guide":
       return i.kind === "guide" || i.kind === "sop";
     case "private":
@@ -134,6 +139,29 @@ function matchesFileType(i, fileType) {
     default:
       return true;
   }
+}
+
+function ImportSource({ item }) {
+  const fullPath = String(item.source_path || "");
+  const hasOriginalName = fullPath.startsWith("/");
+  const relativeFolder = fullPath.replace(/^batch(?:\/|$)/, "");
+  const path = hasOriginalName
+    ? fullPath.slice(1)
+    : [item.source_folder_name, relativeFolder].filter(Boolean).join("/");
+  return (
+    <div className="import-source">
+      <small><strong>{hasOriginalName ? "Drive file path" : "Drive folder path"}</strong></small>
+      <small className="source-path">{path || "Folder path unavailable"}</small>
+      {!hasOriginalName && <small>Sync again to recover the original filename.</small>}
+      {item.drive_file_id && <small>Drive file ID ending in <code>{item.drive_file_id.slice(-8)}</code></small>}
+      {item.source_folder_id && (
+        <a className="text-btn" href={`https://drive.google.com/drive/folders/${encodeURIComponent(item.source_folder_id)}`}
+          target="_blank" rel="noreferrer">
+          Open mapped Drive folder <ExternalLink size={13} />
+        </a>
+      )}
+    </div>
+  );
 }
 
 const statusTone = (s) =>
@@ -183,6 +211,7 @@ export default function AutomationPanel({ batches, onPublished }) {
     [bunchSafe, setBunchSafe] = useState(true),
     [source, setSource] = useState(null),
     [review, setReview] = useState(null),
+    [bulkReject, setBulkReject] = useState(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
@@ -665,18 +694,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                         className="button danger"
                         type="button"
                         disabled={busy}
-                        onClick={() =>
-                          action(async () => {
-                            const r = await request("reject-batch", {
-                              item_ids: selectedItems.map((i) => i.id),
-                              note: "Rejected in bulk review",
-                            });
-                            setSelectedIds([]);
-                            return {
-                              message: `Rejected ${r.rejected_count} selected items.`,
-                            };
-                          })
-                        }
+                        onClick={() => setBulkReject(selectedItems)}
                       >
                         <X size={15} /> Reject Selected ({selectedItems.length})
                       </button>
@@ -746,13 +764,13 @@ export default function AutomationPanel({ batches, onPublished }) {
                     {i.batch_name} · {i.topic}
                     {i.class_date ? ` · Class ${i.class_date}` : ""}
                   </p>
-                  <small className="source-path">{i.source_path}</small>
+                  <ImportSource item={i} />
                   <div className="import-meta">
                     <span>
                       {i.file_id ? "Attachment copied to portal" : "Drive link"}{" "}
                       · {when(i.created)}
                     </span>
-                    {i.file_id ? (
+                    {i.file_id && (
                       <a
                         href={"/api/files/" + i.file_id + "?inline=1"}
                         target="_blank"
@@ -761,16 +779,15 @@ export default function AutomationPanel({ batches, onPublished }) {
                       >
                         <Download size={14} /> Preview file
                       </a>
-                    ) : (
-                      <a
-                        href={i.source_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-btn"
-                      >
-                        Open source <ExternalLink size={13} />
-                      </a>
                     )}
+                    <a
+                      href={i.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-btn"
+                    >
+                      Open Drive file <ExternalLink size={13} />
+                    </a>
                   </div>
                   {i.status === "published" && i.content_id ? (
                     <button
@@ -860,15 +877,34 @@ export default function AutomationPanel({ batches, onPublished }) {
             submit={async (values) => {
               if (
                 await action(
-                  () => request("review", { ...values, id: review.id }),
+                  () => request("review", values.action === "reject"
+                    ? { id: review.id, action: "reject", note: values.note }
+                    : { ...values, id: review.id }),
                   values.action === "approve"
                     ? "Resource released to this batch."
                     : "Import rejected. Students cannot see it.",
                 )
-              )
+              ) {
+                setSelectedIds([]);
                 setReview(null);
+              }
             }}
           />
+        </Dialog>
+      )}
+      {bulkReject && (
+        <Dialog title={`Reject ${bulkReject.length} selected ${bulkReject.length === 1 ? "import" : "imports"}?`} close={() => setBulkReject(null)}>
+          <ul>{bulkReject.map((item) => <li key={item.id}>{item.title}</li>)}</ul>
+          {error && <div className="error-banner" role="alert">{error}</div>}
+          <button type="button" className="button danger" disabled={busy} onClick={async () => {
+            if (await action(async () => {
+              const result = await request("reject-batch", { item_ids: bulkReject.map((item) => item.id) });
+              return { message: `Rejected ${result.rejected_count} selected imports.` };
+            })) {
+              setSelectedIds([]);
+              setBulkReject(null);
+            }
+          }}>Confirm rejection</button>
         </Dialog>
       )}
     </>
@@ -1087,8 +1123,10 @@ function ReviewForm({ item: i, submit, busy, error }) {
     >
       <div className="row between">
         <span className="badge blue">{label[v.kind] || v.kind}</span>
+        <span className="badge">{detectResourceFormat(i).label}</span>
         <span className="muted">{i.batch_name}</span>
       </div>
+      <ImportSource item={i} />
       <div className="info-strip">{i.warning}</div>
       <div className="row gap">
         {i.file_id && (
@@ -1213,7 +1251,7 @@ function ReviewForm({ item: i, submit, busy, error }) {
           disabled={busy}
           onClick={() => submit({ ...v, action: "reject" })}
         >
-          Reject import
+          Reject this import
         </button>
         <button className="button" disabled={busy}>
           {busy ? "Saving…" : "Approve & release"}

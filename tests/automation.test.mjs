@@ -204,6 +204,23 @@ test("day folders keep project ZIP and PDF drafts together without publishing in
   assert.ok(published.every((row) => row.topic_order === 16 && row.source_path === undefined));
 });
 
+test("numbered RealWorld and RealTime prefixes override ordinary lab and guide folders", async () => {
+  assert.equal(classifyMaterial("RealWorld_Project1_starter.zip", "batch/resource_creation_guide", "application/zip"), "project");
+  assert.equal(classifyMaterial("RealTime_Project03_CloudPulse.pdf", "batch/labs/lab_questions", "application/pdf"), "project");
+  assert.equal(classifyMaterial("RealTime_Project03_CloudPulse.pdf", "batch/labs/lab_answers", "application/pdf"), "private");
+  assert.equal(classifyMaterial("Day16_Starter.zip", "batch/resource_creation_guide", "application/zip"), "guide");
+  const { call, source } = await setup();
+  const { run_id } = (await call("automation/claim", { source_id: source })).data;
+  const first = await call("automation/ingest", { run_id, items: [item({
+    name: "RealTime_Project03_Day16_CloudPulse.pdf", source_path: "batch/labs/lab_questions",
+  })] });
+  const { data } = await call("admin/automation/state", null, owner);
+  const draft = data.items.find((row) => row.id === first.data.items[0].id);
+  assert.equal(draft.kind, "project");
+  assert.equal(draft.topic, "Project 3");
+  assert.equal(draft.topic_order, 16);
+});
+
 test("staff can publish a project ZIP and PDF together for one batch and day", async () => {
   const { env, call } = await setup();
   for (const [file, name, mime] of [

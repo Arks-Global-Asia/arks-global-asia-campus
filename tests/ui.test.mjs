@@ -415,9 +415,9 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
       "INSERT INTO files (id,owner_id,name,mime,size,created) VALUES (?,?,?,?,?,?)",
     ).bind("project-zip-1", "owner", "starter.zip", "application/zip", 4, now).run();
     for (const [id, title, file, day] of [
-      ["project-source", "Docker starter code", "project-zip-1", 2],
-      ["project-guide", "Docker setup challenge", "pdf-file-1", 2],
-      ["project-next", "Next day project", "pdf-file-1", 3],
+      ["project-source", "RealWorld_Project1_Docker starter code", "project-zip-1", 2],
+      ["project-guide", "RealTime_Project01_Docker setup challenge", "pdf-file-1", 12],
+      ["project-next", "RealTime_Project2_Next project", "pdf-file-1", 3],
     ]) {
       await env.DB.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,file_id,published,created)
         VALUES (?,'devops','sandbox','project',?,'Docker',?,?,1,?)`).bind(id, title, day, file, now).run();
@@ -616,19 +616,18 @@ test("content inbox file-type filters, bulk select/approve/reject, and student i
     const studentTab = (label) => [...document.querySelectorAll("nav button")]
       .find((item) => item.textContent.includes(label));
     await settle(() => studentTab("Real-world projects").click());
-    assert.equal(document.querySelectorAll(".resource-card").length, 0);
-    assert.ok(document.querySelector('[aria-label="Open Day 3 folder"]'));
-    await settle(() => document.querySelector('[aria-label="Open Day 2 folder"]').click());
-    assert.match(document.querySelector('[aria-label="Day 2 resources"]').textContent, /Docker starter code/);
-    assert.match(document.querySelector('[aria-label="Day 2 resources"]').textContent, /Docker setup challenge/);
-    assert.doesNotMatch(document.body.textContent, /Next day project/);
+    assert.equal(document.querySelectorAll(".day-folder").length, 0);
+    const firstProject = document.querySelector('.project-group[aria-label="Project 1"]');
+    assert.match(firstProject.textContent, /Docker starter code/);
+    assert.match(firstProject.textContent, /Docker setup challenge/);
+    assert.doesNotMatch(firstProject.textContent, /Next project/);
     const zipCard = [...document.querySelectorAll(".resource-card")]
       .find((card) => card.textContent.includes("Docker starter code"));
     await settle(() => zipCard.click());
     assert.equal([...document.querySelectorAll("a")].find((a) =>
       a.textContent.trim() === "Download source code ZIP").getAttribute("href"), "/api/files/project-zip-1");
     await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
-    assert.equal(document.querySelector(".class-day-filter select").value, "2");
+    assert.equal(document.querySelector(".class-day-filter select"), null);
     await settle(() => [...document.querySelectorAll(".resource-card")]
       .find((card) => card.textContent.includes("Docker setup challenge")).click());
     assert.ok(document.querySelector(".document-reader"), "Expected in-app project PDF reader");

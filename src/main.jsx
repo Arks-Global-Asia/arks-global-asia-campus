@@ -2,7 +2,7 @@ import PushPreferences from "./PushPreferences.jsx";
 import { readApiResponse } from "./api-response.js";
 import ResourcePreview from "./ResourcePreview.jsx";
 import ClassroomDayFilter from "./ClassroomDayFilter.jsx";
-import { groupByClassDay, projectAssetKind } from "../shared/classroom.js";
+import { groupByClassDay, groupProjectMaterials, numberedProject, projectAssetKind } from "../shared/classroom.js";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { QuestionInput, MixedQuestionBuilder } from "./QuestionControls.jsx";
 import {
@@ -1336,12 +1336,16 @@ function App() {
   }
 
   function Resources({ kind }) {
+    const projects = kind === "project";
     const filter = kind ? "all" : resourceFilter;
     const kinds = kind ? [kind] : ["notes", "slides", "guide", "image", "recording", "lab"];
     const dayKey = batch.id + "/" + (kind || "library");
-    const dayFilter = resourceDays[dayKey] || "all";
+    const dayFilter = projects ? "all" : resourceDays[dayKey] || "all";
     const selectDay = (value) => setResourceDays((days) => ({ ...days, [dayKey]: value }));
-    const resources = data.content.filter((c) => kinds.includes(c.kind));
+    const resources = data.content.filter((c) => {
+      const isProject = c.kind === "project" || (numberedProject(c.title) && projectAssetKind(c));
+      return projects ? isProject : !isProject && kinds.includes(c.kind);
+    });
     const items = resources.filter(
       (c) =>
         (dayFilter === "all" || String(c.topic_order) === dayFilter) &&
@@ -1369,12 +1373,12 @@ function App() {
               : kind === "recording"
                 ? "Revisit a concept, catch up on a class, or learn at your own pace."
                 : kind === "project"
-                  ? "Find your source code ZIP and project setup guide or challenge PDF by class day."
+                  ? "Find the source code ZIP and the setup guide or challenge PDF for each project."
                   : "Open a day folder to find its notes, slides, diagrams, recordings and labs."
           }
         />
         <div className="filter-bar">
-          <ClassroomDayFilter items={resources} value={dayFilter} onChange={selectDay} />
+          {!projects && <ClassroomDayFilter items={resources} value={dayFilter} onChange={selectDay} />}
           {!kind &&
             ["all", ...kinds].map((k) => (
               <button
@@ -1399,7 +1403,14 @@ function App() {
             <Button secondary onClick={() => selectDay("all")}>← Back to day folders</Button>
           </div>
         )}
-        {items.length ? dayFilter === "all" ? (
+        {items.length ? projects ? groupProjectMaterials(items).map(([title, files]) => (
+          <section key={title} className="project-group" aria-label={title}>
+            <h2>{title}</h2>
+            <div className="resource-grid">
+              {files.map((c) => <ResourceCard key={c.id} c={{ ...c, kind: "project" }} />)}
+            </div>
+          </section>
+        )) : dayFilter === "all" ? (
           <div className="day-folder-grid">
             {groupByClassDay(items).map(([day, entries]) => (
               <button key={day} type="button" className="day-folder"
@@ -6477,7 +6488,7 @@ function ResourceDetail({
         <Badge tone="blue">{kindName[c.kind] || c.kind}</Badge>
         <Badge tone={fmt.tone}>{fmt.label}</Badge>
         <span className="muted">
-          Day {c.topic_order} · {c.topic}
+          {c.kind === "project" ? c.topic : `Day ${c.topic_order} · ${c.topic}`}
         </span>
       </div>
       {isImageFile && (

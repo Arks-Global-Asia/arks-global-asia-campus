@@ -2,7 +2,7 @@ import { notifyCampus } from "./push.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
 import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
 import { detectResourceFormat } from "../shared/formats.js";
-import { projectAssetKind } from "../shared/classroom.js";
+import { numberedProject, projectAssetKind } from "../shared/classroom.js";
 
 const now = () => new Date().toISOString(),
   uuid = () => crypto.randomUUID();
@@ -162,7 +162,7 @@ export function classifyMaterial(name, path, mime = "", sourceConfig = {}) {
     return "private";
   if (/(^|[\s/_.-])(draft|temp|unfinished|working)([\s/_.-]|$)/.test(s))
     return "private";
-  if (/\breal[ _-]*world[ _-]*projects?\b/.test(s.replace(/_/g, " ")) &&
+  if ((numberedProject(name) || /\breal[ _-]*world[ _-]*projects?\b/.test(s.replace(/_/g, " "))) &&
       projectAssetKind({ name, mime }))
     return "project";
   const materialPath = lowerPath.split("/").filter((part) => !dayFolderPattern.test(part)).join("/") + "/" + lowerName;
@@ -980,7 +980,8 @@ export async function serviceAutomation(req, env) {
           const nextKind = categoryChanged ? kind : old.kind;
           const status = nextKind === "private" ? "restricted" : "pending";
           await run(db, "UPDATE import_items SET kind=?,status=?,topic=COALESCE(?,topic),topic_order=?,warning=? WHERE id=? AND status='pending'",
-            nextKind, status, dayChanged ? `Day ${order}` : null, dayChanged ? order : old.topic_order, warning, old.id);
+            nextKind, status, numberedProject(name) && nextKind === "project" ? `Project ${numberedProject(name)}` : dayChanged ? `Day ${order}` : null,
+            dayChanged ? order : old.topic_order, warning, old.id);
           output.push({ ...old, kind: nextKind, status, reclassified: true });
           continue;
         }
@@ -1016,7 +1017,9 @@ export async function serviceAutomation(req, env) {
         revision,
         name.replace(/\.[^.]+$/, ""),
         kind,
-        order === 1 && !/day|lesson|topic|module/i.test(`${path}/${name}`)
+        kind === "project" && numberedProject(name)
+          ? `Project ${numberedProject(name)}`
+          : order === 1 && !/day|lesson|topic|module/i.test(`${path}/${name}`)
           ? "Needs topic review"
           : `Day ${order}`,
         order,

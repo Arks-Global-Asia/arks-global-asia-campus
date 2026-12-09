@@ -523,6 +523,10 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       }
 
       const spec = calculateAssessmentSpec(uniqueMaterials, "daily");
+      const minimumCount = options.trainer_user ? 10 : 20;
+      const requestedCount = Number(options.count);
+      const count = Number.isInteger(requestedCount) && requestedCount >= minimumCount
+        ? Math.min(100, requestedCount) : spec.count;
       const maxTopicOrder = Math.max(
         1,
         ...uniqueMaterials.map((c) => Number(c.topic_order) || 1),
@@ -530,7 +534,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       const jobId = await queueJob(db, "generate_test", b.id, entityId, {
         title: `Daily Assessment — ${targetClassDate}`,
         kind: "daily",
-        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 20 ? Math.min(100, Number(options.count)) : spec.count,
+        count,
         question_types: spec.question_types,
         duration: spec.duration,
         course_id: b.course_id,
@@ -549,7 +553,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         job_id: jobId,
         test_id: entityId,
         class_date: targetClassDate,
-        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 20 ? Math.min(100, Number(options.count)) : spec.count,
+        count,
         source_count: uniqueMaterials.length,
       });
     }
@@ -2192,6 +2196,7 @@ export async function engineRoutes(req, env) {
       exhausted: generationExhausted(next, payload.count, batchSize),
       attempts: next.attempts || 0,
       uniqueness_reviewed: Boolean(next.uniquenessReviewed),
+      review_rounds: next.reviewRounds || 0,
       rejected_prompts: next.rejectedPrompts || [],
       review,
     });

@@ -163,6 +163,8 @@ def generate(portal, job):
         if time.monotonic() - started > 360:
             raise ScanError('Generation reached its time limit. Retry to continue from the saved questions.')
         if len(questions) == p['count']:
+            if progress.get('review_rounds', 0) >= 5:
+                raise ScanError('DeepSeek could not produce a distinct, supported draft. For a daily test, request fewer questions or add approved notes or slides.')
             review = checkpoint('reviewing_uniqueness')['review']
             decision = deepseek(review['system'], json.dumps(review['input']))
             progress = checkpoint('uniqueness_checked', review_result=decision)
@@ -209,6 +211,7 @@ def generate(portal, job):
                     'materials': '\n\n'.join(excerpts),
                     'requested_types': requested,
                     'earlier_questions': [q['prompt'][:300] for q in questions],
+                    **({'earlier_answer_ideas': [str(q.get('answer', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
                     'prior_weekly_questions_to_avoid': p.get('prior_weekly_questions_to_avoid', []),
                     'rejected_questions_to_avoid': progress.get('rejected_prompts', []),
                 }

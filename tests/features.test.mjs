@@ -616,6 +616,17 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
   ).json();
   assert.equal(publishedDaily.results[0].reason, "already_published");
   assert.equal((await call("admin/trigger-scheduled-tests", { batch_id: "sandbox", mode: "daily", class_date: "2026-02-30" })).status, 400);
+  await env.DB.prepare(
+    "UPDATE content SET created='2026-12-04T10:00:00Z' WHERE id='notes-git'",
+  ).run();
+  const shorter = await (
+    await call("admin/trigger-scheduled-tests", {
+      batch_id: "sandbox", mode: "daily", class_date: "2026-12-04",
+      force_daily_on_sunday: true, count: 12,
+    })
+  ).json();
+  assert.equal(shorter.results[0].status, "queued");
+  assert.equal(shorter.results[0].count, 12);
 
   // 6. Sunday 9:00 AM IST on a week where NO classes were taught Monday-Saturday (e.g., 2026-11-08) skips Weekly Assessment
   await env.DB.prepare(

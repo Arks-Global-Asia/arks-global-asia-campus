@@ -524,6 +524,7 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
         materials,
         requested_types: requested,
         earlier_questions: questions.map((q) => q.prompt.slice(0, 300)),
+        ...(payload.concept_interview && { earlier_answer_ideas: questions.map((q) => String(q.answer || "").slice(0, 200)) }),
         ...(weekly && { prior_weekly_questions_to_avoid: history.map((q) => q.prompt.slice(0, 200)) }),
         rejected_questions_to_avoid: progress.rejectedPrompts || [],
       },

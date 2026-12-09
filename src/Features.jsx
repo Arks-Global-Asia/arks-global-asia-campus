@@ -1389,6 +1389,7 @@ function Studio({
   const [jobError, setJobError] = useState("");
   const [scheduleModal, setScheduleModal] = useState(null);
   const [dailyClassDate, setDailyClassDate] = useState(defaults.yesterday);
+  const [dailyQuestionCount, setDailyQuestionCount] = useState("");
   const [weekStart, setWeekStart] = useState(defaults.weekStart);
   const [weekEnd, setWeekEnd] = useState(defaults.weekEnd);
   const [chosen, setChosen] = useState([]),
@@ -1411,6 +1412,8 @@ function Studio({
   const dailyMatchingMaterials = sourceCandidates.filter((c) =>
     materialDate(c) === dailyClassDate,
   );
+  const validDailyCount = dailyQuestionCount === "" ||
+    (Number.isInteger(Number(dailyQuestionCount)) && Number(dailyQuestionCount) >= 10 && Number(dailyQuestionCount) <= 100);
   const weeklyMatchingMaterials = sourceCandidates.filter((c) =>
     materialDate(c) >= weekStart && materialDate(c) <= weekEnd,
   );
@@ -1483,6 +1486,15 @@ function Studio({
                 value={dailyClassDate}
                 onChange={(e) => setDailyClassDate(e.target.value)}
               />
+              <Field
+                label="Question count (optional, 10–100)"
+                type="number"
+                min={10}
+                max={100}
+                placeholder="Automatic"
+                value={dailyQuestionCount}
+                onChange={(e) => setDailyQuestionCount(e.target.value)}
+              />
               <div>
                 <small style={{ display: "block", marginBottom: "8px" }}>
                   Recent dates with published materials in {batch.name}
@@ -1515,13 +1527,14 @@ function Studio({
               <button
                 type="button"
                 className="button"
-                disabled={pending || !dailyClassDate || !features.engine_ready ||
+                disabled={pending || !dailyClassDate || !validDailyCount || !features.engine_ready ||
                   !dailyMatchingMaterials.some((c) => c.topic_order <= batch.covered)}
                 onClick={async () => {
                   const res = await save("admin/trigger-scheduled-tests", {
                     batch_id: batch.id,
                     mode: "daily",
                     class_date: dailyClassDate,
+                    ...(dailyQuestionCount && { count: Number(dailyQuestionCount) }),
                     force_daily_on_sunday: true,
                   });
                   if (res?.results?.some((item) => item.status === "queued")) setScheduleModal(null);

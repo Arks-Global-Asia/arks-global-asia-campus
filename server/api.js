@@ -1643,6 +1643,7 @@ async function adminApi(req, db, u, p, env) {
     }
     await log(db, u, `save:${kind}`, key);
     if (kind === "tests" && fields.published && !wasTestPublished) {
+      await log(db, u, "publish:tests", key);
       await emitCampusNotification(db, env, {
         audience: "student",
         batchId: fields.batch_id,

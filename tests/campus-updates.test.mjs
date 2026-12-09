@@ -210,7 +210,7 @@ test("trainer Studio queues a generation request and the worker publishes a revi
   }
 });
 
-test("managed Azure weekly draft saves progress and resumes through DeepSeek after a failed step", async () => {
+test("managed Azure weekly drafts resume after a failed step and regenerate after deletion", async () => {
   const { call, DB } = await fixture({
     PORTAL_MANAGED_HTTP: true,
     DEEPSEEK_API_KEY: "fixture-key",
@@ -221,6 +221,7 @@ test("managed Azure weekly draft saves progress and resumes through DeepSeek aft
   await DB.prepare("UPDATE content SET body=? WHERE kind='notes' AND course_id='devops'").bind(evidence).run();
   const beforeFetch = globalThis.fetch;
   let providerCalls = 0;
+  let draftNumber = 1;
   globalThis.fetch = async (url, options) => {
     assert.equal(String(url), "https://api.deepseek.com/chat/completions");
     const request = JSON.parse(options.body);
@@ -241,7 +242,7 @@ test("managed Azure weekly draft saves progress and resumes through DeepSeek aft
         source_quote: "A fabricated excerpt about an untaught product.",
       }, ...input.requested_types.map((type, index) => ({
         type,
-        prompt: `Explain Git topic ${input.earlier_questions.length + index + 1}.`,
+        prompt: `Explain Git topic ${draftNumber}.${input.earlier_questions.length + index + 1}.`,
         options: ["Git status", "Git log", "Git diff"],
         matches: ["Working tree", "History", "Changes"],
         answer: ["short_answer", "essay", "scenario", "code"].includes(type)
@@ -256,12 +257,13 @@ test("managed Azure weekly draft saves progress and resumes through DeepSeek aft
     }) } }] });
   };
   try {
-    const queue = await call("trainer", "admin/trigger-scheduled-tests", {
+    const schedule = () => call("trainer", "admin/trigger-scheduled-tests", {
       batch_id: "sandbox",
       mode: "weekly",
       week_start: "2026-11-16",
       week_end: "2026-11-21",
     });
+    const queue = await schedule();
     assert.equal(queue.status, 200);
     const [outcome] = (await queue.json()).results;
     assert.equal(outcome.status, "queued");
@@ -296,6 +298,35 @@ test("managed Azure weekly draft saves progress and resumes through DeepSeek aft
     assert.equal(draft.published, 0);
     assert.equal(JSON.parse(draft.questions).length, outcome.count);
     assert.ok(admin.notifications.some((notice) => notice.kind === "draft_test_ready" && notice.entity_id === draft.id));
+
+    assert.equal((await call("trainer", "admin/delete", { entity: "tests", id: draft.id })).status, 200);
+    assert.equal(await status(), undefined);
+    draftNumber = 2;
+    const [replacement] = (await (await schedule()).json()).results;
+    assert.equal(replacement.status, "queued");
+    assert.equal(replacement.test_id, outcome.test_id);
+    assert.notEqual(replacement.job_id, outcome.job_id);
+    assert.equal((await status()).id, replacement.job_id);
+    assert.equal((await status()).generated_count, 0);
+    assert.equal((await status()).can_advance, true);
+    const [duplicateClick] = (await (await schedule()).json()).results;
+    assert.equal(duplicateClick.job_id, replacement.job_id);
+    for (let step = 0; step < Math.ceil(replacement.count / 7) + 1; step++) {
+      assert.equal((await call("trainer", route, { id: replacement.job_id })).status, 200);
+    }
+    assert.equal((await status()).status, "complete");
+    assert.equal((await status()).id, replacement.job_id);
+    const replacementDraft = await DB.prepare("SELECT questions,published FROM tests WHERE id=?").bind(draft.id).first();
+    assert.equal(replacementDraft.published, 0);
+    assert.notEqual(replacementDraft.questions, draft.questions);
+
+    assert.equal((await call("trainer", "admin/publish-test", { test_id: draft.id, published: true })).status, 200);
+    const published = await (await schedule()).json();
+    assert.equal(published.results[0].reason, "already_published");
+    assert.match(published.message, /already been published/);
+    assert.equal((await call("trainer", "admin/publish-test", { test_id: draft.id, published: false })).status, 200);
+    assert.equal((await (await schedule()).json()).results[0].reason, "already_published");
+    assert.equal((await DB.prepare("SELECT COUNT(*) AS count FROM engine_jobs WHERE entity_id=?").bind(draft.id).first()).count, 2);
   } finally {
     globalThis.fetch = beforeFetch;
   }

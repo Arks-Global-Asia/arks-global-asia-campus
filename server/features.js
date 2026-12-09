@@ -281,6 +281,16 @@ function validClassDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+async function scheduledAssessmentBlock(db, testId) {
+  const test = await one(db, "SELECT published FROM tests WHERE id=?", testId);
+  if (Number(test?.published) === 1) return "already_published";
+  const publication = await one(db,
+    "SELECT id FROM audit WHERE entity=? AND action IN ('publish:tests','unpublish:tests') LIMIT 1",
+    testId);
+  if (publication) return "already_published";
+  return test ? "already_generated" : null;
+}
+
 export async function scheduleAssessmentsForCampus(db, env, options = {}) {
   const info = istDateInfo(options.reference_date || new Date());
   const isSunday = info.dayOfWeek === 0;
@@ -376,9 +386,9 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         ? `weekly-${b.id}-${weekStart}-to-${weekEnd}`
         : `weekly-${b.id}-${weekStart}`;
 
-      const existingTest = await one(db, "SELECT id FROM tests WHERE id=?", entityId);
-      if (existingTest) {
-        results.push({ batch_id: b.id, batch_name: b.name, kind: "weekly", status: "skipped", reason: "already_generated", test_id: entityId });
+      const block = await scheduledAssessmentBlock(db, entityId);
+      if (block) {
+        results.push({ batch_id: b.id, batch_name: b.name, kind: "weekly", status: "skipped", reason: block, test_id: entityId });
         continue;
       }
 
@@ -459,9 +469,9 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         ? String(options.class_date).trim()
         : info.prevDateKey;
       const entityId = `daily-${b.id}-${targetClassDate}`;
-      const existingTest = await one(db, "SELECT id FROM tests WHERE id=?", entityId);
-      if (existingTest) {
-        results.push({ batch_id: b.id, batch_name: b.name, kind: "daily", status: "skipped", reason: "already_generated", test_id: entityId });
+      const block = await scheduledAssessmentBlock(db, entityId);
+      if (block) {
+        results.push({ batch_id: b.id, batch_name: b.name, kind: "daily", status: "skipped", reason: block, test_id: entityId });
         continue;
       }
 
@@ -558,9 +568,11 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         ? `No published notes or slides for covered topics on ${results[0]?.class_date || "the selected date"}.`
         : skippedReason === "no_classes_this_week"
           ? `No published notes or slides for covered topics between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
-          : skippedReason === "already_generated"
-            ? "An assessment for this date/range already exists."
-            : "Schedule check completed.";
+          : skippedReason === "already_published"
+            ? "An assessment for this batch and date or date range has already been published."
+            : skippedReason === "already_generated"
+              ? "A draft already exists. Review or delete it in Assessments before generating a replacement."
+              : "Schedule check completed.";
 
   return {
     mode,
@@ -934,10 +946,10 @@ export async function featureRoutes(req, env, u) {
     if (!allowed.length) return json({ jobs: [] });
     const jobs = await rows(db, `SELECT id,batch_id,entity_id,status,error,created,started,finished,payload,result,lease
       FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY
-        CASE WHEN status='complete' THEN 0 WHEN status IN ('pending','running') THEN 1 ELSE 2 END,
+        CASE WHEN status IN ('pending','running') THEN 0 ELSE 1 END,
         created DESC, id DESC) AS position
         FROM engine_jobs WHERE kind='generate_test' AND batch_id IN (${allowed.map(() => "?").join(",")})) AS generations
-      WHERE position=1
+      WHERE position=1 AND (status<>'complete' OR EXISTS (SELECT 1 FROM tests WHERE tests.id=generations.entity_id))
       ORDER BY CASE WHEN status IN ('pending','running') THEN 0 WHEN status='failed' THEN 1 ELSE 2 END, created DESC LIMIT 25`, ...allowed);
     return json({ jobs: jobs.map(({ payload, result, lease, started, ...job }) => {
       const request = JSON.parse(payload);
@@ -1928,8 +1940,10 @@ export async function featureRoutes(req, env, u) {
     if (!job) fail(404, "Job not found.");
     if (job.batch_id) await member(db, u, job.batch_id);
     else admin(u);
-    if (job.kind === "generate_test" && await one(db, "SELECT id FROM tests WHERE id=?", job.entity_id)) {
-      fail(409, "A draft for this assessment already exists. Open it in Assessments.");
+    if (job.kind === "generate_test") {
+      const block = await scheduledAssessmentBlock(db, job.entity_id);
+      if (block === "already_published") fail(409, "This assessment has already been published.");
+      if (block) fail(409, "A draft for this assessment already exists. Open it in Assessments.");
     }
     const progress = JSON.parse(job.result || "{}");
     const retryResult = job.kind === "generate_test"

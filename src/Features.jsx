@@ -42,10 +42,10 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
         if (!active) return;
         setJobs(result.jobs);
         setError("");
-        const ready = result.jobs.filter((job) => job.status === "complete" && !refreshed.has(job.entity_id));
+        const ready = result.jobs.filter((job) => job.status === "complete" && !refreshed.has(job.id));
         if (ready.length) {
           await refreshDrafts.current?.(ready.map((job) => job.entity_id));
-          ready.forEach((job) => refreshed.add(job.entity_id));
+          ready.forEach((job) => refreshed.add(job.id));
         }
         const next = result.jobs.find((job) => job.can_advance);
         if (active && next && !stepInFlight.current) {

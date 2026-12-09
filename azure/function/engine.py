@@ -10,7 +10,7 @@ import time
 import zipfile
 import xml.etree.ElementTree as ET
 import requests
-from scanner import Portal, request, ScanError, ORIGIN
+from scanner import Portal, request, ScanError, ApiError, ORIGIN
 from auth import drive_session, directory_session
 
 
@@ -166,8 +166,21 @@ def generate(portal, job):
             if progress.get('review_rounds', 0) >= 5:
                 raise ScanError('DeepSeek could not produce a distinct, supported draft. For a daily test, request fewer questions or add approved notes or slides.')
             review = checkpoint('reviewing_uniqueness')['review']
-            decision = deepseek(review['system'], json.dumps(review['input']))
-            progress = checkpoint('uniqueness_checked', review_result=decision)
+            instructions = review['system']
+            for attempt in range(3):
+                decision = deepseek(instructions, json.dumps(review['input']))
+                try:
+                    progress = checkpoint('uniqueness_checked', review_result=decision)
+                    break
+                except ApiError as error:
+                    if error.status != 400:
+                        raise
+                    if attempt == 2:
+                        raise ScanError('DeepSeek returned an invalid review. Retry to review the saved questions again.') from None
+                    instructions = review['system'] + (
+                        ' Return exactly one decision for every supplied draft index, including index 0. Use zero-based integer indices. '
+                        'Use null or an existing history ID or earlier draft ID for duplicate_of, never the current or a later draft ID.'
+                    )
             questions = progress['questions']
             continue
         if sections is None:

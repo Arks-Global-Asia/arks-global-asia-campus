@@ -7,7 +7,7 @@ from unittest.mock import patch
 import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'function'))
 from engine import extract, generate, evaluate, source_text, upload_submission
-from scanner import ScanError
+from scanner import ApiError, ScanError
 
 
 class ProgressPortal:
@@ -102,6 +102,8 @@ class EngineTests(unittest.TestCase):
             if body['stage'] == 'reviewing_uniqueness':
                 return {'review': {'system': 'Check for paraphrases', 'input': {'draft': portal.questions}}}
             if body['stage'] == 'uniqueness_checked':
+                if not body['review_result']['decisions']:
+                    raise ApiError(400)
                 review_passes += 1
                 rejected = [d['index'] for d in body['review_result']['decisions'] if d['duplicate_of']]
                 portal.questions = [q for index, q in enumerate(portal.questions) if index not in rejected]
@@ -112,6 +114,8 @@ class EngineTests(unittest.TestCase):
         def provider(system, content):
             data = json.loads(content)
             if 'draft' in data:
+                if review_passes == 0 and 'zero-based integer indices' not in system:
+                    return {'decisions': []}
                 return {'decisions': [
                     {'index': i, 'duplicate_of': 'draft:0' if i == 1 and review_passes == 0 else None}
                     for i in range(len(data['draft']))
@@ -127,6 +131,7 @@ class EngineTests(unittest.TestCase):
             result = generate(portal, {'id': 'job', 'lease': 'lease', 'payload': {'kind': 'weekly', 'count': 2}})
         self.assertEqual([q['prompt'] for q in result['questions']], ['Original question', 'Replacement question'])
         self.assertEqual(stages.count('reviewing_uniqueness'), 2)
+        self.assertEqual(stages.count('uniqueness_checked'), 3)
         self.assertEqual(stages[-1], 'finishing_draft')
 
     def test_evaluation_carries_rubric_marks_and_diagnostic_summary(self):

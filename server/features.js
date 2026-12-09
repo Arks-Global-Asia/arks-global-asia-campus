@@ -9,6 +9,7 @@ import {
   acceptGenerationBatch,
   generationEvent,
   generationExhausted,
+  generationBatchPlan,
   questionPromptKey,
   weeklyQuestionHistory,
   assessmentDraftReview,
@@ -279,6 +280,13 @@ function validClassDate(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + "T00:00:00Z");
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function canReviewSavedQuestions(job, payload, progress) {
+  const saved = progress.questions || [];
+  return job.kind === "generate_test" && job.status === "failed" && payload.concept_interview &&
+    saved.length > 0 && saved.length < payload.count &&
+    (payload.question_types || []).every((type) => saved.some((question) => question.type === type));
 }
 
 async function scheduledAssessmentBlock(db, testId) {
@@ -969,9 +977,11 @@ export async function featureRoutes(req, env, u) {
       const directUnavailable = job.status === "pending" && lease === DIRECT_GENERATION_LEASE && !hasDirectDeepSeek(env);
       return {
         ...job, started, title: request.title, question_count: request.count,
+        original_question_count: request.original_question_count,
         source_count: request.source_ids?.length || 0,
         events: progress.events || [],
         generated_count: progress.questions?.length || 0, can_advance: Boolean(canAdvance),
+        can_review_saved: Boolean(canReviewSavedQuestions({ kind: "generate_test", status: job.status }, request, progress)),
         can_retry: job.status === "failed" || (job.status === "pending" && !canAdvance) || (expired && !canAdvance),
         error: job.error || (expired && !canAdvance ? "The generation job stopped reporting progress. Use Retry to resume." : directUnavailable ? "DeepSeek is no longer configured on the portal server." : null),
       };
@@ -1945,7 +1955,7 @@ export async function featureRoutes(req, env, u) {
   if (p === "/api/admin/retry-job" && req.method === "POST") {
     staff(u);
     const d = await req.json();
-    const job = await one(db, "SELECT id,batch_id,entity_id,kind,status,result FROM engine_jobs WHERE id=?", d.id);
+    const job = await one(db, "SELECT id,batch_id,entity_id,kind,status,result,payload FROM engine_jobs WHERE id=?", d.id);
     if (!job) fail(404, "Job not found.");
     if (job.batch_id) await member(db, u, job.batch_id);
     else admin(u);
@@ -1955,23 +1965,39 @@ export async function featureRoutes(req, env, u) {
       if (block) fail(409, "A draft for this assessment already exists. Open it in Assessments.");
     }
     const progress = JSON.parse(job.result || "{}");
+    const useSaved = d.use_saved_questions === true;
+    const payload = JSON.parse(job.payload);
+    if (useSaved && !canReviewSavedQuestions(job, payload, progress)) {
+      fail(409, "This job does not have a complete mix of saved questions to review.");
+    }
+    const updatedPayload = useSaved
+      ? JSON.stringify({ ...payload, original_question_count: payload.original_question_count ?? payload.count, count: progress.questions.length })
+      : job.payload;
     const retryResult = job.kind === "generate_test"
-      ? JSON.stringify(generationEvent({ ...progress, attempts: 0, emptyAttempts: 0, reviewRounds: 0 }, "retry_queued"))
+      ? JSON.stringify(generationEvent({
+          ...progress, sequence: progress.sequence ?? progress.attempts ?? 0,
+          attempts: 0, emptyAttempts: 0, reviewRounds: 0,
+          ...(useSaved && { uniquenessReviewed: false }),
+        }, useSaved ? "review_saved" : "retry_queued", useSaved ? { saved: progress.questions.length } : {}))
       : job.result;
     const reset = await run(
       db,
-      `UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL,finished=NULL,result=?
+      `UPDATE engine_jobs SET status='pending',error=NULL,lease=NULL,finished=NULL,result=?,payload=?
        WHERE id=? AND (status='failed' OR status='pending' OR (status='running' AND started<?))
+       AND (? = 0 OR status='failed')
        AND NOT EXISTS (SELECT 1 FROM engine_jobs AS active WHERE active.kind=? AND active.entity_id=?
          AND active.id<>? AND active.status IN ('pending','running'))`,
       retryResult,
+      updatedPayload,
       d.id,
       new Date(Date.now() - 45 * 60000).toISOString(),
+      Number(useSaved),
       job.kind, job.entity_id, job.id,
     );
     if (!reset.meta?.changes) fail(409, "This job is already running or complete.");
     const dispatchError = await dispatchSavedJobs(db, env, [job]);
-    return json({ ok: true, dispatched: !dispatchError, message: dispatchError || "Job retry requested." });
+    return json({ ok: true, dispatched: !dispatchError, message: dispatchError ||
+      (useSaved ? "Saved questions queued for review." : "Job retry requested.") });
   }
   if (p.startsWith("/api/result-pdf/") && req.method === "GET") {
     const a = await one(
@@ -2163,6 +2189,7 @@ export async function engineRoutes(req, env) {
     const batchSize = 10;
     let next;
     let review;
+    let plan;
     if (d.stage === "batch_checked") {
       if (!Array.isArray(d.candidates) || d.candidates.length > 20 || JSON.stringify(d.candidates).length > 60000) {
         fail(400, "Generation batch is too large or invalid.");
@@ -2189,7 +2216,11 @@ export async function engineRoutes(req, env) {
       const stages = ["reading_sources", "requesting_questions", "finishing_draft"];
       if (!stages.includes(d.stage)) fail(400, "Unknown generation stage.");
       const counts = { saved: questions.length };
-      if (d.stage === "requesting_questions") counts.requested = Math.min(batchSize, payload.count - questions.length);
+      if (d.stage === "requesting_questions") {
+        plan = generationBatchPlan(payload, progress, batchSize);
+        counts.requested = plan.types.length;
+        if (plan.pool) counts.filling = plan.slots;
+      }
       next = generationEvent(progress, d.stage, counts);
     }
     const updated = await run(db,
@@ -2200,10 +2231,12 @@ export async function engineRoutes(req, env) {
       questions: next.questions || [],
       exhausted: generationExhausted(next, payload.count, batchSize),
       attempts: next.attempts || 0,
+      sequence: next.sequence ?? next.attempts ?? 0,
       uniqueness_reviewed: Boolean(next.uniquenessReviewed),
       review_rounds: next.reviewRounds || 0,
       rejected_prompts: next.rejectedPrompts || [],
       review,
+      plan,
     });
   }
   if (d.error) {

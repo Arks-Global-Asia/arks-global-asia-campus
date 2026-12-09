@@ -75,10 +75,10 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
     };
   }, [batchId, revision]);
 
-  async function retry(id) {
+  async function retry(id, useSaved = false) {
     setRetrying(id);
     try {
-      await request("admin/retry-job", { id });
+      await request("admin/retry-job", { id, use_saved_questions: useSaved });
       refreshStatus();
     } catch (e) {
       setError(e.message);
@@ -90,8 +90,11 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
   function eventLabel(event) {
     switch (event.stage) {
       case "retry_queued": return "Retry requested. Any saved questions will be reused.";
+      case "review_saved": return `Question target set to ${event.saved}. The saved questions will go through review.`;
       case "reading_sources": return "Reading approved class materials.";
-      case "requesting_questions": return `DeepSeek is generating up to ${event.requested} questions.`;
+      case "requesting_questions": return event.filling
+        ? `DeepSeek is trying up to ${event.requested} alternatives for ${event.filling === 1 ? "the final slot" : `${event.filling} remaining slots`}.`
+        : `DeepSeek is generating up to ${event.requested} ${event.requested === 1 ? "question" : "questions"}.`;
       case "batch_checked": return `${event.accepted} saved, ${event.duplicates} duplicates skipped, ${event.invalid} invalid or unneeded. ${event.saved} saved in total.`;
       case "reviewing_uniqueness": return "DeepSeek is reviewing the draft for repeated questions and checking the lesson evidence for written interviews.";
       case "uniqueness_checked": return event.duplicates || event.unsupported
@@ -137,14 +140,22 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
                 ? "Generating with DeepSeek…"
                 : { pending: "Queued", failed: "Generation failed", complete: "Draft generated" }[job.status] || job.status}
               {job.question_count > 0 && ` · ${job.generated_count} of ${job.question_count} questions saved`}
+              {job.original_question_count > 0 && ` · Originally requested ${job.original_question_count}`}
             </p>
             {job.error && <p>{job.error}</p>}
           </div>
-          {job.can_retry && (
-            <button type="button" className="button secondary" disabled={Boolean(retrying)} onClick={() => retry(job.id)}>
-              {retrying === job.id ? "Retrying…" : "Retry"}
-            </button>
-          )}
+          <div className="row gap wrap">
+            {job.can_review_saved && (
+              <button type="button" className="button secondary" disabled={Boolean(retrying)} onClick={() => retry(job.id, true)}>
+                Review {job.generated_count} saved questions
+              </button>
+            )}
+            {job.can_retry && (
+              <button type="button" className="button secondary" disabled={Boolean(retrying)} onClick={() => retry(job.id)}>
+                {retrying === job.id ? "Retrying…" : "Retry"}
+              </button>
+            )}
+          </div>
         </div>
       ))}
     </section>

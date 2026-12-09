@@ -401,6 +401,22 @@ function nextQuestionTypes(payload, questions, limit) {
   return remaining;
 }
 
+export function generationBatchPlan(payload, progress, limit) {
+  const questions = progress.questions || [];
+  const required = nextQuestionTypes(payload, questions, limit);
+  const slots = payload.count - questions.length;
+  const pool = Boolean(payload.concept_interview && slots > 0 && slots <= 3 && progress.emptyAttempts > 0);
+  if (!pool) return { types: required, slots, pool, flexible: false };
+  const allowed = payload.question_types?.length ? payload.question_types : ["mcq"];
+  const flexible = allowed.every((type) => questions.some((q) => q.type === type));
+  const candidates = flexible ? allowed : [...new Set(required)];
+  const offset = progress.sequence ?? progress.attempts ?? 0;
+  const poolSize = Math.min(limit, 6);
+  const types = [...required];
+  while (types.length < poolSize) types.push(candidates[(offset + types.length - required.length) % candidates.length]);
+  return { types, slots, pool, flexible };
+}
+
 export function generationEvent(progress, stage, counts = {}) {
   const event = { stage, at: now(), ...counts };
   return { ...progress, events: [...(progress.events || []), event].slice(-20) };
@@ -408,7 +424,8 @@ export function generationEvent(progress, stage, counts = {}) {
 
 export function acceptGenerationBatch(payload, progress, candidates, limit, history = []) {
   const questions = [...(progress.questions || [])];
-  const wanted = nextQuestionTypes(payload, questions, limit);
+  const plan = generationBatchPlan(payload, progress, limit);
+  const wanted = plan.pool && !plan.flexible ? nextQuestionTypes(payload, questions, limit) : [...plan.types];
   const seen = new Set([
     ...[...questions, ...history].map((question) => questionPromptKey(question.prompt)),
     ...(progress.rejectedPrompts || []).map(questionPromptKey),
@@ -417,6 +434,7 @@ export function acceptGenerationBatch(payload, progress, candidates, limit, hist
   let duplicates = 0;
   let invalid = 0;
   for (const candidate of candidates) {
+    if (accepted >= plan.slots) break;
     const key = typeof candidate?.prompt === "string" ? questionPromptKey(candidate.prompt) : "";
     const typeIndex = wanted.indexOf(candidate?.type);
     const question = typeIndex < 0 ? null : coerceGeneratedQuestion(candidate, candidate.type);
@@ -427,7 +445,7 @@ export function acceptGenerationBatch(payload, progress, candidates, limit, hist
           candidate.source_quote.length > 500 || (written(question) && !String(candidate.rubric || "").trim())))) {
       invalid++;
     } else {
-      wanted.splice(typeIndex, 1);
+      if (!plan.flexible) wanted.splice(typeIndex, 1);
       seen.add(key);
       questions.push(question);
       accepted++;
@@ -438,12 +456,16 @@ export function acceptGenerationBatch(payload, progress, candidates, limit, hist
     questions,
     uniquenessReviewed: false,
     attempts: (progress.attempts || 0) + 1,
+    sequence: (progress.sequence ?? progress.attempts ?? 0) + 1,
     emptyAttempts: accepted ? 0 : (progress.emptyAttempts || 0) + 1,
   }, "batch_checked", { accepted, duplicates, invalid, saved: questions.length });
 }
 
 export function generationExhausted(progress, total, batchSize) {
-  return progress.emptyAttempts >= 3 || progress.attempts >= Math.ceil(total / batchSize) * 2 + 5;
+  const slots = total - (progress.questions?.length || 0);
+  const nearTarget = slots > 0 && slots <= 3;
+  return progress.emptyAttempts >= (nearTarget ? 4 : 3) ||
+    progress.attempts >= Math.ceil(total / batchSize) * 2 + (nearTarget ? 8 : 5);
 }
 
 function generationExcerpt(text, attempt, wanted) {
@@ -506,18 +528,23 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
       continue;
     }
     materialsText ??= await collectSourceText(db, env, job, payload);
-    const requested = nextQuestionTypes(payload, questions, batchSize);
+    const plan = generationBatchPlan(payload, progress, batchSize);
+    const requested = plan.types;
     const timeout = singleStep ? 35000 - (Date.now() - stepStarted) : 45000;
     if (timeout <= 0) {
       throw new Error("Reading approved material exceeded the generation request time. Try a smaller date range or fewer source files.");
     }
-    progress = generationEvent(progress, "requesting_questions", { requested: requested.length, saved: questions.length });
+    progress = generationEvent(progress, "requesting_questions", {
+      requested: requested.length, saved: questions.length, ...(plan.pool && { filling: plan.slots }),
+    });
     await checkpoint(progress);
-    const materials = generationExcerpt(materialsText, progress.attempts || 0, requested);
+    const materials = generationExcerpt(materialsText, progress.sequence ?? progress.attempts ?? 0, requested);
     const parsed = await callDeepSeekJson(
       env,
       payload.concept_interview
-        ? (payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS) + " Never repeat or paraphrase an earlier question."
+        ? (payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS) +
+          " Never repeat or paraphrase an earlier question." +
+          (plan.pool ? " Propose independent alternatives from different unused lesson details. Each candidate must test a different idea from the others and from saved questions." : "")
         : `You are a senior Cloud & DevOps instructor at ARKS Global Asia. Generate ${requested.length} rigorous questions grounded in the supplied approved class materials. Never repeat or paraphrase an earlier question. Return {"questions":[...]}. ${GENERATION_SCHEMA_PROMPT}`,
       {
         materials,

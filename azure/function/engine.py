@@ -196,8 +196,12 @@ def generate(portal, job):
                 if len(requested) == 10:
                     break
 
+        plan = checkpoint('requesting_questions').get('plan')
+        if plan:
+            requested = plan['types']
+
         # Rotate source excerpts and bound the input to each DeepSeek request.
-        attempt = progress['attempts']
+        attempt = progress.get('sequence', progress['attempts'])
         focus_count = min(6, len(sections))
         budget = 36000 // focus_count
         excerpts = []
@@ -205,7 +209,6 @@ def generate(portal, job):
             part = sections[(attempt * focus_count + i) % len(sections)]
             start = max(0, len(part) - budget) * ((attempt + len(requested)) % 4) // 3
             excerpts.append(part if len(part) <= budget else part.split('\n', 1)[0][:300] + '\n' + part[start:start + budget])
-        checkpoint('requesting_questions')
         system = (
             'You are a senior Cloud & DevOps instructor at ARKS Global Asia. Generate '
             + str(len(requested))
@@ -217,6 +220,8 @@ def generate(portal, job):
         )
         if p.get('concept_interview'):
             system = p['interview_instructions'] + ' Never repeat or paraphrase an earlier question.'
+            if plan and plan['pool']:
+                system += ' Propose independent alternatives from different unused lesson details. Each candidate must test a different idea from the others and from saved questions.'
         value = deepseek(
             system,
             json.dumps(

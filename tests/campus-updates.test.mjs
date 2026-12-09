@@ -432,6 +432,67 @@ test("weekly worker replaces duplicates within the draft and from prior weekly a
   assert.equal(draft.published, 0);
 });
 
+test("stalled generation fills the exact target or reviews a shorter draft only when requested", async () => {
+  const { call, DB } = await fixture({ IMPORTER_TOKEN_SHA256: await hash("test-importer") });
+  const types = ["mcq", "true_false"];
+  const candidate = (index, type) => ({
+    type,
+    prompt: `Grounded learning question ${index}?`,
+    options: type === "true_false" ? ["True", "False"] : ["Git status", "Git push"],
+    answer: 0,
+    source_quote: "Git status reports changes in the working tree.",
+  });
+  for (const [target, count] of [[35, 34], [40, 38]]) {
+    const id = `stalled-${target}`;
+    const payload = {
+      kind: "daily", title: "Git practice", count: target, duration: 30, course_id: "devops",
+      topic_order: 2, source_ids: ["notes-git"], question_types: types, concept_interview: true,
+    };
+    const questions = Array.from({ length: count }, (_, index) => candidate(index, types[index % types.length]));
+    await DB.prepare(`INSERT INTO engine_jobs (id, kind, batch_id, entity_id, payload, created, status, result)
+      VALUES (?, 'generate_test', 'sandbox', ?, ?, ?, 'failed', ?)`)
+      .bind(id, id, JSON.stringify(payload), new Date().toISOString(), JSON.stringify({ questions, attempts: 12, emptyAttempts: 3 })).run();
+
+    const status = async () => (await (await call("trainer", "admin/assessment-generation?batch=sandbox")).json()).jobs.find((job) => job.id === id);
+    assert.equal((await status()).can_review_saved, true);
+    assert.equal((await call("trainer", "admin/retry-job", { id, use_saved_questions: target === 40 })).status, 200);
+    const claim = await (await call("service", "automation/jobs/claim", { id })).json();
+    const lease = claim.lease;
+    const checkpoint = async (stage, fields = {}) => {
+      const result = await call("service", "automation/jobs/generation-progress", { id, lease, stage, ...fields });
+      assert.equal(result.status, 200);
+      return result.json();
+    };
+    if (target === 35) {
+      assert.equal(claim.payload.count, 35);
+      assert.equal((await checkpoint("requesting_questions")).sequence, 12);
+      const stalled = await checkpoint("batch_checked", { candidates: [questions[0]] });
+      assert.equal(stalled.questions.length, 34);
+      const { plan } = await checkpoint("requesting_questions");
+      assert.equal(plan.slots, 1);
+      assert.equal(plan.types.length, 6);
+      assert.ok(plan.types.includes("true_false"));
+      const filled = await checkpoint("batch_checked", {
+        candidates: [questions[0], candidate(99, "true_false"), candidate(100, "mcq")],
+      });
+      assert.equal(filled.questions.length, 35);
+      assert.equal(filled.questions.at(-1).type, "true_false");
+    } else {
+      assert.equal(claim.payload.count, 38);
+      assert.equal((await status()).original_question_count, 40);
+    }
+    assert.equal((await call("service", "automation/jobs/finish", { id, lease, result: {} })).status, 400);
+    const { review } = await checkpoint("reviewing_uniqueness");
+    await checkpoint("uniqueness_checked", {
+      review_result: { decisions: review.input.draft.map((_, index) => ({ index, duplicate_of: null, supported: true })) },
+    });
+    assert.equal((await call("service", "automation/jobs/finish", { id, lease, result: {} })).status, 200);
+    const draft = await DB.prepare("SELECT questions,published FROM tests WHERE id=?").bind(id).first();
+    assert.equal(JSON.parse(draft.questions).length, target === 35 ? 35 : 38);
+    assert.equal(draft.published, 0);
+  }
+});
+
 test("written grading gives full credit for a concise correct answer and zero for blank", async () => {
   const { call, DB } = await fixture({ DEEPSEEK_API_KEY: "fixture-key" });
   const question = {

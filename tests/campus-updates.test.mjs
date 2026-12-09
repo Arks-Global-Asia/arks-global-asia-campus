@@ -152,7 +152,7 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     const skipped = await call("trainer", "admin/trigger-scheduled-tests", {
       mode: "daily", batch_id: "sandbox", class_date: "2026-12-06",
     });
-    assert.equal((await skipped.json()).results[0].reason, "no_class_materials");
+    assert.equal((await skipped.json()).results[0].reason, "topics_not_covered");
     const candidate = {
       type: "scenario",
       prompt: "A teammate wants to inspect which files changed before committing. What should they check and why?",

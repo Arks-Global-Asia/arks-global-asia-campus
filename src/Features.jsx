@@ -595,8 +595,10 @@ export function AdminTools({
     try {
       const result = await request(path, body);
       setNotice(result.message || "Saved successfully.");
-      await load();
-      await refresh();
+      if (path !== "admin/trigger-scheduled-tests" || result.results?.some((item) => item.status === "queued")) {
+        await load();
+        await refresh();
+      }
       return result;
     } catch (e) {
       setNotice(e.message);
@@ -1350,6 +1352,31 @@ function materialDate(resource) {
   return resource.class_date || toIstDateKey(resource.created);
 }
 
+function ScheduledSources({ candidates, covered }) {
+  const eligible = candidates.filter((c) => c.topic_order <= covered);
+  const excludedDays = [...new Set(candidates.filter((c) => c.topic_order > covered).map((c) => c.topic_order))]
+    .sort((a, b) => a - b);
+  return (
+    <div className="info-strip" style={{ marginBottom: 0 }}>
+      <div>
+        <p>{eligible.length} eligible published {eligible.length === 1 ? "source" : "sources"}</p>
+        {eligible.length > 0 && (
+          <details>
+            <summary>View notes and slides</summary>
+            <ul>{eligible.map((c) => <li key={c.id}>Day {c.topic_order} · {c.title}</li>)}</ul>
+          </details>
+        )}
+        {excludedDays.length > 0 && (
+          <p>Batch coverage ends at Day {covered}. Update Topics covered in class in Curriculum &amp; Batches for taught material from {excludedDays.map((day) => `Day ${day}`).join(", ")}.</p>
+        )}
+        {!candidates.length && (
+          <p>No published notes or slides are tagged for this selection. Check the class date in Classroom &amp; Content → Drive Sync &amp; Inbox.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Studio({
   batch,
   data,
@@ -1367,24 +1394,24 @@ function Studio({
   const [chosen, setChosen] = useState([]),
     [kind, setKind] = useState("daily"),
     [count, setCount] = useState(20);
-  const materials = data.content.filter(
+  const sourceCandidates = data.content.filter(
     (c) =>
       c.published &&
       c.course_id === batch.course_id &&
       (!c.batch_id || c.batch_id === batch.id) &&
-      c.topic_order <= batch.covered &&
       INTERVIEW_SOURCE_KINDS.includes(c.kind) &&
       (String(c.body || "").trim() || c.file_id),
   );
+  const materials = sourceCandidates.filter((c) => c.topic_order <= batch.covered);
   const availableClassDates = [
     ...new Set(materials.map(materialDate).filter(Boolean)),
   ]
     .sort((a, b) => b.localeCompare(a))
     .slice(0, 8);
-  const dailyMatchingMaterials = materials.filter((c) =>
+  const dailyMatchingMaterials = sourceCandidates.filter((c) =>
     materialDate(c) === dailyClassDate,
   );
-  const weeklyMatchingMaterials = materials.filter((c) =>
+  const weeklyMatchingMaterials = sourceCandidates.filter((c) =>
     materialDate(c) >= weekStart && materialDate(c) <= weekEnd,
   );
 
@@ -1483,20 +1510,13 @@ function Studio({
                 </div>
               </div>
             </div>
-            <div className="info-strip" style={{ marginBottom: 0 }}>
-              <span>
-                <b>{dailyMatchingMaterials.length}</b> published class material
-                {dailyMatchingMaterials.length === 1 ? "" : "s"} detected for{" "}
-                <b>{dailyClassDate || "—"}</b> in <b>{batch.name}</b>. Generated
-                assessments stay in <b>Draft</b> until you preview and publish
-                them in the <b>Assessments</b> tab.
-              </span>
-            </div>
+            <ScheduledSources candidates={dailyMatchingMaterials} covered={batch.covered} />
             <div className="row gap wrap">
               <button
                 type="button"
                 className="button"
-                disabled={pending || !dailyClassDate || !features.engine_ready}
+                disabled={pending || !dailyClassDate || !features.engine_ready ||
+                  !dailyMatchingMaterials.some((c) => c.topic_order <= batch.covered)}
                 onClick={async () => {
                   const res = await save("admin/trigger-scheduled-tests", {
                     batch_id: batch.id,
@@ -1504,7 +1524,7 @@ function Studio({
                     class_date: dailyClassDate,
                     force_daily_on_sunday: true,
                   });
-                  if (res) setScheduleModal(null);
+                  if (res?.results?.some((item) => item.status === "queued")) setScheduleModal(null);
                 }}
               >
                 {pending ? "Submitting…" : "Generate Daily Draft"}
@@ -1557,15 +1577,7 @@ function Studio({
                 Start date must be on or before the end date.
               </p>
             )}
-            <div className="info-strip" style={{ marginBottom: 0 }}>
-              <span>
-                <b>{weeklyMatchingMaterials.length}</b> published class material
-                {weeklyMatchingMaterials.length === 1 ? "" : "s"} detected
-                between <b>{weekStart || "—"}</b> and <b>{weekEnd || "—"}</b> in{" "}
-                <b>{batch.name}</b>. Generated assessments stay in <b>Draft</b>{" "}
-                until you preview and publish them.
-              </span>
-            </div>
+            <ScheduledSources candidates={weeklyMatchingMaterials} covered={batch.covered} />
             <div className="row gap wrap">
               <button
                 type="button"
@@ -1575,7 +1587,8 @@ function Studio({
                   !weekStart ||
                   !weekEnd ||
                   weekStart > weekEnd ||
-                  !features.engine_ready
+                  !features.engine_ready ||
+                  !weeklyMatchingMaterials.some((c) => c.topic_order <= batch.covered)
                 }
                 onClick={async () => {
                   const res = await save("admin/trigger-scheduled-tests", {
@@ -1584,7 +1597,7 @@ function Studio({
                     week_start: weekStart,
                     week_end: weekEnd,
                   });
-                  if (res) setScheduleModal(null);
+                  if (res?.results?.some((item) => item.status === "queued")) setScheduleModal(null);
                 }}
               >
                 {pending ? "Submitting…" : "Generate Weekly Draft"}

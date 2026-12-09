@@ -537,6 +537,19 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
     "UPDATE content SET created='2026-11-18T16:30:00Z' WHERE id IN ('notes-git','slides-git','guide-linux')",
   ).run();
 
+  const batch = await env.DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first();
+  await env.DB.prepare("UPDATE batches SET covered=0 WHERE id='sandbox'").run();
+  for (const selection of [
+    { mode: "daily", class_date: "2026-11-18", force_daily_on_sunday: true },
+    { mode: "weekly", week_start: "2026-11-16", week_end: "2026-11-21" },
+  ]) {
+    const result = await (await call("admin/trigger-scheduled-tests", { batch_id: "sandbox", ...selection })).json();
+    assert.equal(result.results[0].reason, "topics_not_covered");
+    assert.match(result.message, /batch coverage ends at Day 0/);
+    assert.equal(result.results[0].job_id, undefined);
+  }
+  await env.DB.prepare("UPDATE batches SET covered=? WHERE id='sandbox'").bind(batch.covered).run();
+
   // 3. Thursday 9:00 AM IST (2026-11-19T03:30:00Z) queues a Daily Assessment with >= 20 questions including 'code'
   const runDaily = await (
     await call(

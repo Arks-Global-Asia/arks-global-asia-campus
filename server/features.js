@@ -400,7 +400,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          WHERE c.course_id = ?
           AND (c.batch_id = ? OR c.batch_id IS NULL)
           AND c.published = 1
-          AND c.kind IN ('notes','slides') AND c.topic_order <= ?
+          AND c.kind IN ('notes','slides')
           AND (TRIM(COALESCE(c.body,'')) <> '' OR c.file_id IS NOT NULL)
           AND (
             (i.class_date >= ? AND i.class_date <= ?)
@@ -409,7 +409,6 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
         b.id,
-        b.covered,
         weekStart,
         weekEnd,
         rangeStartUtc,
@@ -417,7 +416,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       );
 
       const uniqueMaterials = [
-        ...new Map(weekMaterials.map((m) => [m.id, m])).values(),
+        ...new Map(weekMaterials.filter((m) => m.topic_order <= b.covered).map((m) => [m.id, m])).values(),
       ].slice(0, 30);
 
       if (!uniqueMaterials.length) {
@@ -426,7 +425,8 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
           batch_name: b.name,
           kind: "weekly",
           status: "skipped",
-          reason: "no_classes_this_week",
+          reason: weekMaterials.length ? "topics_not_covered" : "no_classes_this_week",
+          covered: b.covered,
           week_start: weekStart,
           week_end: weekEnd,
         });
@@ -491,7 +491,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          WHERE c.course_id = ?
            AND (c.batch_id = ? OR c.batch_id IS NULL)
            AND c.published = 1
-           AND c.kind IN ('notes','slides') AND c.topic_order <= ?
+           AND c.kind IN ('notes','slides')
            AND (TRIM(COALESCE(c.body,'')) <> '' OR c.file_id IS NOT NULL)
            AND (
              i.class_date = ?
@@ -500,14 +500,13 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
         b.id,
-        b.covered,
         targetClassDate,
         windowStartUtc,
         windowEndUtc,
       );
 
       const uniqueMaterials = [
-        ...new Map(dayMaterials.map((item) => [item.id, item])).values(),
+        ...new Map(dayMaterials.filter((item) => item.topic_order <= b.covered).map((item) => [item.id, item])).values(),
       ].slice(0, 30);
 
       if (!uniqueMaterials.length) {
@@ -516,7 +515,8 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
           batch_name: b.name,
           kind: "daily",
           status: "skipped",
-          reason: "no_class_materials",
+          reason: dayMaterials.length ? "topics_not_covered" : "no_class_materials",
+          covered: b.covered,
           class_date: targetClassDate,
         });
         continue;
@@ -568,7 +568,9 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         ? `No published notes or slides for covered topics on ${results[0]?.class_date || "the selected date"}.`
         : skippedReason === "no_classes_this_week"
           ? `No published notes or slides for covered topics between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
-          : skippedReason === "already_published"
+          : skippedReason === "topics_not_covered"
+            ? `Published notes or slides were found, but batch coverage ends at Day ${results[0].covered}. Update Topics covered in class for lessons already taught.`
+            : skippedReason === "already_published"
             ? "An assessment for this batch and date or date range has already been published."
             : skippedReason === "already_generated"
               ? "A draft already exists. Review or delete it in Assessments before generating a replacement."

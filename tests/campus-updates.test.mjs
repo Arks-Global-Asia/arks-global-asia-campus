@@ -118,9 +118,9 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     batch_id: "sandbox",
     title: "Git assessment draft",
     kind: "daily",
-    count: 1,
+    count: 2,
     source_ids: [note.id],
-    question_types: ["scenario"],
+    question_types: ["mcq", "ordering"],
   };
   for (const [id, kind, order] of [["lab-only-source", "lab", 1], ["uncovered-note", "notes", 100]]) {
     await DB.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,published,created)
@@ -149,34 +149,50 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     ).json();
     assert.equal(claim.kind, "generate_test");
     assert.equal(claim.payload.concept_interview, true);
+    assert.match(claim.payload.interview_instructions, /practice quiz.*interviews/i);
     const skipped = await call("trainer", "admin/trigger-scheduled-tests", {
       mode: "daily", batch_id: "sandbox", class_date: "2026-12-06",
     });
     assert.equal((await skipped.json()).results[0].reason, "topics_not_covered");
     const candidate = {
-      type: "scenario",
-      prompt: "A teammate wants to inspect which files changed before committing. What should they check and why?",
-      answer: "Use git status to see modified, staged, and untracked files.",
-      rubric: "Identify how to inspect the working tree before committing.",
+      type: "mcq",
+      prompt: "A teammate wants to inspect which files changed before committing. Which command should they run?",
+      options: ["git status", "git push", "git remote", "git tag"],
+      answer: 0,
+      explanation: "Git status shows modified, staged, and untracked files.",
       source_quote: "Git status reports changes in the working tree.",
     };
+    const ordering = {
+      type: "ordering",
+      prompt: "Put the steps for preparing and publishing a Git change in order.",
+      options: ["Commit", "Push", "Stage"],
+      answer: [2, 0, 1],
+      explanation: "Stage changes, commit them locally, then push the commit.",
+      source_quote: "Stage changes, commit them locally, then push the commit.",
+    };
     assert.equal((await call("service", "automation/jobs/generation-progress", {
-      id: queued.id, lease: claim.lease, stage: "batch_checked", candidates: [candidate],
+      id: queued.id, lease: claim.lease, stage: "batch_checked", candidates: [candidate, ordering],
     })).status, 200);
     const checkpoint = (stage, fields) => call("service", "automation/jobs/generation-progress", {
       id: queued.id, lease: claim.lease, stage, ...fields,
     });
     assert.equal((await checkpoint("reviewing_uniqueness")).status, 200);
     const rejected = await checkpoint("uniqueness_checked", {
-      review_result: { decisions: [{ index: 0, duplicate_of: null, supported: false }] },
+      review_result: { decisions: [
+        { index: 0, duplicate_of: null, supported: false },
+        { index: 1, duplicate_of: null, supported: true },
+      ] },
     });
-    assert.deepEqual((await rejected.json()).questions, []);
+    assert.deepEqual((await rejected.json()).questions.map((q) => q.type), ["ordering"]);
     await checkpoint("batch_checked", {
-      candidates: [{ ...candidate, prompt: "Why would you check the working tree before staging files?" }],
+      candidates: [{ ...candidate, prompt: "Which command reports the working tree state before staging files?" }],
     });
     assert.equal((await checkpoint("reviewing_uniqueness")).status, 200);
     assert.equal((await checkpoint("uniqueness_checked", {
-      review_result: { decisions: [{ index: 0, duplicate_of: null, supported: true }] },
+      review_result: { decisions: [
+        { index: 0, duplicate_of: null, supported: true },
+        { index: 1, duplicate_of: null, supported: true },
+      ] },
     })).status, 200);
     const completed = await call("service", "automation/jobs/finish", {
       id: queued.id,
@@ -189,6 +205,7 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     ).tests.filter((item) => item.id === claim.entity_id);
     assert.equal(draft.published, 0);
     assert.equal(draft.batch_id, "sandbox");
+    assert.deepEqual(JSON.parse(draft.questions).map((question) => question.type), ["ordering", "mcq"]);
     const trainer = await (await call("trainer", "admin/data")).json();
     assert.ok(trainer.notifications.some((notice) => notice.kind === "draft_test_ready" && notice.entity_id === draft.id));
     const unrelated = await (await call("other", "admin/data")).json();

@@ -1,7 +1,7 @@
 import CampusPolicies from "./CampusPolicies.jsx";
 import { readApiResponse } from "./api-response.js";
 import { QUESTION_TYPES } from "../shared/assessment.js";
-import { INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES } from "../shared/interview.js";
+import { DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES } from "../shared/interview.js";
 import { detectResourceFormat } from "../shared/formats.js";
 import React, { useEffect, useRef, useState } from "react";
 
@@ -1426,9 +1426,9 @@ function Studio({
             <h3>Automated 9:00 AM IST Daily &amp; Sunday Weekly Schedule</h3>
             <p>
               <b>Mon–Sat 9:00 AM IST:</b> Generates a 20–40+ question{" "}
-              <b>Draft</b> written interview using approved notes or slides for
-              topics marked covered in the batch. Trainers review &amp; publish before
-              students see it.
+              <b>Draft</b> quiz on interview concepts using a mix of question types
+              and approved notes or slides for covered topics. Trainers review
+              &amp; publish before students see it.
               <br />
               <b>Sunday 9:00 AM IST:</b> Generates a 25–50+ question{" "}
               <b>Draft</b> Weekly Assessment covering Monday–Saturday topics (or
@@ -1646,11 +1646,11 @@ function Studio({
           });
         }}
       >
-        <h3>Generate a written interview assessment</h3>
+        <h3>Generate an assessment from covered topics</h3>
         <p>
-          DeepSeek uses published notes and slides for covered topics to draft
-          scenario questions and short conceptual answers. It needs enough
-          class material to support the chosen number of questions.
+          DeepSeek uses published notes and slides. Daily tests use a mix of
+          formats to practise interview concepts. Weekly and monthly assessments
+          use written questions.
         </p>
         {!features.engine_ready && (
           <p className="info-strip">
@@ -1678,7 +1678,7 @@ function Studio({
             </select>
           </Field>
           <Field
-            label="Question count (min 20 for daily, 25 for weekly)"
+            label="Question count"
             name="count"
             type="number"
             min="1"
@@ -1701,16 +1701,16 @@ function Studio({
             Diagnostic Coach
           </b>
         </p>
-        <fieldset>
-          <legend>Written question types</legend>
+        <fieldset key={kind === "daily" ? "daily" : "written"}>
+          <legend>Question types</legend>
           <div className="question-type-picker">
-            {INTERVIEW_QUESTION_TYPES.map((type) => (
+            {(kind === "daily" ? [...DAILY_CONCEPT_QUESTION_TYPES, ...INTERVIEW_QUESTION_TYPES] : INTERVIEW_QUESTION_TYPES).map((type) => (
               <label className="row gap" key={type}>
                 <input
                   type="checkbox"
                   name="question_type"
                   value={type}
-                  defaultChecked
+                  defaultChecked={kind !== "daily" || DAILY_CONCEPT_QUESTION_TYPES.includes(type)}
                 />
                 {QUESTION_TYPES[type]}
               </label>

@@ -224,7 +224,7 @@ def generate(portal, job):
                     'materials': '\n\n'.join(excerpts),
                     'requested_types': requested,
                     'earlier_questions': [q['prompt'][:300] for q in questions],
-                    **({'earlier_answer_ideas': [str(q.get('answer', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
+                    **({'earlier_answer_ideas': [str(q.get('explanation') or q.get('answer', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
                     'prior_weekly_questions_to_avoid': p.get('prior_weekly_questions_to_avoid', []),
                     'rejected_questions_to_avoid': progress.get('rejected_prompts', []),
                 }

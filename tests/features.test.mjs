@@ -565,7 +565,7 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
     .bind(runDaily.results[0].job_id)
     .first();
   const dailyPayload = JSON.parse(dailyJob.payload);
-  assert.deepEqual(dailyPayload.question_types, ["scenario", "short_answer"]);
+  assert.deepEqual(dailyPayload.question_types, ["mcq", "multi_select", "true_false", "fill_blank", "matching", "ordering"]);
   assert.equal(dailyPayload.auto_publish, false);
 
   // 4. Sunday 9:00 AM IST never runs a daily test even if mode='daily' is requested on Sunday

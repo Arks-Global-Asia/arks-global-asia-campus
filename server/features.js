@@ -44,7 +44,7 @@ import {
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 
 const VERIFIED_DOC_FALLBACKS = [
   { match: /k8s|kubernetes|kubectl|pod|deployment|helm/i, url: "https://kubernetes.io/docs/home/", title: "Kubernetes Official Documentation" },
@@ -79,7 +79,7 @@ export function calculateAssessmentSpec(resources = [], kind = "daily") {
   return {
     count,
     duration,
-    question_types: [...INTERVIEW_QUESTION_TYPES],
+    question_types: [...(kind === "daily" ? DAILY_CONCEPT_QUESTION_TYPES : INTERVIEW_QUESTION_TYPES)],
   };
 }
 
@@ -1772,14 +1772,17 @@ export async function featureRoutes(req, env, u) {
         Array.isArray(d.question_types) && d.question_types.length ? d.question_types : spec.question_types.slice(0, count),
       ),
     ];
+    const allowedTypes = d.kind === "daily"
+      ? [...DAILY_CONCEPT_QUESTION_TYPES, ...INTERVIEW_QUESTION_TYPES]
+      : INTERVIEW_QUESTION_TYPES;
     if (
       !types.length ||
-      types.some((t) => !INTERVIEW_QUESTION_TYPES.includes(t)) ||
+      types.some((t) => !allowedTypes.includes(t)) ||
       types.length > count
     )
       fail(
         400,
-        "Choose scenario or short-answer questions and at least one question per selected type.",
+        "Choose question types supported by this assessment and at least one question per selected type.",
       );
     const id = await queueJob(db, "generate_test", b.id, uid(), {
       title: String(d.title || "Class assessment").slice(0, 200),
@@ -2067,7 +2070,9 @@ export async function engineRoutes(req, env) {
       payload = JSON.parse(j.payload);
     if (j.kind === "generate_test") {
       payload.resources = [];
-      if (payload.concept_interview) payload.interview_instructions = INTERVIEW_INSTRUCTIONS;
+      if (payload.concept_interview) {
+        payload.interview_instructions = payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS;
+      }
       const batch = payload.concept_interview
         ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", j.batch_id)
         : null;

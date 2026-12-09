@@ -3,12 +3,13 @@ import {
   validQuestion,
   normalizeQuestions,
   written,
+  answerText,
   objectiveCorrect,
   feedbackText,
 } from "../shared/assessment.js";
 import { one, rows, run, now, uid } from "./common.js";
 import { wordBodyText } from "./sop.js";
-import { INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 import { emitCampusNotification } from "./notifications.js";
 import {
   sanitizeSummary,
@@ -306,9 +307,7 @@ export function questionPromptKey(prompt) {
 }
 
 function reviewQuestion(question) {
-  const answer = ["mcq", "multi_select", "true_false"].includes(question.type)
-    ? [question.answer].flat().map((index) => question.options?.[index]).filter(Boolean).join("; ")
-    : [question.accepted_answers || question.answer].flat().filter((value) => value != null).join("; ");
+  const answer = answerText(question, question.answer, true);
   return { prompt: question.prompt.slice(0, 420), type: question.type, answer: answer.slice(0, 200) };
 }
 
@@ -425,7 +424,7 @@ export function acceptGenerationBatch(payload, progress, candidates, limit, hist
       duplicates++;
     } else if (!key || !question || (payload.concept_interview &&
         (typeof candidate.source_quote !== "string" || candidate.source_quote.trim().length < 30 ||
-          candidate.source_quote.length > 500 || !String(candidate.rubric || "").trim()))) {
+          candidate.source_quote.length > 500 || (written(question) && !String(candidate.rubric || "").trim())))) {
       invalid++;
     } else {
       wanted.splice(typeIndex, 1);
@@ -518,13 +517,13 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
     const parsed = await callDeepSeekJson(
       env,
       payload.concept_interview
-        ? INTERVIEW_INSTRUCTIONS + " Never repeat or paraphrase an earlier question."
+        ? (payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS) + " Never repeat or paraphrase an earlier question."
         : `You are a senior Cloud & DevOps instructor at ARKS Global Asia. Generate ${requested.length} rigorous questions grounded in the supplied approved class materials. Never repeat or paraphrase an earlier question. Return {"questions":[...]}. ${GENERATION_SCHEMA_PROMPT}`,
       {
         materials,
         requested_types: requested,
         earlier_questions: questions.map((q) => q.prompt.slice(0, 300)),
-        ...(payload.concept_interview && { earlier_answer_ideas: questions.map((q) => String(q.answer || "").slice(0, 200)) }),
+        ...(payload.concept_interview && { earlier_answer_ideas: questions.map((q) => reviewQuestion(q).answer) }),
         ...(weekly && { prior_weekly_questions_to_avoid: history.map((q) => q.prompt.slice(0, 200)) }),
         rejected_questions_to_avoid: progress.rejectedPrompts || [],
       },

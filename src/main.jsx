@@ -1,4 +1,6 @@
 import PushPreferences from "./PushPreferences.jsx";
+import StaffAlertForm from "./StaffAlertForm.jsx";
+import { ALERT_PRIORITIES, alertPriority } from "../shared/notifications.js";
 import { readApiResponse } from "./api-response.js";
 import ResourcePreview from "./ResourcePreview.jsx";
 import ClassroomDayFilter from "./ClassroomDayFilter.jsx";
@@ -271,6 +273,7 @@ function App() {
   const [testStatusFilter, setTestStatusFilter] = useState("all");
   const [testKindFilter, setTestKindFilter] = useState("all");
   const [seenNotifAt, setSeenNotifAt] = useState("");
+  const [inbox, setInbox] = useState(null);
   const [reportTestId, setReportTestId] = useState("all");
   const [reportStudentId, setReportStudentId] = useState("all");
   const [submissionStudentFilter, setSubmissionStudentFilter] = useState("all");
@@ -356,7 +359,7 @@ function App() {
         const storedSeen = window.localStorage.getItem(
           "arks-notif-seen-" + b.user.id,
         );
-        if (storedSeen) setSeenNotifAt(storedSeen);
+        setSeenNotifAt(storedSeen || "");
       } catch {}
       setLoginRequired(false);
       if (firstLogin.current) {
@@ -406,6 +409,48 @@ function App() {
       adminMode && api("admin/data").then(setAdminData),
     ]);
   }
+
+  const activeNotifications = inbox?.userId === boot?.user.id && inbox
+    ? inbox.notifications
+    : (adminMode ? adminData?.notifications : data?.notifications) || [];
+  const updatesOpen = modal?.type === "updates";
+  useEffect(() => {
+    const userId = boot?.user.id;
+    if (!userId) return;
+    let active = true;
+    let inFlight = false;
+    async function syncInbox() {
+      if (inFlight || document.hidden || navigator.onLine === false) return;
+      inFlight = true;
+      try {
+        const result = await api("notifications");
+        if (active && Array.isArray(result.notifications)) setInbox({ userId, notifications: result.notifications });
+      } catch {
+        // Keep the last successful inbox until the connection recovers.
+      } finally {
+        inFlight = false;
+      }
+    }
+    syncInbox();
+    const timer = window.setInterval(syncInbox, 30000);
+    document.addEventListener("visibilitychange", syncInbox);
+    window.addEventListener("focus", syncInbox);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncInbox);
+      window.removeEventListener("focus", syncInbox);
+    };
+  }, [boot?.user.id, updatesOpen]);
+
+  useEffect(() => {
+    if (!updatesOpen || !boot) return;
+    const latest = activeNotifications[0]?.created;
+    if (latest && latest > seenNotifAt) {
+      setSeenNotifAt(latest);
+      try { window.localStorage.setItem("arks-notif-seen-" + boot.user.id, latest); } catch {}
+    }
+  }, [updatesOpen, activeNotifications, seenNotifAt, boot]);
 
   function showRecordedPayment(record, message, locateBatch = true) {
     const { payment, batch_id, paid_total, fee } = record;
@@ -4824,9 +4869,6 @@ function App() {
               </button>
             )}
             {(() => {
-              const activeNotifications =
-                (adminMode ? adminData?.notifications : data?.notifications) ||
-                [];
               const hasUnreadNotifications = activeNotifications.some(
                 (n) => !seenNotifAt || String(n.created) > String(seenNotifAt),
               );
@@ -4835,18 +4877,8 @@ function App() {
                   className="icon-btn notification"
                   aria-label="View campus updates"
                   onClick={() => {
-                    const latest =
-                      activeNotifications[0]?.created ||
-                      new Date().toISOString();
-                    setSeenNotifAt(latest);
-                    try {
-                      window.localStorage.setItem(
-                        "arks-notif-seen-" + boot.user.id,
-                        latest,
-                      );
-                    } catch {}
                     setModal({ type: "updates" });
-                    refresh().catch((e) => toast(e.message));
+                    if (adminMode) refresh().catch((e) => toast(e.message));
                   }}
                 >
                   <Bell size={19} />
@@ -4982,6 +5014,7 @@ function App() {
                             create_staff: "Create Trainer / Admin",
                             reset_password: "Reset Staff Password",
                             updates: "Your campus updates",
+                            staff_alert: "Send a campus alert",
                             policies: "Campus policies",
                             "assessment-start": "Before you start",
                             "request-retry": "Request an assessment retry",
@@ -5563,19 +5596,26 @@ function App() {
                 }
               }}
             />
+          ) : modal.type === "staff_alert" && adminMode && adminData ? (
+            <StaffAlertForm request={api} data={adminData} role={boot.user.role}
+              onCancel={() => setModal({ type: "updates" })}
+              onSent={(count) => {
+                setModal({ type: "updates" });
+                toast(`Alert sent to ${count} ${count === 1 ? "student" : "students"}.`);
+              }} />
           ) : modal.type === "updates" ? (
             <>
               <PushPreferences request={api} />
               {(() => {
-                const liveNotifs =
-                  (adminMode
-                    ? adminData?.notifications
-                    : data?.notifications) || [];
                 return (
                   <div className="spaced">
-                    <h3>Recent notifications</h3>
-                    {liveNotifs.length ? (
-                      liveNotifs.map((n) => {
+                    <div className="row between wrap gap">
+                      <h3>Recent notifications</h3>
+                      {adminMode && adminData && <Button secondary onClick={() => setModal({ type: "staff_alert" })}>Send an alert</Button>}
+                    </div>
+                    {activeNotifications.length ? (
+                      activeNotifications.map((n) => {
+                        const priority = alertPriority(n);
                         const draftMatch =
                           adminMode &&
                           n.kind === "draft_test_ready" &&
@@ -5590,14 +5630,15 @@ function App() {
                               <div className="row gap wrap">
                                 <Badge
                                   tone={
-                                    n.kind === "draft_test_ready"
+                                    priority === "urgent" ? "red"
+                                      : priority === "important" || n.kind === "draft_test_ready"
                                       ? "amber"
                                       : n.kind === "test_published"
                                         ? "green"
                                         : "blue"
                                   }
                                 >
-                                  {String(n.kind || "update").replaceAll(
+                                  {priority ? `${ALERT_PRIORITIES[priority]} alert` : String(n.kind || "update").replaceAll(
                                     "_",
                                     " ",
                                   )}
@@ -5605,7 +5646,7 @@ function App() {
                                 <small>{date(n.created)}</small>
                               </div>
                               <h3>{n.title}</h3>
-                              {n.body && <p>{n.body}</p>}
+                              {n.body && <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.body}</p>}
                             </div>
                             <div className="row gap wrap">
                               {draftMatch && (

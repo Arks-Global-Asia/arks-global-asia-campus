@@ -1,5 +1,5 @@
 import { pushRoutes, notifyCampus } from "./push.js";
-import { emitCampusNotification, listUserNotifications } from "./notifications.js";
+import { announcePublishedResources, campusInbox, emitCampusNotification, listUserNotifications, sendStaffAlert } from "./notifications.js";
 import {
   detectResourceFormat,
   expectedLabFileName,
@@ -319,6 +319,8 @@ async function handle(req, env) {
     fail(404, "Authentication endpoint not found.");
   }
   const u = await identity(req, db, env);
+  if (p === "/api/notifications" && req.method === "GET")
+    return json({ notifications: await campusInbox(db, u) });
   const push = await pushRoutes(p, req, env, u);
   if (push) return push;
   const exam = await examRoutes(p, req, db, u, env);
@@ -1171,8 +1173,9 @@ async function adminApi(req, db, u, p, env) {
       db,
       "SELECT * FROM audit ORDER BY created DESC LIMIT 100",
     ) : [];
+    data.notification_batch_ids = data.batches.filter((b) => isBatchAssignedToTrainer(b, u, false)).map((b) => b.id);
     data.notifications = await listUserNotifications(db, u, {
-      batchIds: data.batches.filter((b) => isBatchAssignedToTrainer(b, u, false)).map((b) => b.id),
+      batchIds: data.notification_batch_ids,
       courseIds: data.courses.map((c) => c.id),
       limit: 30,
     });
@@ -1181,6 +1184,7 @@ async function adminApi(req, db, u, p, env) {
   if (req.method !== "POST") fail(405, "Method not allowed.");
   const d = await req.json();
   const action = p.split("/").pop();
+  if (action === "send-alert") return sendStaffAlert(db, env, u, d);
   if (action === "create-project") {
     const batch = await member(db, u, required(d.batch_id, "Batch", 100));
     const title = required(d.title, "Project title", 160);
@@ -1208,7 +1212,9 @@ async function adminApi(req, db, u, p, env) {
       db.prepare("INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING")
         .bind(projectId, u.id, "save:project", projectId, created),
     ]);
-    if (published && results[0]?.meta?.changes) await notifyCampus(env, { batchId: batch.id });
+    if (published && results[0]?.meta?.changes) await announcePublishedResources(db, env, {
+      batchId: batch.id, courseId: batch.course_id, resources: [{ kind: "project", title }],
+    });
     return json({ id: projectId, published });
   }
   if (action === "publish-test") {
@@ -1275,6 +1281,7 @@ async function adminApi(req, db, u, p, env) {
       key = v.id || id();
     let fields;
     let wasTestPublished = false;
+    let wasContentPublished = false;
     if (kind === "courses") {
       admin(u);
       const old = await one(db, "SELECT * FROM courses WHERE id=?", key);
@@ -1463,6 +1470,7 @@ async function adminApi(req, db, u, p, env) {
           fail(400, "Batch and course must match.");
       }
       const old = await one(db, "SELECT * FROM content WHERE id=?", key);
+      wasContentPublished = Boolean(Number(old?.published));
       if (old) await requireTeachingScope(db, u, old);
       await requireTeachingScope(db, u, v);
       if (
@@ -1657,7 +1665,12 @@ async function adminApi(req, db, u, p, env) {
           ? { batchId: fields.batch_id }
           : { courseId: fields.course_id },
       });
-    } else if (["content", "tests"].includes(kind) && fields.published) {
+    } else if (kind === "content" && fields.published && !wasContentPublished) {
+      await announcePublishedResources(db, env, {
+        batchId: fields.batch_id, courseId: fields.course_id,
+        resources: [{ id: key, kind: fields.kind, title: fields.title }],
+      });
+    } else if (kind === "tests" && fields.published) {
       await notifyCampus(
         env,
         fields.batch_id
@@ -1963,6 +1976,7 @@ async function adminApi(req, db, u, p, env) {
       required(d.session_id, "Session ID"),
     );
     if (!session) fail(404, "Live session not found.");
+    await requireTeachingScope(db, u, session);
     await run(
       db,
       "UPDATE content SET session_status='completed' WHERE id=?",
@@ -1998,6 +2012,10 @@ async function adminApi(req, db, u, p, env) {
       );
     }
     await log(db, u, "complete:session", session.id);
+    if (recordingId) await announcePublishedResources(db, env, {
+      batchId: session.batch_id, courseId: session.course_id,
+      resources: [{ id: recordingId, kind: "recording", title: `${session.title} — Recording` }],
+    });
     return json({ ok: true, recording_id: recordingId });
   }
   if (action === "payment-lookup") {

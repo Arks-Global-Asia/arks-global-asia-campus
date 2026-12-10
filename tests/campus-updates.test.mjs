@@ -104,6 +104,59 @@ test("both workspaces remain available when PostgreSQL lacks the new assessment 
   assert.equal((await prepare("SELECT COUNT(*) n FROM attempts").first()).n, 0);
 });
 
+test("staff alerts respect assignment, target students once, and preserve priority", async () => {
+  const { call, DB } = await fixture();
+  const moment = new Date().toISOString();
+  await DB.prepare("INSERT INTO batches (id,course_id,name,start_date,end_date,config) SELECT 'second',course_id,'Second Batch',start_date,end_date,? FROM batches WHERE id='sandbox'")
+    .bind(JSON.stringify({ trainer_id: "other" })).run();
+  await DB.prepare("INSERT INTO users (id,email,name,role,created,onboarded) VALUES ('second-learner','second-learner@arks.test','Second Learner','student',?,1)")
+    .bind(moment).run();
+  await DB.prepare("INSERT INTO enrollments (id,user_id,batch_id,fee,created) VALUES ('other-student','second-learner','second',0,?),('dual-enrollment','learner','second',0,?)")
+    .bind(moment, moment).run();
+  const form = { request_id: crypto.randomUUID(), scope: "all", priority: "urgent", title: "Tomorrow’s class", message: "Please check the new class time." };
+  const send = (role, fields = {}) => call(role, "admin/send-alert", { ...form, ...fields });
+  const inbox = async (role) => (await (await call(role, "notifications")).json()).notifications;
+
+  assert.equal((await send("learner")).status, 403);
+  assert.equal((await send("trainer", { scope: "batch", batch_id: "second" })).status, 403);
+  assert.equal((await send("trainer", { scope: "students", student_ids: ["learner", "second-learner"] })).status, 403);
+  assert.equal((await send("trainer", { priority: "critical" })).status, 400);
+  assert.deepEqual(await inbox("learner"), []);
+
+  assert.equal((await (await send("trainer")).json()).count, 1);
+  assert.equal((await (await send("trainer")).json()).count, 1);
+  assert.equal((await inbox("learner")).filter((notice) => notice.kind === "staff_alert_urgent").length, 1);
+  assert.equal((await inbox("learner"))[0].body, form.message);
+  assert.deepEqual(await inbox("second-learner"), []);
+
+  assert.equal((await (await send("owner", { request_id: crypto.randomUUID(), priority: "normal" })).json()).count, 2);
+  assert.equal((await (await send("other", { request_id: crypto.randomUUID(), scope: "batch", batch_id: "second", priority: "important" })).json()).count, 2);
+  assert.equal((await (await send("other", { request_id: crypto.randomUUID(), scope: "students", student_ids: ["second-learner"], title: "Individual alert" })).json()).count, 1);
+  assert.deepEqual((await inbox("learner")).map((notice) => notice.kind).sort(), ["staff_alert_important", "staff_alert_normal", "staff_alert_urgent"]);
+  assert.equal((await inbox("second-learner")).find((notice) => notice.title === "Individual alert")?.kind, "staff_alert_urgent");
+  assert.deepEqual(await inbox("trainer"), []);
+});
+
+test("a newly published resource appears in the learner inbox and editing it does not publish another notice", async () => {
+  const { call } = await fixture();
+  const values = {
+    batch_id: "sandbox", course_id: "devops", kind: "notes", title: "Extra Git notes", topic: "Git",
+    topic_order: 1, body: "Class material.", published: 0,
+  };
+  const save = (fields) => call("trainer", "admin/save", { entity: "content", values: { ...values, ...fields } });
+  const notes = async () => (await (await call("learner", "notifications")).json()).notifications;
+  const draft = await (await save({})).json();
+  assert.ok(draft.id);
+  assert.deepEqual(await notes(), []);
+  assert.equal((await save({ id: draft.id, published: 1 })).status, 200);
+  assert.equal((await save({ id: draft.id, published: 1, body: "Corrected class material." })).status, 200);
+  const [notice] = await notes();
+  assert.equal((await notes()).length, 1);
+  assert.equal(notice.kind, "material_published");
+  assert.equal(notice.entity_id, draft.id);
+  assert.equal(notice.link_tab, "resources");
+});
+
 test("trainer Studio queues a generation request and the worker publishes a reviewable draft", async () => {
   const endpoint = "https://test-engine.azurewebsites.net/api/run";
   const { call, DB } = await fixture({

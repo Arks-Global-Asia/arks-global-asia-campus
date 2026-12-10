@@ -790,6 +790,18 @@ test("Students & Team cleanly separates Students, Trainers & Admins, and Batch G
     const skipBtn = button("Skip");
     if (skipBtn) await settle(() => skipBtn.click());
 
+    await settle(() => document.querySelector('[aria-label="View campus updates"]').click());
+    await settle(() => button("Send an alert").click());
+    const alertForm = document.querySelector('[role="dialog"] form');
+    alertForm.elements.title.value = "Campus reminder";
+    alertForm.elements.message.value = "Check the updated schedule.";
+    alertForm.elements.priority.value = "important";
+    await settle(() => button("Send alert").click());
+    assert.match(document.body.textContent, /Alert sent to 1 student/);
+    const storedAlert = await env.DB.prepare("SELECT title,kind FROM campus_notifications").first();
+    assert.deepEqual(storedAlert, { title: "Campus reminder", kind: "staff_alert_important" });
+    await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
+
     // Open Students & Team workspace -> Verify exact 5 Central Management tabs
     await settle(() => button("Students & Team").click());
     const subTabs = [...document.querySelectorAll(".admin-tabs button")].map(

@@ -90,7 +90,7 @@ test("folder names and links resolve conservatively; duplicate scans cannot run 
   );
 });
 test("imports deduplicate and stay hidden until explicit admin approval", async () => {
-  const { call, source } = await setup();
+  const { env, call, source } = await setup();
   const r = (await call("automation/claim", { source_id: source })).data;
   const ing = await call("automation/ingest", {
     run_id: r.run_id,
@@ -104,6 +104,7 @@ test("imports deduplicate and stay hidden until explicit admin approval", async 
   });
   assert.equal(repeated.data.items[0].id, id);
   assert.equal(repeated.data.items[0].duplicate, true);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM campus_notifications").first()).n, 0);
   assert.ok(
     !(await call("campus?batch=sandbox", null, owner)).data.content.some((c) =>
       c.title.includes("Day08"),
@@ -129,6 +130,10 @@ test("imports deduplicate and stay hidden until explicit admin approval", async 
       c.title.includes("Day08"),
     ),
   );
+  const release = await env.DB.prepare("SELECT kind,batch_id,title FROM campus_notifications").first();
+  assert.equal(release.kind, "material_published");
+  assert.equal(release.batch_id, "sandbox");
+  assert.match(release.title, /Day08/);
   assert.equal(
     (await call("automation/review", { id, action: "approve" })).status,
     404,
@@ -169,7 +174,7 @@ test("Drive paths preserve original filenames and an unchanged re-scan fills leg
 });
 
 test("day folders keep project ZIP and PDF drafts together without publishing instructor files", async () => {
-  const { call, source } = await setup();
+  const { env, call, source } = await setup();
   const { run_id } = (await call("automation/claim", { source_id: source })).data;
   const folder = "batch/Day 16 - Docker and assessment/Real-world Projects/Container build";
   const material = (key, name, source_path, mime) => item({
@@ -199,6 +204,8 @@ test("day folders keep project ZIP and PDF drafts together without publishing in
     item_ids: drafts.map(({ id }) => id), confirmed_student_safe: true,
   }, owner);
   assert.equal(approval.data.approved_count, 3);
+  const notices = (await env.DB.prepare("SELECT title FROM campus_notifications").all()).results;
+  assert.deepEqual(notices.map((notice) => notice.title), ["3 new resources published"]);
   const published = (await campus()).filter((row) => row.kind === "project");
   assert.deepEqual(published.map(detectResourceFormat).map(({ id }) => id).sort(), ["pdf", "zip"]);
   assert.ok(published.every((row) => row.topic_order === 16 && row.source_path === undefined));

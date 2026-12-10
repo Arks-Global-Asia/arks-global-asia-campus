@@ -96,6 +96,13 @@ export async function notifyCampus(env, target) {
         "SELECT s.* FROM push_subscriptions s JOIN users u ON u.id=s.user_id WHERE u.active=1 AND u.id=?",
         target.userId,
       );
+    } else if (target.userIds?.length) {
+      recipients = [];
+      for (let start = 0; start < target.userIds.length; start += 100) {
+        const ids = target.userIds.slice(start, start + 100);
+        recipients.push(...await rows(db, `SELECT s.* FROM push_subscriptions s JOIN users u ON u.id=s.user_id
+          WHERE u.active=1 AND u.id IN (${ids.map(() => "?").join(",")})`, ...ids));
+      }
     } else if (target.staffBatchId) {
       const batch = await one(
         db,

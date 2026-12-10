@@ -1,5 +1,5 @@
 import { notifyCampus } from "./push.js";
-import { emitCampusNotification } from "./notifications.js";
+import { announcePublishedResources, emitCampusNotification } from "./notifications.js";
 import { sanitizeStudentFolderName } from "../shared/formats.js";
 import {
   hasDirectDeepSeek,
@@ -1740,7 +1740,10 @@ export async function featureRoutes(req, env, u) {
           ),
       ),
     );
-    await notifyCampus(env, { batchId: b.id });
+    await announcePublishedResources(db, env, {
+      batchId: b.id, courseId: b.course_id,
+      resources: dates.map((_, index) => ({ kind: "live", title: d.title.replaceAll("{n}", String(index + 1)) })),
+    });
     return json({ ok: true, count: dates.length });
   }
   if (p === "/api/admin/generate-test" && req.method === "POST") {

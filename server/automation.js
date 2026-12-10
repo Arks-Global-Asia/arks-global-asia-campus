@@ -1,4 +1,4 @@
-import { notifyCampus } from "./push.js";
+import { announcePublishedResources } from "./notifications.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
 import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
 import { detectResourceFormat } from "../shared/formats.js";
@@ -539,7 +539,9 @@ export async function adminAutomation(req, env, u) {
         )
         .bind(uuid(), u.id, "publish:import", i.id, timestamp),
     ]);
-    await notifyCampus(env, { batchId: i.batch_id });
+    await announcePublishedResources(db, env, {
+      batchId: i.batch_id, courseId: i.course_id, resources: [{ id: cid, kind: effectiveKind, title }],
+    });
     return response({ ok: true, content_id: cid });
   }
   if (p.endsWith("/approve-batch")) {
@@ -581,8 +583,10 @@ export async function adminAutomation(req, env, u) {
     );
     if (!eligible.length)
       fail(400, "No pending student-safe items matched for bunch approval.");
+    for (const batchId of new Set(eligible.map((item) => item.batch_id))) await member(db, u, batchId);
 
     const contentIds = [];
+    const notices = new Map();
     const timestamp = now();
     for (const i of eligible) {
       const newer = await one(
@@ -650,6 +654,8 @@ export async function adminAutomation(req, env, u) {
           ),
       ]);
       contentIds.push(cid);
+      if (!notices.has(i.batch_id)) notices.set(i.batch_id, { batchId: i.batch_id, courseId: i.course_id, resources: [] });
+      notices.get(i.batch_id).resources.push({ id: cid, kind: i.kind, title });
     }
     await audit(
       db,
@@ -657,7 +663,7 @@ export async function adminAutomation(req, env, u) {
       "approve_batch:import",
       d.batch_id || eligible[0].batch_id,
     );
-    await Promise.all([...new Set(eligible.map((item) => item.batch_id))].map((batchId) => notifyCampus(env, { batchId })));
+    await Promise.all([...notices.values()].map((notice) => announcePublishedResources(db, env, notice)));
     return response({
       ok: true,
       approved_count: contentIds.length,

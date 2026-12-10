@@ -1853,6 +1853,24 @@ td small {
   align-self: flex-end;
   margin-top: 6px;
 }
+.alert-fields {
+  display: grid;
+  gap: 14px;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.form .alert-fields .material-picker label {
+  flex-direction: row;
+  align-items: center;
+}
+.form .alert-fields input[type="checkbox"] {
+  width: auto;
+}
+.badge.red {
+  background: #fbe8e4;
+  color: #9a3226;
+}
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -312,6 +312,7 @@ function App() {
   const workspaceError = adminMode ? adminLoadError : campusLoadError;
   const firstLogin = useRef(true);
   const [loginRequired, setLoginRequired] = useState(false);
+  const [pushPromptDismissed, setPushPromptDismissed] = useState(false);
   const openingCampus = !boot && !loginRequired && !error;
   useLayoutEffect(() => {
     document.getElementById("campus-startup")?.toggleAttribute("hidden", !openingCampus);
@@ -331,6 +332,9 @@ function App() {
       const b = await api("bootstrap");
       if (campusAccount.current !== b.user.id) {
         campusAccount.current = b.user.id;
+        let dismissed = false;
+        try { dismissed = window.sessionStorage.getItem("arks-push-dismissed-" + b.user.id) === "1"; } catch {}
+        setPushPromptDismissed(dismissed);
         navPosition.current = 0;
         setNavDepth(0);
         setAdminTab("overview");
@@ -389,6 +393,7 @@ function App() {
       } catch {}
     }
     await api("auth/logout", {});
+    try { window.sessionStorage.removeItem("arks-push-dismissed-" + boot?.user.id); } catch {}
     campusAccount.current = null;
     setBatchId("");
     setData(null);
@@ -4945,19 +4950,19 @@ function App() {
             <div className="info-strip" role="status">New assessment attempts and retry requests are paused while the campus database is being updated.</div>
           )}
           {examNotice && <div className="error-banner" role="alert">Attempt closed. {examNotice}<button onClick={() => { setExamNotice(""); refresh().catch((e) => toast(e.message)); }}>Dismiss and refresh</button></div>}
+          {boot.user.role === "student" && !onboarding && !modal && !pushPromptDismissed && (
+            <PushPreferences request={api} onInstall={installCampus} onDismiss={() => {
+              setPushPromptDismissed(true);
+              try { window.sessionStorage.setItem("arks-push-dismissed-" + boot.user.id, "1"); } catch {}
+            }} />
+          )}
           {Content()}
           <footer>
             <span>
               © {new Date().getFullYear()} Arks Global Asia Institutes
             </span>
             <div>
-              <button
-                onClick={async () => {
-                  await api("auth/logout", {});
-                  setBoot(null);
-                  setLoginRequired(true);
-                }}
-              >
+              <button onClick={logout}>
                 Sign out
               </button>
               <button onClick={() => setModal({ type: "policies" })}>Campus policies</button>

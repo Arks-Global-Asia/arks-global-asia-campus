@@ -1860,6 +1860,16 @@ td small {
   padding: 0;
   min-width: 0;
 }
+.push-opt-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.push-opt-in h2 {
+  margin-top: 0;
+}
 .form .alert-fields .material-picker label {
   flex-direction: row;
   align-items: center;

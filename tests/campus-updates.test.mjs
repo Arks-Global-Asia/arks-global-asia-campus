@@ -834,6 +834,11 @@ test("campus alerts reach the device notification tray and expired subscriptions
     ).status,
     200,
   );
+  const check = (id) => pushRoutes("/api/push/subscription", new Request("https://campus.test/api/push/subscription", {
+    method: "POST", body: JSON.stringify({ endpoint, check: true }),
+  }), env, { id });
+  assert.deepEqual(await (await check("learner")).json(), { enabled: true });
+  assert.deepEqual(await (await check("other")).json(), { enabled: false });
   const sent = [];
   const beforeFetch = globalThis.fetch;
   globalThis.fetch = async (url, payload) => {

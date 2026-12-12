@@ -55,6 +55,12 @@ export async function pushRoutes(p, req, env, user) {
   const d = await req.json();
   const endpoint = pushEndpoint(d.endpoint || d.subscription?.endpoint);
   if (!endpoint) fail(400, "Unsupported push service.");
+  if (d.check === true) {
+    const saved = settings && await one(env.DB,
+      "SELECT endpoint FROM push_subscriptions WHERE endpoint=? AND user_id=?",
+      endpoint, user.id);
+    return json({ enabled: Boolean(saved) });
+  }
   if (d.remove === true) {
     await run(
       env.DB,

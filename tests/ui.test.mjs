@@ -241,6 +241,32 @@ test("student fullscreen setup can fail and recover without consuming an attempt
   const env = { DB: await database(), BUCKET: memoryBucket(), LOCAL_DEV_OWNER: "true" };
   const originalFetch = globalThis.fetch;
   const startTokens = [];
+  let pushPermission = "default";
+  let permissionRequests = 0;
+  let pushSaved = false;
+  let deviceSubscription = null;
+  dom.window.PushManager = function PushManager() {};
+  dom.window.Notification = {
+    get permission() { return pushPermission; },
+    async requestPermission() {
+      permissionRequests++;
+      pushPermission = "granted";
+      return pushPermission;
+    },
+  };
+  Object.defineProperty(navigator, "serviceWorker", { value: {
+    register: async () => {},
+    addEventListener() {},
+    removeEventListener() {},
+    ready: Promise.resolve({ pushManager: {
+      getSubscription: async () => deviceSubscription,
+      async subscribe() {
+        const endpoint = "https://fcm.googleapis.com/fcm/send/local-device";
+        deviceSubscription = { endpoint, toJSON: () => ({ endpoint }) };
+        return deviceSubscription;
+      },
+    } }),
+  } });
   let interrupts = 0, fullscreen = null, denied = true, closeWhileStarting = false;
   Object.defineProperty(document, "fullscreenElement", { get: () => fullscreen });
   document.hasFocus = () => true;
@@ -261,6 +287,13 @@ test("student fullscreen setup can fail and recover without consuming an attempt
     body: JSON.stringify({ entity: "invitations", values: { email: "student@arks.test", batch_id: "sandbox", fee: 0 } }),
   }, "owner");
   globalThis.fetch = async (path, options) => {
+    if (path === "/api/push/config") return Response.json({ public_key: "AA" });
+    if (path === "/api/push/subscription") {
+      const body = JSON.parse(options.body);
+      if (body.check) return Response.json({ enabled: pushSaved && body.endpoint === deviceSubscription.endpoint });
+      pushSaved = body.subscription?.endpoint === deviceSubscription.endpoint;
+      return Response.json({ ok: pushSaved });
+    }
     if (path === "/api/tests/start") {
       startTokens.push(JSON.parse(options.body).session);
       const response = await call(path, options);
@@ -284,6 +317,12 @@ test("student fullscreen setup can fail and recover without consuming an attempt
     await settle(() => import("../" + bundle + "?test=" + Date.now()));
     await settle(() => document.querySelector('[aria-label="Close dialog"]').click());
     await settle(() => click("Skip"));
+    assert.ok(document.querySelector(".push-opt-in"));
+    assert.equal(permissionRequests, 0);
+    await settle(() => click("Enable device notifications"));
+    assert.equal(permissionRequests, 1);
+    assert.equal(pushSaved, true);
+    assert.equal(document.querySelector(".push-opt-in"), null);
     await settle(() => [...document.querySelectorAll("nav button")].find((b) => b.textContent.startsWith("Assessments")).click());
     await settle(() => click("Start test"));
     await settle(() => click("Check fullscreen"));
@@ -297,6 +336,7 @@ test("student fullscreen setup can fail and recover without consuming an attempt
     assert.match(document.querySelector('[role="alert"]').textContent, /Fullscreen closed during setup/);
     assert.equal(startTokens.length, 0);
     assert.equal(interrupts, 0);
+    assert.equal(document.querySelector(".push-opt-in"), null);
     await settle(() => click("Check fullscreen"));
     closeWhileStarting = true;
     await settle(() => click("Start timed assessment"));

@@ -769,6 +769,16 @@ export async function serviceAutomation(req, env) {
   if (jobResponse) return jobResponse;
   const p = new URL(req.url).pathname,
     db = env.DB;
+  if (p === "/api/automation/drive-viewers" && req.method === "GET") {
+    const rootId = env.DRIVE_VIEWER_ROOT;
+    if (!rootId) return response({ configured: false });
+    const sources = await all(db, "SELECT batch_id FROM automation_sources WHERE folder_id=?", rootId);
+    if (sources.length > 1) fail(409, "The Drive access source must match exactly one batch.");
+    const students = sources.length ? await all(db, `SELECT DISTINCT LOWER(TRIM(u.email)) AS email
+      FROM enrollments e JOIN users u ON u.id=e.user_id
+      WHERE e.batch_id=? AND u.role='student' AND u.active=1`, sources[0].batch_id) : [];
+    return response({ configured: true, root_id: rootId, emails: students.map(({ email }) => email) });
+  }
   if (req.method === "GET" && p.endsWith("/sources"))
     return response({
       sources: (await automationState(db)).sources,

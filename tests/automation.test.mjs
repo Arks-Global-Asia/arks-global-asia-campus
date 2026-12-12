@@ -68,6 +68,23 @@ test("automation service rejects unauthenticated and student requests, never inh
     403,
   );
 });
+test("the Drive Viewer roster exposes only active student enrollments from the configured batch", async () => {
+  const { call, env } = await setup();
+  env.DRIVE_VIEWER_ROOT = root;
+  const now = new Date().toISOString();
+  for (const [id, role, active] of [["viewer", "student", 1], ["disabled", "student", 0], ["trainer", "trainer", 1]]) {
+    await env.DB.prepare("INSERT INTO users(id,email,name,role,active,created) VALUES (?,?,?,?,?,?)")
+      .bind(id, id + "@example.test", id, role, active, now).run();
+    await env.DB.prepare("INSERT INTO enrollments(id,user_id,batch_id,fee,created) VALUES (?,?,'sandbox',0,?)")
+      .bind(id, id, now).run();
+  }
+  assert.equal((await call("automation/drive-viewers", null, owner)).status, 401);
+  assert.deepEqual((await call("automation/drive-viewers")).data, {
+    configured: true, root_id: root, emails: ["viewer@example.test"],
+  });
+  await env.DB.prepare("DELETE FROM enrollments WHERE user_id='viewer'").run();
+  assert.deepEqual((await call("automation/drive-viewers")).data.emails, []);
+});
 test("folder names and links resolve conservatively; duplicate scans cannot run together", async () => {
   assert.equal(folderInput("Batch 02").id, null);
   assert.throws(() => folderInput("https://evil.test/drive/folders/" + root));

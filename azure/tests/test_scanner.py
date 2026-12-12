@@ -292,7 +292,7 @@ class ScannerTests(unittest.TestCase):
         functions = app.get_functions()
         self.assertEqual(
             {f.get_function_name() for f in functions},
-            {'dispatch_batches', 'schedule_morning_assessments', 'scan_batch', 'engine_dispatch', 'process_engine_job'},
+            {'dispatch_batches', 'schedule_morning_assessments', 'scan_batch', 'engine_dispatch', 'process_engine_job', 'sync_drive_viewers'},
         )
 
 

@@ -25,6 +25,23 @@ class Checkpoints:
         self.container.upload_blob(source_id + ".json", json.dumps(value), overwrite=True)
 
 
+@app.function_name(name="sync_drive_viewers")
+@app.timer_trigger(schedule="0 */3 * * * *", arg_name="timer", run_on_startup=False, use_monitor=True)
+def sync_drive_viewers(timer: func.TimerRequest):
+    configured = os.environ.get("DRIVE_VIEWER_FOLDERS")
+    if not configured:
+        return
+    from drive_viewers import FolderPermissions, reconcile
+    try:
+        counts = reconcile(Portal(), FolderPermissions(drive_session(write=True)), Checkpoints(), json.loads(configured))
+        if counts:
+            logging.info("Drive Viewer reconciliation: %s", counts)
+            if counts['errors']:
+                raise ScanError("One or more Drive folders could not be reconciled.")
+    except Exception:
+        raise RuntimeError("Drive Viewer sync incomplete; inspect the approved folder paths and sharing capabilities.") from None
+
+
 @app.function_name(name="dispatch_batches")
 @app.timer_trigger(schedule="%SCAN_SCHEDULE%", arg_name="timer", run_on_startup=False, use_monitor=True)
 @app.queue_output(arg_name="jobs", queue_name="arks-drive-scans", connection="AzureWebJobsStorage")

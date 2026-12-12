@@ -90,6 +90,7 @@ class Portal:
             "groups",
             "groups/snapshot",
             "schedule-assessments",
+            "drive-viewers",
         }
         if action not in allowed:
             raise ScanError("Operation is not permitted for this worker.")

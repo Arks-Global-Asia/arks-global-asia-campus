@@ -20,6 +20,10 @@ export const run = (db, q, ...v) =>
     .prepare(q)
     .bind(...v)
     .run();
+export const restoreDriveEnrollment = (db, userId, batchId) =>
+  run(db, `DELETE FROM settings WHERE key IN (
+    SELECT 'drive-offboarded:' || id FROM enrollments WHERE user_id=? AND batch_id=?
+  )`, userId, batchId);
 export const json = (v, status = 200, headers = {}) =>
   Response.json(v, {
     status,

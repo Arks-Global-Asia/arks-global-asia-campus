@@ -41,6 +41,7 @@ import {
   isBatchAssignedToTrainer,
   https,
   istDateInfo,
+  restoreDriveEnrollment,
 } from "./common.js";
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
@@ -1376,6 +1377,7 @@ export async function featureRoutes(req, env, u) {
             fee,
             now(),
           );
+          await restoreDriveEnrollment(db, person.id, g.batch_id);
         }
         await run(
           db,
@@ -1442,6 +1444,12 @@ export async function featureRoutes(req, env, u) {
             );
             if (!hasPaid) {
               await run(db, "DELETE FROM enrollments WHERE id=?", enr.id);
+            } else if (d.batch_id && !d.group_id) {
+              await run(
+                db,
+                "INSERT INTO settings(key,value) VALUES (?,'1') ON CONFLICT(key) DO NOTHING",
+                `drive-offboarded:${enr.id}`,
+              );
             }
           }
         }

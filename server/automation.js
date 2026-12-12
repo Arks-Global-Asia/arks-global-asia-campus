@@ -776,7 +776,8 @@ export async function serviceAutomation(req, env) {
     if (sources.length > 1) fail(409, "The Drive access source must match exactly one batch.");
     const students = sources.length ? await all(db, `SELECT DISTINCT LOWER(TRIM(u.email)) AS email
       FROM enrollments e JOIN users u ON u.id=e.user_id
-      WHERE e.batch_id=? AND u.role='student' AND u.active=1`, sources[0].batch_id) : [];
+      WHERE e.batch_id=? AND u.role='student' AND u.active=1
+        AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key='drive-offboarded:' || e.id)`, sources[0].batch_id) : [];
     return response({ configured: true, root_id: rootId, emails: students.map(({ email }) => email) });
   }
   if (req.method === "GET" && p.endsWith("/sources"))

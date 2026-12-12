@@ -82,6 +82,17 @@ test("the Drive Viewer roster exposes only active student enrollments from the c
   assert.deepEqual((await call("automation/drive-viewers")).data, {
     configured: true, root_id: root, emails: ["viewer@example.test"],
   });
+  await env.DB.prepare("INSERT INTO payments(id,enrollment_id,amount,reference,paid_at) VALUES ('viewer-payment','viewer',100,'TEST-DRIVE-VIEWER',?)")
+    .bind(now).run();
+  const changeMembership = (action) => call("admin/group-members", {
+    action, batch_id: "sandbox", user_ids: ["viewer"],
+  }, owner);
+  assert.equal((await changeMembership("remove")).status, 200);
+  assert.ok(await env.DB.prepare("SELECT id FROM enrollments WHERE id='viewer'").first());
+  assert.deepEqual((await call("automation/drive-viewers")).data.emails, []);
+  assert.equal((await changeMembership("add")).status, 200);
+  assert.deepEqual((await call("automation/drive-viewers")).data.emails, ["viewer@example.test"]);
+  await env.DB.prepare("DELETE FROM payments WHERE id='viewer-payment'").run();
   await env.DB.prepare("DELETE FROM enrollments WHERE user_id='viewer'").run();
   assert.deepEqual((await call("automation/drive-viewers")).data.emails, []);
 });

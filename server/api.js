@@ -28,6 +28,7 @@ import {
   isBatchAssignedToTrainer,
   hasRequiredBatchGroupMembership,
   verifyOrigin,
+  restoreDriveEnrollment,
 } from "./common.js";
 import { authRoutes, sessionUser } from "./auth.js";
 import {
@@ -1605,6 +1606,8 @@ async function adminApi(req, db, u, p, env) {
             now(),
           );
         }
+        if (fields.role === "student")
+          await restoreDriveEnrollment(db, existingUser.id, fields.batch_id);
         if (fields.role === "admin")
           await run(
             db,
@@ -1963,6 +1966,7 @@ async function adminApi(req, db, u, p, env) {
           fee,
           now(),
         );
+        await restoreDriveEnrollment(db, existingUser.id, batchId);
         if (res.meta?.changes) enrolled++;
       }
     }

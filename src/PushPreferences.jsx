@@ -78,8 +78,8 @@ export default function PushPreferences({ request }) {
   if (!supported)
     return (
       <p className="help-note">
-        Device alerts require a browser or installed campus app with Web Push
-        support.
+        Device alerts require Web Push. On iPhone or iPad, add ARKS Campus to
+        the Home Screen, then open it and enable notifications.
       </p>
     );
   if (!device || (!publicKey && !enabled))
@@ -90,6 +90,7 @@ export default function PushPreferences({ request }) {
     );
   return (
     <div className="panel">
+      <p>Get campus alerts in your device’s notification tray, even when the campus is closed. Alert previews can appear on your lock screen.</p>
       <button
         className="button secondary"
         type="button"

@@ -4,11 +4,22 @@ self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(f
 
 
 self.addEventListener("push", (event) => {
-  event.waitUntil(self.registration.showNotification("ARKS Campus", {
-    body: "You have a campus update. Open the campus to see what’s new.",
-    icon: "/icon-192.png?v=2",
-    tag: "campus-update",
-  }));
+  let data;
+  try { data = event.data?.json(); } catch {}
+  const rich = data?.type === "campus-update" && typeof data.title === "string" && data.title.trim();
+  const priority = data?.priority === "urgent" ? "Urgent · " : data?.priority === "important" ? "Important · " : "";
+  const title = rich ? priority + data.title.slice(0, 160) : "ARKS Campus";
+  const body = rich && typeof data.body === "string" ? data.body.slice(0, 320) : "";
+  event.waitUntil((async () => {
+    await self.registration.showNotification(title, {
+      body: body || "Open ARKS Campus to view this update.",
+      icon: "/icon-192.png?v=2",
+      ...(rich && typeof data.id === "string" && { tag: `campus-update-${data.id}` }),
+      ...(!rich && { tag: "campus-update" }),
+    });
+    const clients = await self.clients.matchAll({ type: "window" });
+    clients.forEach((client) => client.postMessage({ type: "campus-notification-received" }));
+  })());
 });
 
 self.addEventListener("notificationclick", (event) => {

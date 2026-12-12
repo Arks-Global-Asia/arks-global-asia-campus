@@ -1,4 +1,5 @@
 {
+  "routes": [{ "route": "/sw.js", "headers": { "Cache-Control": "no-cache" } }],
   "navigationFallback": {
     "rewrite": "/index.html",
     "exclude": ["/api/*", "/assets/*", "/*.png", "/*.svg", "/*.webmanifest", "/campus-startup.css", "/sw.js"]

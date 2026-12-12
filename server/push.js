@@ -1,6 +1,7 @@
 import { buildPushPayload } from "@block65/webcrypto-web-push";
 import {
   fail,
+  hasRequiredBatchGroupMembership,
   isBatchAssignedToTrainer,
   json,
   one,
@@ -84,7 +85,7 @@ export async function pushRoutes(p, req, env, user) {
   return json({ ok: true });
 }
 
-export async function notifyCampus(env, target) {
+export async function notifyCampus(env, target, notification) {
   const settings = config(env);
   if (!settings) return;
   const db = env.DB;
@@ -122,21 +123,36 @@ export async function notifyCampus(env, target) {
         }, false),
       );
     } else {
-      recipients = await rows(
+      const enrolled = await rows(
         db,
-        "SELECT DISTINCT s.* FROM push_subscriptions s JOIN enrollments e ON e.user_id=s.user_id JOIN batches b ON b.id=e.batch_id JOIN users u ON u.id=s.user_id WHERE u.active=1 AND u.role='student' AND (b.id=? OR b.course_id=?)",
+        "SELECT s.*,u.email,b.id AS batch_id,b.config AS batch_config FROM push_subscriptions s JOIN enrollments e ON e.user_id=s.user_id JOIN batches b ON b.id=e.batch_id JOIN users u ON u.id=s.user_id WHERE u.active=1 AND u.role='student' AND (b.id=? OR b.course_id=?)",
         target.batchId || "",
         target.courseId || "",
       );
+      const devices = new Map();
+      for (const row of enrolled) {
+        if (!devices.has(row.endpoint) && await hasRequiredBatchGroupMembership(
+          db, row, { id: row.batch_id, config: row.batch_config },
+        )) devices.set(row.endpoint, row);
+      }
+      recipients = [...devices.values()];
     }
+    const title = String(notification?.title || "").trim().slice(0, 160);
+    const data = title ? {
+      type: "campus-update",
+      id: notification.id,
+      title,
+      body: String(notification.body || "").trim().slice(0, 320),
+      priority: notification.priority,
+    } : { type: "campus-update" };
+    const options = title
+      ? { ttl: 86400, urgency: notification.priority === "urgent" ? "high" : "normal" }
+      : { ttl: 3600, topic: "campus-update" };
     async function send(row) {
       if (!pushEndpoint(row.endpoint)) return;
       const subscription = JSON.parse(row.subscription);
       const payload = await buildPushPayload(
-        {
-          data: { type: "campus-update" },
-          options: { ttl: 3600, topic: "campus-update" },
-        },
+        { data, options },
         { ...subscription, endpoint: row.endpoint },
         settings,
       );

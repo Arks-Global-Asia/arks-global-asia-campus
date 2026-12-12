@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { createDecipheriv, hkdfSync } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { zipSync, strToU8 } from "fflate";
 import { api } from "../server/api.js";
 import { hash } from "../server/common.js";
@@ -797,8 +800,7 @@ test("unpublishing revokes both announcement and attachment access for a batch s
   );
 });
 
-test("enrolled devices receive encrypted updates and expired subscriptions are removed", async () => {
-  const env = await fixture();
+test("campus alerts reach the device notification tray and expired subscriptions are removed", async () => {
   const base64 = (value) => Buffer.from(value).toString("base64url");
   const signing = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -810,13 +812,11 @@ test("enrolled devices receive encrypted updates and expired subscriptions are r
     true,
     ["deriveBits"],
   );
-  env.PUSH_PUBLIC_KEY = base64(
-    await crypto.subtle.exportKey("raw", signing.publicKey),
-  );
-  env.PUSH_PRIVATE_KEY = (
-    await crypto.subtle.exportKey("jwk", signing.privateKey)
-  ).d;
-  env.PUSH_SUBJECT = "mailto:campus@example.test";
+  const env = await fixture({
+    PUSH_PUBLIC_KEY: base64(await crypto.subtle.exportKey("raw", signing.publicKey)),
+    PUSH_PRIVATE_KEY: (await crypto.subtle.exportKey("jwk", signing.privateKey)).d,
+    PUSH_SUBJECT: "https://campus.example/",
+  });
   const endpoint = "https://fcm.googleapis.com/fcm/send/campus-test";
   const keys = {
     auth: base64(crypto.getRandomValues(new Uint8Array(16))),
@@ -838,18 +838,85 @@ test("enrolled devices receive encrypted updates and expired subscriptions are r
   const beforeFetch = globalThis.fetch;
   globalThis.fetch = async (url, payload) => {
     sent.push({ url, payload });
-    return new Response(null, { status: 410 });
+    return new Response(null, { status: sent.length === 3 ? 410 : 201 });
   };
+  const requestId = crypto.randomUUID();
   try {
+    assert.equal((await env.call("trainer", "admin/send-alert", {
+      request_id: requestId, scope: "all", priority: "urgent", title: "Class moved",
+      message: "Today’s class starts at 9:30 PM.",
+    })).status, 200);
+    assert.equal((await env.call("trainer", "admin/save", { entity: "content", values: {
+      batch_id: "sandbox", course_id: "devops", kind: "notes", title: "New Git notes",
+      topic: "Git", topic_order: 1, body: "Class material.", published: 1,
+    } })).status, 200);
     await notifyCampus(env, { batchId: "sandbox" });
   } finally {
     globalThis.fetch = beforeFetch;
   }
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 3);
   assert.equal(sent[0].url, endpoint);
   assert.equal(sent[0].payload.headers["content-encoding"], "aes128gcm");
   assert.match(sent[0].payload.headers.authorization, /^vapid /);
   assert.ok(sent[0].payload.body.byteLength > 0);
+  assert.equal(sent[0].payload.headers.urgency, "high");
+  assert.equal(sent[0].payload.headers.topic, undefined);
+  assert.equal(sent[1].payload.headers.topic, undefined);
+
+  async function decryptPush({ body }) {
+    const salt = body.slice(0, 16);
+    const keyEnd = 21 + body[20];
+    const senderBytes = body.slice(21, keyEnd);
+    const sender = await crypto.subtle.importKey("raw", senderBytes, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const secret = await crypto.subtle.deriveBits({ name: "ECDH", public: sender }, device.privateKey, 256);
+    const info = Buffer.concat([Buffer.from("WebPush: info\0"), Buffer.from(keys.p256dh, "base64url"), senderBytes]);
+    const ikm = hkdfSync("sha256", secret, Buffer.from(keys.auth, "base64url"), info, 32);
+    const key = Buffer.from(hkdfSync("sha256", ikm, salt, "Content-Encoding: aes128gcm\0", 16));
+    const nonce = Buffer.from(hkdfSync("sha256", ikm, salt, "Content-Encoding: nonce\0", 12));
+    const decipher = createDecipheriv("aes-128-gcm", key, nonce);
+    decipher.setAuthTag(body.slice(-16));
+    const plaintext = Buffer.concat([decipher.update(body.slice(keyEnd, -16)), decipher.final()]);
+    return JSON.parse(plaintext.subarray(0, plaintext.lastIndexOf(2)).toString("utf8"));
+  }
+  const alert = await decryptPush(sent[0].payload);
+  const resource = await decryptPush(sent[1].payload);
+  assert.deepEqual(alert, {
+    id: requestId, type: "campus-update", title: "Class moved",
+    body: "Today’s class starts at 9:30 PM.", priority: "urgent",
+  });
+  assert.equal(resource.title, "New resource: New Git notes");
+
+  const handlers = new Map();
+  const shown = [];
+  const messages = [];
+  let opened;
+  const client = { url: "https://campus.test/", focus: async () => {}, postMessage: (message) => messages.push(message.type) };
+  let openClients = [client];
+  runInNewContext(await readFile(new URL("../public/sw.js", import.meta.url), "utf8"), {
+    URL,
+    self: {
+      addEventListener: (event, handler) => handlers.set(event, handler),
+      registration: { showNotification: async (title, options) => shown.push({ title, options }) },
+      location: { origin: "https://campus.test" },
+      clients: { matchAll: async () => openClients, openWindow: async (href) => { opened = href; } },
+    },
+  });
+  async function fire(event, fields) {
+    let completed;
+    handlers.get(event)({ ...fields, waitUntil: (operation) => { completed = operation; } });
+    await completed;
+  }
+  await fire("push", { data: { json: () => alert } });
+  await fire("push", { data: { json: () => resource } });
+  assert.equal(shown[0].title, "Urgent · Class moved");
+  assert.equal(shown[0].options.body, alert.body);
+  assert.notEqual(shown[0].options.tag, shown[1].options.tag);
+  assert.deepEqual(messages, ["campus-notification-received", "campus-notification-received"]);
+  await fire("notificationclick", { notification: { close() {} } });
+  assert.equal(messages.at(-1), "open-campus-updates");
+  openClients = [];
+  await fire("notificationclick", { notification: { close() {} } });
+  assert.equal(opened, "/?updates=1");
   assert.equal(
     await env.DB.prepare("SELECT endpoint FROM push_subscriptions").first(),
     null,

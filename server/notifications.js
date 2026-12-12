@@ -73,7 +73,7 @@ export async function sendStaffAlert(db, env, user, draft) {
     if (committed) return json({ ok: true, count: JSON.parse(committed.entity).count });
     throw error;
   }
-  await notifyCampus(env, { userIds: ids });
+  await notifyCampus(env, { userIds: ids }, { id: request_id, title, body, priority });
   return json({ ok: true, count: ids.length });
 }
 
@@ -179,7 +179,9 @@ export async function emitCampusNotification(db, env, opts = {}) {
 
     if (pushTarget && env) {
       try {
-        await notifyCampus(env, pushTarget);
+        const details = cleanKind === "material_published" || cleanKind === "test_published"
+          ? { id: notifId, title: cleanTitle, body: cleanBody } : undefined;
+        await notifyCampus(env, pushTarget, details);
       } catch {}
     }
 

@@ -433,11 +433,16 @@ function App() {
     }
     syncInbox();
     const timer = window.setInterval(syncInbox, 30000);
+    function noticeReceived(event) {
+      if (event.data?.type === "campus-notification-received") syncInbox();
+    }
+    navigator.serviceWorker?.addEventListener("message", noticeReceived);
     document.addEventListener("visibilitychange", syncInbox);
     window.addEventListener("focus", syncInbox);
     return () => {
       active = false;
       window.clearInterval(timer);
+      navigator.serviceWorker?.removeEventListener("message", noticeReceived);
       document.removeEventListener("visibilitychange", syncInbox);
       window.removeEventListener("focus", syncInbox);
     };

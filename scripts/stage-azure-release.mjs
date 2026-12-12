@@ -30,6 +30,6 @@ await writeFile(`${release}/api/gateway/index.js`, `module.exports = async funct
 };
 `);
 
-for (const file of ["auth.py", "engine.py", "function_app.py", "host.json", "requirements.txt", "scanner.py"]) {
+for (const file of ["auth.py", "drive_viewers.py", "engine.py", "function_app.py", "host.json", "requirements.txt", "scanner.py"]) {
   await cp(`azure/function/${file}`, `${release}/worker/${file}`);
 }

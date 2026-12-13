@@ -379,8 +379,8 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       const spanDays = Math.round(
         (Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000,
       );
-      if (spanDays > 6) {
-        fail(400, "Choose a weekly date range of up to seven days.");
+      if (spanDays > 7) {
+        fail(400, "Choose a start and end date no more than one week apart.");
       }
 
       const rangeStartUtc = new Date(

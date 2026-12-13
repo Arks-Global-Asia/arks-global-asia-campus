@@ -607,6 +607,22 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
   ).json();
   assert.equal(replay.results[0].job_id, runWeekly.results[0].job_id);
 
+  const weekApart = await call("admin/trigger-scheduled-tests", {
+    batch_id: "sandbox", mode: "weekly", week_start: "2026-11-11", week_end: "2026-11-18",
+  });
+  assert.equal(weekApart.status, 200);
+  const [customWeek] = (await weekApart.json()).results;
+  assert.equal(customWeek.status, "queued");
+  assert.equal(customWeek.week_end, "2026-11-18");
+  const customJob = await env.DB.prepare("SELECT payload FROM engine_jobs WHERE id=?")
+    .bind(customWeek.job_id).first();
+  assert.ok(JSON.parse(customJob.payload).source_ids.includes("notes-git"));
+
+  const longerRange = await call("admin/trigger-scheduled-tests", {
+    batch_id: "sandbox", mode: "weekly", week_start: "2026-11-10", week_end: "2026-11-18",
+  });
+  assert.equal(longerRange.status, 400);
+
   await env.DB.prepare(
     "INSERT INTO tests(id,course_id,title,kind,topic_order,duration,questions,published,batch_id) SELECT ?,course_id,'Edited daily draft','daily',topic_order,duration,questions,0,'sandbox' FROM tests WHERE id='daily-git'",
   ).bind(runDaily.results[0].test_id).run();

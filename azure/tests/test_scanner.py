@@ -187,6 +187,22 @@ class ScannerTests(unittest.TestCase):
                 mock_req.return_value.__enter__.return_value = mock_resp
                 res = p_with_host.call('schedule-assessments', {'mode': 'daily'})
                 self.assertEqual(res['mode'], 'daily')
+                self.assertTrue(mock_req.call_args.kwargs['retry'])
+                p_with_host.call('jobs/claim', {'id': 'test-job'})
+                self.assertFalse(mock_req.call_args.kwargs['retry'])
+
+    def test_scheduler_retries_transient_portal_errors(self):
+        with patch.dict(os.environ, {'ARKS_IMPORTER_TOKEN': 'imp-token'}):
+            portal = Portal()
+            first = Mock(status_code=503)
+            second = Mock(status_code=200)
+            second.__enter__ = Mock(return_value=second)
+            second.__exit__ = Mock(return_value=False)
+            second.json.return_value = {'mode': 'weekly', 'results': []}
+            with patch.object(portal.session, 'request', side_effect=[first, second]) as send, patch('scanner.time.sleep'):
+                self.assertEqual(portal.call('schedule-assessments', {})['mode'], 'weekly')
+                self.assertEqual(send.call_count, 2)
+                first.close.assert_called_once()
 
     def test_extensions_and_per_source_exclusion_filters(self):
         for ext_file in [

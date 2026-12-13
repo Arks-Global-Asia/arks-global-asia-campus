@@ -64,9 +64,16 @@ def schedule_morning_assessments(timer: func.TimerRequest):
     Sunday: schedules Weekly Test (25+ Qs) aggregating Mon-Sat materials (no Daily Test on Sunday).
     """
     try:
-        Portal().call("schedule-assessments", {})
+        schedule = Portal().call("schedule-assessments", {})
+        outcomes = {}
+        for result in schedule.get("results", []):
+            outcome = result.get("reason", "skipped") if result.get("status") == "skipped" else "queued"
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        logging.info("Morning assessment schedule %s for %s: %s",
+                     schedule.get("mode"), schedule.get("ist_date"), outcomes)
         queue_engine_jobs()
-        logging.info("9:00 AM IST morning assessment schedule check completed.")
+    except ApiError as error:
+        raise RuntimeError(f"Morning assessment schedule failed after retries (portal HTTP {error.status}).") from None
     except Exception:
         raise RuntimeError("Morning assessment schedule failed; check portal connectivity.") from None
 

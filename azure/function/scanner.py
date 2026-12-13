@@ -94,13 +94,14 @@ class Portal:
         }
         if action not in allowed:
             raise ScanError("Operation is not permitted for this worker.")
-        # Claim must not be retried blindly: a lost response can mean a live lease.
+        # Scheduling reuses active jobs and skips existing drafts. Claim does not
+        # retry because a lost response can leave a live lease.
         with request(
             self.session,
             "GET" if body is None else "POST",
             ORIGIN + "/api/automation/" + action,
             json=body,
-            retry=action in {"sources", "resolve", "ingest"},
+            retry=action in {"sources", "resolve", "ingest", "jobs", "schedule-assessments"},
         ) as r:
             return r.json()
 

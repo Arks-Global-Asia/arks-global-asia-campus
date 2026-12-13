@@ -25,6 +25,11 @@ export const INTERVIEW_INSTRUCTIONS =
   "Use earlier_answer_ideas to avoid testing the same decision, diagnosis, trade-off, or explanation under a different scenario. " +
   "Return JSON as {questions:[{type,prompt,answer,rubric,explanation,marks,source_quote}]}. Produce one question per entry in requested_types, in order, even when the same type appears more than once. Use the exact type label. Quote a single contiguous passage. Omit options.";
 
+export const WEEKLY_INTERVIEW_INSTRUCTIONS = INTERVIEW_INSTRUCTIONS +
+  " Identify the distinct rules, constraints, failure modes, and trade-offs in the supplied passages before writing. Choose unused details, including less prominent ones. " +
+  "Each question must require its own essential answer or reasoning. The same technology can appear in multiple questions when each requires applying a different rule or drawing a different conclusion. " +
+  "Spread questions across the supplied details. Avoid generic definitions and repeated variations of the most prominent concept.";
+
 export const WRITTEN_GRADING_INSTRUCTIONS =
   "Grade the student's meaning against the intent of the question and the essential technical criteria. " +
   "Treat the model answer as an example of a valid response. Give full marks to a short, accurate response that covers all essential points, including paraphrases, equivalent terminology, and sound alternative approaches that satisfy the scenario constraints. " +

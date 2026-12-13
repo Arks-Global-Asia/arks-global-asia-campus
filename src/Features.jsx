@@ -1403,6 +1403,7 @@ function Studio({
   const [dailyQuestionCount, setDailyQuestionCount] = useState("");
   const [weekStart, setWeekStart] = useState(defaults.weekStart);
   const [weekEnd, setWeekEnd] = useState(defaults.weekEnd);
+  const [weeklyQuestionCount, setWeeklyQuestionCount] = useState("50");
   const [chosen, setChosen] = useState([]),
     [kind, setKind] = useState("daily"),
     [count, setCount] = useState(20);
@@ -1425,6 +1426,8 @@ function Studio({
   );
   const validDailyCount = dailyQuestionCount === "" ||
     (Number.isInteger(Number(dailyQuestionCount)) && Number(dailyQuestionCount) >= 10 && Number(dailyQuestionCount) <= 100);
+  const validWeeklyCount = Number.isInteger(Number(weeklyQuestionCount)) &&
+    Number(weeklyQuestionCount) >= 25 && Number(weeklyQuestionCount) <= 100;
   const weeklyMatchingMaterials = sourceCandidates.filter((c) =>
     materialDate(c) >= weekStart && materialDate(c) <= weekEnd,
   );
@@ -1595,6 +1598,14 @@ function Studio({
                 value={weekEnd}
                 onChange={(e) => setWeekEnd(e.target.value)}
               />
+              <Field
+                label="Question count (25–100)"
+                type="number"
+                min={25}
+                max={100}
+                value={weeklyQuestionCount}
+                onChange={(e) => setWeeklyQuestionCount(e.target.value)}
+              />
             </div>
             {weekStart && weekEnd && weekStart > weekEnd && (
               <p className="form-error">
@@ -1611,6 +1622,7 @@ function Studio({
                   !weekStart ||
                   !weekEnd ||
                   weekStart > weekEnd ||
+                  !validWeeklyCount ||
                   !features.engine_ready ||
                   !weeklyMatchingMaterials.some((c) => c.topic_order <= batch.covered)
                 }
@@ -1620,6 +1632,7 @@ function Studio({
                     mode: "weekly",
                     week_start: weekStart,
                     week_end: weekEnd,
+                    count: Number(weeklyQuestionCount),
                   });
                   if (res?.results?.some((item) => item.status === "queued")) setScheduleModal(null);
                 }}

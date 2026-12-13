@@ -357,16 +357,15 @@ test("managed Azure weekly drafts resume after a failed step and regenerate afte
     assert.equal(failed.generated_count, 7);
     assert.equal((await call("trainer", "admin/retry-job", { id: outcome.job_id })).status, 200);
 
-    for (let saved = 7; saved < outcome.count; saved += 7) {
+    const batches = Math.ceil(outcome.count / 7);
+    for (let step = 0; step < 2 * batches - 1; step++) {
       assert.equal((await status()).can_advance, true);
       assert.equal((await advance()).status, 200);
     }
-    assert.equal((await status()).status, "pending");
-    assert.equal((await advance()).status, 200);
     const completed = await status();
     assert.equal(completed.status, "complete");
     assert.equal(completed.generated_count, outcome.count);
-    assert.equal(providerCalls, Math.ceil(outcome.count / 7) + 2);
+    assert.equal(providerCalls, 2 * batches + 1);
     const admin = await (await call("trainer", "admin/data")).json();
     const draft = admin.tests.find((item) => item.id === outcome.test_id);
     assert.equal(draft.published, 0);
@@ -385,7 +384,7 @@ test("managed Azure weekly drafts resume after a failed step and regenerate afte
     assert.equal((await status()).can_advance, true);
     const [duplicateClick] = (await (await schedule()).json()).results;
     assert.equal(duplicateClick.job_id, replacement.job_id);
-    for (let step = 0; step < Math.ceil(replacement.count / 7) + 1; step++) {
+    for (let step = 0; step < 2 * Math.ceil(replacement.count / 7); step++) {
       assert.equal((await call("trainer", route, { id: replacement.job_id })).status, 200);
     }
     assert.equal((await status()).status, "complete");
@@ -477,8 +476,13 @@ test("weekly worker replaces duplicates within the draft and from prior weekly a
   })).json()).questions;
   assert.equal(saved.length, 50);
   assert.ok(saved.every((question) => !removed.includes(question.prompt)));
-  await checkpoint("reviewing_uniqueness");
-  assert.equal((await checkpoint("uniqueness_checked", { review_result: { decisions: decide(saved) } })).status, 200);
+  const { review: replacementReview } = await (await checkpoint("reviewing_uniqueness")).json();
+  assert.equal(replacementReview.input.draft.length, 2);
+  assert.equal(replacementReview.input.history[0].prompt, first.prompt);
+  assert.ok(replacementReview.input.history.some(({ prompt }) => prompt === previousPrompt));
+  assert.equal((await checkpoint("uniqueness_checked", {
+    review_result: { decisions: decide(replacementReview.input.draft) },
+  })).status, 200);
   assert.equal((await checkpoint("finishing_draft")).status, 200);
   assert.equal((await finish()).status, 200);
   const [completed] = await status();

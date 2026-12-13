@@ -160,10 +160,10 @@ def generate(portal, job):
         'Do not request executable uploads or external actions; practical/code answers are written solutions.'
     )
     while len(questions) < p['count'] or (needs_review and not progress.get('uniqueness_reviewed')):
-        if time.monotonic() - started > 360:
+        if time.monotonic() - started > (720 if weekly else 360):
             raise ScanError('Generation reached its time limit. Retry to continue from the saved questions.')
-        if len(questions) == p['count']:
-            if progress.get('review_rounds', 0) >= 5:
+        if len(questions) == p['count'] or (weekly and len(questions) - progress.get('reviewed_count', 0) >= 10):
+            if not weekly and progress.get('review_rounds', 0) >= 5:
                 raise ScanError('DeepSeek could not produce a distinct, supported draft. For a daily test, request fewer questions or add approved notes or slides.')
             review = checkpoint('reviewing_uniqueness')['review']
             instructions = review['system']
@@ -183,6 +183,8 @@ def generate(portal, job):
                     )
             questions = progress['questions']
             continue
+        if weekly and progress.get('exhausted'):
+            raise ScanError('DeepSeek exhausted the attempts for distinct questions. Retry to continue from saved questions or add approved lesson material.')
         if sections is None:
             sections = re.split(r'\n\n(?=### )', source_text(portal, job))
         saved = Counter(q['type'] for q in questions)
@@ -202,13 +204,24 @@ def generate(portal, job):
 
         # Rotate source excerpts and bound the input to each DeepSeek request.
         attempt = progress.get('sequence', progress['attempts'])
-        focus_count = min(6, len(sections))
-        budget = 36000 // focus_count
-        excerpts = []
-        for i in range(focus_count):
-            part = sections[(attempt * focus_count + i) % len(sections)]
-            start = max(0, len(part) - budget) * ((attempt + len(requested)) % 4) // 3
-            excerpts.append(part if len(part) <= budget else part.split('\n', 1)[0][:300] + '\n' + part[start:start + budget])
+        if weekly:
+            section = sections[attempt % len(sections)]
+            heading, separator, body = section.partition('\n')
+            if separator:
+                window_size = 14000
+                windows = max(1, (len(body) + 10999) // 11000)
+                start = min((attempt // len(sections) % windows) * 11000, max(0, len(body) - window_size))
+                excerpts = [heading + '\n' + body[start:start + window_size]]
+            else:
+                excerpts = [section]
+        else:
+            focus_count = min(6, len(sections))
+            budget = 36000 // focus_count
+            excerpts = []
+            for i in range(focus_count):
+                part = sections[(attempt * focus_count + i) % len(sections)]
+                start = max(0, len(part) - budget) * ((attempt + len(requested)) % 4) // 3
+                excerpts.append(part if len(part) <= budget else part.split('\n', 1)[0][:300] + '\n' + part[start:start + budget])
         system = (
             'You are a senior Cloud & DevOps instructor at ARKS Global Asia. Generate '
             + str(len(requested))
@@ -229,7 +242,7 @@ def generate(portal, job):
                     'materials': '\n\n'.join(excerpts),
                     'requested_types': requested,
                     'earlier_questions': [q['prompt'][:300] for q in questions],
-                    **({'earlier_answer_ideas': [str(q.get('explanation') or q.get('answer', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
+                    **({'earlier_answer_ideas': [str(q.get('answer') or q.get('explanation', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
                     'prior_weekly_questions_to_avoid': p.get('prior_weekly_questions_to_avoid', []),
                     'rejected_questions_to_avoid': progress.get('rejected_prompts', []),
                 }
@@ -241,7 +254,7 @@ def generate(portal, job):
             candidates = supported_interview_candidates(candidates, excerpts)
         progress = checkpoint('batch_checked', candidates=candidates)
         questions = progress['questions']
-        if progress['exhausted'] and len(questions) < p['count']:
+        if not weekly and progress['exhausted'] and len(questions) < p['count']:
             raise ScanError('DeepSeek could not provide enough distinct questions supported by the class materials. Choose a lower count or add more covered notes or slides.')
     checkpoint('finishing_draft')
     return {'questions': questions}

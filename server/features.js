@@ -12,6 +12,7 @@ import {
   generationBatchPlan,
   questionPromptKey,
   weeklyQuestionHistory,
+  weeklyReviewProgress,
   assessmentDraftReview,
   applyAssessmentDraftReview,
   runDirectEngineJob,
@@ -46,7 +47,7 @@ import {
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 
 const VERIFIED_DOC_FALLBACKS = [
   { match: /k8s|kubernetes|kubectl|pod|deployment|helm/i, url: "https://kubernetes.io/docs/home/", title: "Kubernetes Official Documentation" },
@@ -358,6 +359,10 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       }
     }
     if (mode === "weekly") {
+      const requestedCount = options.count == null ? null : Number(options.count);
+      if (requestedCount !== null && (!Number.isInteger(requestedCount) || requestedCount < 25 || requestedCount > 100)) {
+        fail(400, "Choose a weekly question count between 25 and 100.");
+      }
       const hasCustomStart = Boolean(options.week_start);
       const hasCustomEnd = Boolean(options.week_end);
       const weekStart = hasCustomStart
@@ -443,6 +448,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       }
 
       const spec = calculateAssessmentSpec(uniqueMaterials, "weekly");
+      const count = requestedCount ?? spec.count;
       const maxTopicOrder = Math.max(
         1,
         ...uniqueMaterials.map((c) => Number(c.topic_order) || 1),
@@ -450,9 +456,9 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       const jobId = await queueJob(db, "generate_test", b.id, entityId, {
         title: `Weekly Assessment (${weekStart} to ${weekEnd})`,
         kind: "weekly",
-        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 25 ? Math.min(100, Number(options.count)) : spec.count,
+        count,
         question_types: spec.question_types,
-        duration: spec.duration,
+        duration: Math.max(45, Math.min(120, Math.round(count * 1.5))),
         course_id: b.course_id,
         topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
         source_ids: uniqueMaterials.map((c) => c.id),
@@ -470,7 +476,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         test_id: entityId,
         week_start: weekStart,
         week_end: weekEnd,
-        count: Number.isInteger(Number(options.count)) && Number(options.count) >= 25 ? Math.min(100, Number(options.count)) : spec.count,
+        count,
         source_count: uniqueMaterials.length,
       });
     } else {
@@ -1988,7 +1994,7 @@ export async function featureRoutes(req, env, u) {
       ? JSON.stringify(generationEvent({
           ...progress, sequence: progress.sequence ?? progress.attempts ?? 0,
           attempts: 0, emptyAttempts: 0, reviewRounds: 0,
-          ...(useSaved && { uniquenessReviewed: false }),
+          ...(useSaved && { uniquenessReviewed: false, reviewedCount: 0 }),
         }, useSaved ? "review_saved" : "retry_queued", useSaved ? { saved: progress.questions.length } : {}))
       : job.result;
     const reset = await run(
@@ -2108,7 +2114,8 @@ export async function engineRoutes(req, env) {
     if (j.kind === "generate_test") {
       payload.resources = [];
       if (payload.concept_interview) {
-        payload.interview_instructions = payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS;
+        payload.interview_instructions = payload.kind === "weekly" ? WEEKLY_INTERVIEW_INSTRUCTIONS :
+          payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS;
       }
       const batch = payload.concept_interview
         ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", j.batch_id)
@@ -2193,10 +2200,13 @@ export async function engineRoutes(req, env) {
   if (!j) fail(409, "Job lease is invalid.");
   if (p.endsWith("/generation-progress")) {
     if (j.kind !== "generate_test") fail(400, "Assessment generation job required.");
-    const progress = { ...JSON.parse(j.result || "{}"), directGeneration: false };
-    const questions = progress.questions || [];
+    let progress = { ...JSON.parse(j.result || "{}"), directGeneration: false };
     const payload = JSON.parse(j.payload);
     const history = await weeklyQuestionHistory(db, j, payload);
+    const weekly = payload.kind === "weekly";
+    if (weekly) progress = await weeklyReviewProgress(progress, history);
+    const questions = progress.questions || [];
+    const reviewedCount = weekly ? progress.reviewedCount || 0 : 0;
     const batchSize = 10;
     let next;
     let review;
@@ -2207,18 +2217,18 @@ export async function engineRoutes(req, env) {
       }
       next = acceptGenerationBatch(payload, progress, d.candidates, batchSize, history);
     } else if (d.stage === "reviewing_uniqueness" || d.stage === "uniqueness_checked") {
-      if ((!payload.concept_interview && payload.kind !== "weekly") ||
-          questions.length !== payload.count || (progress.reviewRounds || 0) >= 5)
+      if ((!payload.concept_interview && !weekly) || questions.length <= reviewedCount ||
+          (!weekly && (questions.length !== payload.count || (progress.reviewRounds || 0) >= 5)))
         fail(400, "The draft is unavailable for review.");
       if (d.stage === "reviewing_uniqueness") {
-        review = assessmentDraftReview(questions, history, payload.concept_interview);
+        review = assessmentDraftReview(questions, history, payload.concept_interview, reviewedCount);
         next = generationEvent({ ...progress, reviewFingerprint: await hash(JSON.stringify(review.input)) }, d.stage, { saved: questions.length });
       } else {
-        const current = assessmentDraftReview(questions, history, payload.concept_interview);
+        const current = assessmentDraftReview(questions, history, payload.concept_interview, reviewedCount);
         if (progress.reviewFingerprint !== await hash(JSON.stringify(current.input)))
           fail(409, "The weekly question bank changed during review. Retry the uniqueness check.");
         try {
-          next = applyAssessmentDraftReview(progress, history, d.review_result, payload.concept_interview);
+          next = applyAssessmentDraftReview(progress, history, d.review_result, payload.concept_interview, weekly);
         } catch (error) {
           fail(400, error.message);
         }
@@ -2240,11 +2250,12 @@ export async function engineRoutes(req, env) {
     if (!updated.meta?.changes) fail(409, "Generation progress has changed.");
     return json({
       questions: next.questions || [],
-      exhausted: generationExhausted(next, payload.count, batchSize),
+      exhausted: generationExhausted(next, payload.count, batchSize, weekly),
       attempts: next.attempts || 0,
       sequence: next.sequence ?? next.attempts ?? 0,
       uniqueness_reviewed: Boolean(next.uniquenessReviewed),
       review_rounds: next.reviewRounds || 0,
+      reviewed_count: next.reviewedCount || 0,
       rejected_prompts: next.rejectedPrompts || [],
       review,
       plan,
@@ -2282,6 +2293,11 @@ export async function engineRoutes(req, env) {
     if (payload.kind === "weekly" || payload.concept_interview) {
       if (!checkpoint.uniquenessReviewed)
         fail(400, "The draft must pass the DeepSeek review before saving.");
+      if (payload.kind === "weekly" && checkpoint.reviewHistory) {
+        const bank = await weeklyQuestionHistory(db, j, payload);
+        if ((await weeklyReviewProgress(checkpoint, bank)).reviewHistory !== checkpoint.reviewHistory)
+          fail(409, "The weekly question bank changed during generation. Retry to review against the updated questions.");
+      }
       result = { questions: checkpoint.questions };
     }
     if (

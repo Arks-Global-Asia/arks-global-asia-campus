@@ -95,6 +95,10 @@ def supported_interview_candidates(candidates, excerpts):
     return checked
 
 
+class DeepSeekOutputLimit(ScanError):
+    pass
+
+
 def deepseek(system, content):
     key = os.environ.get('DEEPSEEK_API_KEY')
     if not key:
@@ -126,7 +130,7 @@ def deepseek(system, content):
         result = r.json()
     try:
         if result['choices'][0].get('finish_reason') == 'length':
-            raise ScanError('AI output exceeded the response limit. Reduce question count or split source materials.')
+            raise DeepSeekOutputLimit('AI output exceeded the response limit. Reduce question count or split source materials.')
         return json.loads(result['choices'][0]['message']['content'])
     except (KeyError, IndexError, ValueError):
         raise ScanError('AI returned invalid structured output. Retry the job.') from None
@@ -204,7 +208,8 @@ def generate(portal, job):
 
         # Rotate source excerpts and bound the input to each DeepSeek request.
         attempt = progress.get('sequence', progress['attempts'])
-        if weekly:
+        weekly_replacement = weekly and p['count'] - len(questions) <= 8
+        if weekly and not weekly_replacement:
             section = sections[attempt % len(sections)]
             heading, separator, body = section.partition('\n')
             if separator:
@@ -233,21 +238,24 @@ def generate(portal, job):
         )
         if p.get('concept_interview'):
             system = p['interview_instructions'] + ' Never repeat or paraphrase an earlier question.'
+            if weekly_replacement:
+                system += ' ' + p.get('replacement_instructions', '')
             if plan and plan['pool']:
                 system += ' Propose independent alternatives from different unused lesson details. Each candidate must test a different idea from the others and from saved questions.'
-        value = deepseek(
-            system,
-            json.dumps(
-                {
-                    'materials': '\n\n'.join(excerpts),
-                    'requested_types': requested,
-                    'earlier_questions': [q['prompt'][:300] for q in questions],
-                    **({'earlier_answer_ideas': [str(q.get('answer') or q.get('explanation', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
-                    'prior_weekly_questions_to_avoid': p.get('prior_weekly_questions_to_avoid', []),
-                    'rejected_questions_to_avoid': progress.get('rejected_prompts', []),
-                }
-            ),
-        )
+        generation_input = {
+            'materials': '\n\n'.join(excerpts),
+            'requested_types': requested,
+            'earlier_questions': [q['prompt'][:300] for q in questions],
+            **({'earlier_answer_ideas': [str(q.get('answer') or q.get('explanation', ''))[:200] for q in questions]} if p.get('concept_interview') else {}),
+            'prior_weekly_questions_to_avoid': p.get('prior_weekly_questions_to_avoid', []),
+            'rejected_questions_to_avoid': progress.get('rejected_prompts', []),
+        }
+        try:
+            value = deepseek(system, json.dumps(generation_input))
+        except DeepSeekOutputLimit:
+            if not weekly:
+                raise
+            value = {'questions': []}
         candidates = value.get('questions') if isinstance(value, dict) else None
         candidates = candidates[:20] if isinstance(candidates, list) else []
         if p.get('concept_interview'):

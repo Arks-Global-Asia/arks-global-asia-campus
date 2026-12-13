@@ -47,7 +47,7 @@ import {
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 
 const VERIFIED_DOC_FALLBACKS = [
   { match: /k8s|kubernetes|kubectl|pod|deployment|helm/i, url: "https://kubernetes.io/docs/home/", title: "Kubernetes Official Documentation" },
@@ -2116,6 +2116,7 @@ export async function engineRoutes(req, env) {
       if (payload.concept_interview) {
         payload.interview_instructions = payload.kind === "weekly" ? WEEKLY_INTERVIEW_INSTRUCTIONS :
           payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS;
+        if (payload.kind === "weekly") payload.replacement_instructions = WEEKLY_REPLACEMENT_INSTRUCTIONS;
       }
       const batch = payload.concept_interview
         ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", j.batch_id)

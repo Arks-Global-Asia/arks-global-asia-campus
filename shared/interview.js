@@ -30,6 +30,10 @@ export const WEEKLY_INTERVIEW_INSTRUCTIONS = INTERVIEW_INSTRUCTIONS +
   "Each question must require its own essential answer or reasoning. The same technology can appear in multiple questions when each requires applying a different rule or drawing a different conclusion. " +
   "Spread questions across the supplied details. Avoid generic definitions and repeated variations of the most prominent concept.";
 
+export const WEEKLY_REPLACEMENT_INSTRUCTIONS =
+  "Fill the remaining slots by looking across lesson passages for details that have not been assessed. Test a new diagnosis, consequence, or trade-off by applying an explicitly taught rule under a different constraint that materially changes the correct reasoning. " +
+  "If a scenario combines covered ideas, state any secondary facts needed to answer it in the prompt and quote the passage supporting the primary rule. Do not merely change names, numbers, or setting. Keep each answer and rubric concise and produce only the requested JSON entries.";
+
 export const WRITTEN_GRADING_INSTRUCTIONS =
   "Grade the student's meaning against the intent of the question and the essential technical criteria. " +
   "Treat the model answer as an example of a valid response. Give full marks to a short, accurate response that covers all essential points, including paraphrases, equivalent terminology, and sound alternative approaches that satisfy the scenario constraints. " +

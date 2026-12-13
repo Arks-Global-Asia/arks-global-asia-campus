@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'function'))
-from engine import extract, generate, evaluate, source_text, upload_submission
+from engine import DeepSeekOutputLimit, extract, generate, evaluate, source_text, upload_submission
 from scanner import ApiError, ScanError
 
 
@@ -95,6 +95,7 @@ class EngineTests(unittest.TestCase):
         stages = []
         call_base = portal.call
         review_passes = 0
+        truncated = False
 
         def checkpoint(action, body):
             nonlocal review_passes
@@ -109,9 +110,13 @@ class EngineTests(unittest.TestCase):
                 portal.questions = [q for index, q in enumerate(portal.questions) if index not in rejected]
                 return {'questions': portal.questions, 'attempts': portal.attempts,
                         'uniqueness_reviewed': not rejected, 'rejected_prompts': ['Rephrased question'] if rejected else []}
-            return call_base(action, body)
+            progress = call_base(action, body)
+            if review_passes == 1:
+                progress['rejected_prompts'] = ['Rephrased question']
+            return progress
 
         def provider(system, content):
+            nonlocal truncated
             data = json.loads(content)
             if 'draft' in data:
                 if review_passes == 0 and 'zero-based integer indices' not in system:
@@ -122,6 +127,9 @@ class EngineTests(unittest.TestCase):
                 ]}
             if data['earlier_questions']:
                 self.assertEqual(data['rejected_questions_to_avoid'], ['Rephrased question'])
+                if not truncated:
+                    truncated = True
+                    raise DeepSeekOutputLimit('Incomplete output')
                 prompts = ['Replacement question']
             else:
                 prompts = ['Original question', 'Rephrased question']
@@ -132,6 +140,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([q['prompt'] for q in result['questions']], ['Original question', 'Replacement question'])
         self.assertEqual(stages.count('reviewing_uniqueness'), 2)
         self.assertEqual(stages.count('uniqueness_checked'), 3)
+        self.assertTrue(truncated)
         self.assertEqual(stages[-1], 'finishing_draft')
 
     def test_evaluation_carries_rubric_marks_and_diagnostic_summary(self):

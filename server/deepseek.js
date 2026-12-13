@@ -9,7 +9,7 @@ import {
 } from "../shared/assessment.js";
 import { one, rows, run, now, uid, hash } from "./common.js";
 import { wordBodyText } from "./sop.js";
-import { DAILY_CONCEPT_INSTRUCTIONS, INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 import { emitCampusNotification } from "./notifications.js";
 import {
   sanitizeSummary,
@@ -186,6 +186,8 @@ async function collectSourceText(db, env, job, payload) {
   return combined.slice(0, 160000);
 }
 
+class DeepSeekOutputLimit extends Error {}
+
 async function callDeepSeekJson(env, systemPrompt, userContent, timeout = 45000) {
   const apiKey = String(env?.DEEPSEEK_API_KEY || "").trim();
   if (!apiKey) {
@@ -226,7 +228,7 @@ async function callDeepSeekJson(env, systemPrompt, userContent, timeout = 45000)
   const data = await res.json();
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === "length") {
-    throw new Error(
+    throw new DeepSeekOutputLimit(
       "AI output exceeded the response limit. Reduce question count or split source materials.",
     );
   }
@@ -566,12 +568,14 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
       requested: requested.length, saved: questions.length, ...(plan.pool && { filling: plan.slots }),
     });
     await checkpoint(progress);
-    const materials = generationExcerpt(materialsText, progress.sequence ?? progress.attempts ?? 0, requested, weekly);
+    const weeklyReplacement = weekly && plan.slots <= 8;
+    const materials = generationExcerpt(materialsText, progress.sequence ?? progress.attempts ?? 0, requested, weekly && !weeklyReplacement);
     const parsed = await callDeepSeekJson(
       env,
       payload.concept_interview
         ? (weekly ? WEEKLY_INTERVIEW_INSTRUCTIONS : payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS) +
           " Never repeat or paraphrase an earlier question." +
+          (weeklyReplacement ? " " + WEEKLY_REPLACEMENT_INSTRUCTIONS : "") +
           (plan.pool ? " Propose independent alternatives from different unused lesson details. Each candidate must test a different idea from the others and from saved questions." : "")
         : `You are a senior Cloud & DevOps instructor at ARKS Global Asia. Generate ${requested.length} rigorous questions grounded in the supplied approved class materials. Never repeat or paraphrase an earlier question. Return {"questions":[...]}. ${GENERATION_SCHEMA_PROMPT}`,
       {
@@ -584,6 +588,7 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
       },
       timeout,
     ).catch((error) => {
+      if (weekly && error instanceof DeepSeekOutputLimit) return { questions: [] };
       if (error.name === "TimeoutError") {
         throw new Error("DeepSeek did not respond in time. Retry to resume from saved questions.");
       }

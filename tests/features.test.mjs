@@ -532,6 +532,15 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
   assert.equal(skipDaily.results[0].status, "skipped");
   assert.equal(skipDaily.results[0].reason, "no_class_materials");
 
+  await env.DB.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,published,created)
+    VALUES ('project-only-week','devops','sandbox','project','Project challenge','Git',1,'A project challenge',1,'2026-12-08T10:00:00.000Z')`).run();
+  const projectOnly = await (await call("automation/schedule-assessments", {
+    reference_date: "2026-12-13T03:30:00Z",
+  }, "service")).json();
+  assert.equal(projectOnly.mode, "weekly");
+  assert.equal(projectOnly.results[0].reason, "no_classes_this_week");
+  assert.equal(projectOnly.results[0].job_id, undefined);
+
   // 2. Publish class materials for Wednesday night (2026-11-18 IST)
   await env.DB.prepare(
     "UPDATE content SET created='2026-11-18T16:30:00Z' WHERE id IN ('notes-git','slides-git','guide-linux')",

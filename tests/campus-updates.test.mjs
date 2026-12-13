@@ -208,6 +208,7 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     assert.match(claim.payload.interview_instructions, /practice quiz.*interviews/i);
     const skipped = await call("trainer", "admin/trigger-scheduled-tests", {
       mode: "daily", batch_id: "sandbox", class_date: "2026-12-06",
+      force_daily_on_sunday: true,
     });
     assert.equal((await skipped.json()).results[0].reason, "topics_not_covered");
     const candidate = {

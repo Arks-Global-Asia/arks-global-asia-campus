@@ -467,22 +467,30 @@ test("weekly worker replaces duplicates within the draft and from prior weekly a
     index, duplicate_of: duplicates[index] || null, supported: true,
   }));
   const afterReview = await (await checkpoint("uniqueness_checked", {
-    review_result: { decisions: decide(saved, { 48: "draft:0", 49: "history:0" }) },
+    review_result: { decisions: decide(saved, { 47: "draft:0", 48: "draft:1", 49: "history:0" }) },
   })).json();
-  assert.equal(afterReview.questions.length, 48);
-  const removed = saved.slice(48).map((question) => question.prompt);
-  saved = (await (await checkpoint("batch_checked", {
-    candidates: [raw(saved[48].type, 51), raw(saved[49].type, 52)],
-  })).json()).questions;
+  assert.equal(afterReview.questions.length, 47);
+  assert.equal(afterReview.reviewed_count, 47);
+  assert.equal(afterReview.final_weekly_questions, true);
+  const removed = saved.slice(47).map((question) => question.prompt);
+  const approved = afterReview.questions;
+  for (let index = 0; index < 3; index++) {
+    const before = (await (await checkpoint("requesting_questions")).json()).questions.length;
+    saved = (await (await checkpoint("batch_checked", {
+      candidates: [raw(types[index % types.length], 51 + index), raw(types[0], 61 + index)],
+    })).json()).questions;
+    assert.equal(saved.length, before + 1);
+    const { review: replacementReview } = await (await checkpoint("reviewing_uniqueness")).json();
+    assert.equal(replacementReview.input.draft.length, 1);
+    assert.equal(replacementReview.input.history[0].prompt, first.prompt);
+    assert.ok(replacementReview.input.history.some(({ prompt }) => prompt === previousPrompt));
+    assert.equal((await checkpoint("uniqueness_checked", {
+      review_result: { decisions: decide(replacementReview.input.draft) },
+    })).status, 200);
+    assert.deepEqual(saved.slice(0, 47), approved);
+  }
   assert.equal(saved.length, 50);
   assert.ok(saved.every((question) => !removed.includes(question.prompt)));
-  const { review: replacementReview } = await (await checkpoint("reviewing_uniqueness")).json();
-  assert.equal(replacementReview.input.draft.length, 2);
-  assert.equal(replacementReview.input.history[0].prompt, first.prompt);
-  assert.ok(replacementReview.input.history.some(({ prompt }) => prompt === previousPrompt));
-  assert.equal((await checkpoint("uniqueness_checked", {
-    review_result: { decisions: decide(replacementReview.input.draft) },
-  })).status, 200);
   assert.equal((await checkpoint("finishing_draft")).status, 200);
   assert.equal((await finish()).status, 200);
   const [completed] = await status();

@@ -99,21 +99,24 @@ class DeepSeekOutputLimit(ScanError):
     pass
 
 
-def deepseek(system, content):
+def deepseek(system, content, *, final_weekly_question=False):
     key = os.environ.get('DEEPSEEK_API_KEY')
     if not key:
         raise ScanError('DeepSeek key is not configured in Azure Key Vault.')
     configured = os.environ.get('DEEPSEEK_MODEL', '').strip()
     model = configured if configured and configured not in ('deepseek-chat', 'deepseek-reasoner') else 'deepseek-flash'
+    if final_weekly_question:
+        model = 'deepseek-v4-pro'
     with request(
         requests.Session(),
         'POST',
         'https://api.deepseek.com/chat/completions',
-        timeout=(10, 60),
+        timeout=(10, 100 if final_weekly_question else 60),
         headers={'Authorization': 'Bearer ' + key},
         json={
             'model': model,
-            'thinking': {'type': 'enabled' if configured == 'deepseek-reasoner' else 'disabled'},
+            'thinking': {'type': 'enabled' if final_weekly_question or configured == 'deepseek-reasoner' else 'disabled'},
+            **({'reasoning_effort': 'low'} if final_weekly_question else {}),
             'messages': [
                 {
                     'role': 'system',
@@ -124,7 +127,7 @@ def deepseek(system, content):
             ],
             'response_format': {'type': 'json_object'},
             'temperature': 0.2,
-            'max_tokens': 8192,
+            'max_tokens': 16384 if final_weekly_question else 8192,
         },
     ) as r:
         result = r.json()
@@ -166,13 +169,16 @@ def generate(portal, job):
     while len(questions) < p['count'] or (needs_review and not progress.get('uniqueness_reviewed')):
         if time.monotonic() - started > (720 if weekly else 360):
             raise ScanError('Generation reached its time limit. Retry to continue from the saved questions.')
-        if len(questions) == p['count'] or (weekly and len(questions) - progress.get('reviewed_count', 0) >= 10):
+        final_weekly_question = progress.get('final_weekly_questions', False)
+        unreviewed = len(questions) - progress.get('reviewed_count', 0)
+        model_options = {'final_weekly_question': True} if final_weekly_question else {}
+        if len(questions) == p['count'] or (weekly and unreviewed >= 10) or (final_weekly_question and unreviewed > 0):
             if not weekly and progress.get('review_rounds', 0) >= 5:
                 raise ScanError('DeepSeek could not produce a distinct, supported draft. For a daily test, request fewer questions or add approved notes or slides.')
             review = checkpoint('reviewing_uniqueness')['review']
             instructions = review['system']
             for attempt in range(3):
-                decision = deepseek(instructions, json.dumps(review['input']))
+                decision = deepseek(instructions, json.dumps(review['input']), **model_options)
                 try:
                     progress = checkpoint('uniqueness_checked', review_result=decision)
                     break
@@ -240,6 +246,8 @@ def generate(portal, job):
             system = p['interview_instructions'] + ' Never repeat or paraphrase an earlier question.'
             if weekly_replacement:
                 system += ' ' + p.get('replacement_instructions', '')
+            if final_weekly_question:
+                system += ' ' + p.get('final_question_instructions', '')
             if plan and plan['pool']:
                 system += ' Propose independent alternatives from different unused lesson details. Each candidate must test a different idea from the others and from saved questions.'
         generation_input = {
@@ -251,7 +259,7 @@ def generate(portal, job):
             'rejected_questions_to_avoid': progress.get('rejected_prompts', []),
         }
         try:
-            value = deepseek(system, json.dumps(generation_input))
+            value = deepseek(system, json.dumps(generation_input), **model_options)
         except DeepSeekOutputLimit:
             if not weekly:
                 raise

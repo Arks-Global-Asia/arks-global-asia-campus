@@ -13,6 +13,7 @@ import {
   questionPromptKey,
   weeklyQuestionHistory,
   weeklyReviewProgress,
+  weeklyFinalQuestions,
   assessmentDraftReview,
   applyAssessmentDraftReview,
   runDirectEngineJob,
@@ -47,7 +48,7 @@ import {
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WEEKLY_FINAL_QUESTION_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 
 const VERIFIED_DOC_FALLBACKS = [
   { match: /k8s|kubernetes|kubectl|pod|deployment|helm/i, url: "https://kubernetes.io/docs/home/", title: "Kubernetes Official Documentation" },
@@ -2116,7 +2117,10 @@ export async function engineRoutes(req, env) {
       if (payload.concept_interview) {
         payload.interview_instructions = payload.kind === "weekly" ? WEEKLY_INTERVIEW_INSTRUCTIONS :
           payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS;
-        if (payload.kind === "weekly") payload.replacement_instructions = WEEKLY_REPLACEMENT_INSTRUCTIONS;
+        if (payload.kind === "weekly") {
+          payload.replacement_instructions = WEEKLY_REPLACEMENT_INSTRUCTIONS;
+          payload.final_question_instructions = WEEKLY_FINAL_QUESTION_INSTRUCTIONS;
+        }
       }
       const batch = payload.concept_interview
         ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", j.batch_id)
@@ -2257,6 +2261,7 @@ export async function engineRoutes(req, env) {
       uniqueness_reviewed: Boolean(next.uniquenessReviewed),
       review_rounds: next.reviewRounds || 0,
       reviewed_count: next.reviewedCount || 0,
+      final_weekly_questions: Boolean(weeklyFinalQuestions(payload, next)),
       rejected_prompts: next.rejectedPrompts || [],
       review,
       plan,

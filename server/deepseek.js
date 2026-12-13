@@ -9,7 +9,7 @@ import {
 } from "../shared/assessment.js";
 import { one, rows, run, now, uid, hash } from "./common.js";
 import { wordBodyText } from "./sop.js";
-import { DAILY_CONCEPT_INSTRUCTIONS, INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WEEKLY_FINAL_QUESTION_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 import { emitCampusNotification } from "./notifications.js";
 import {
   sanitizeSummary,
@@ -188,7 +188,7 @@ async function collectSourceText(db, env, job, payload) {
 
 class DeepSeekOutputLimit extends Error {}
 
-async function callDeepSeekJson(env, systemPrompt, userContent, timeout = 45000) {
+async function callDeepSeekJson(env, systemPrompt, userContent, timeout = 45000, finalWeeklyQuestion = false) {
   const apiKey = String(env?.DEEPSEEK_API_KEY || "").trim();
   if (!apiKey) {
     throw new Error("DEEPSEEK_API_KEY is not configured.");
@@ -201,6 +201,9 @@ async function callDeepSeekJson(env, systemPrompt, userContent, timeout = 45000)
     },
     body: JSON.stringify({
       ...deepSeekModelOptions(env),
+      ...(finalWeeklyQuestion && {
+        model: "deepseek-v4-pro", thinking: { type: "enabled" }, reasoning_effort: "low",
+      }),
       messages: [
         {
           role: "system",
@@ -218,7 +221,7 @@ async function callDeepSeekJson(env, systemPrompt, userContent, timeout = 45000)
       ],
       response_format: { type: "json_object" },
       temperature: 0.2,
-      max_tokens: 8192,
+      max_tokens: finalWeeklyQuestion ? 16384 : 8192,
     }),
     signal: AbortSignal.timeout(timeout),
   });
@@ -418,6 +421,12 @@ export function generationBatchPlan(payload, progress, limit) {
   const questions = progress.questions || [];
   const required = nextQuestionTypes(payload, questions, limit);
   const slots = payload.count - questions.length;
+  if (weeklyFinalQuestions(payload, progress) && slots > 0) {
+    const allowed = payload.question_types?.length ? payload.question_types : ["mcq"];
+    const offset = progress.sequence ?? progress.attempts ?? 0;
+    const types = Array.from({ length: Math.min(3, limit) }, (_, i) => allowed[(offset + i) % allowed.length]);
+    return { types, slots: 1, pool: true, flexible: true };
+  }
   const pool = Boolean(payload.concept_interview && slots > 0 && slots <= 3 && progress.emptyAttempts > 0);
   if (!pool) return { types: required, slots, pool, flexible: false };
   const allowed = payload.question_types?.length ? payload.question_types : ["mcq"];
@@ -428,6 +437,14 @@ export function generationBatchPlan(payload, progress, limit) {
   const types = [...required];
   while (types.length < poolSize) types.push(candidates[(offset + types.length - required.length) % candidates.length]);
   return { types, slots, pool, flexible };
+}
+
+export function weeklyFinalQuestions(payload, progress) {
+  const accepted = progress.reviewedCount || 0;
+  const remaining = payload.count - accepted;
+  return payload.kind === "weekly" && payload.concept_interview &&
+    accepted >= 25 && remaining > 0 && remaining <= 3 &&
+    payload.question_types?.every((type) => (progress.questions || []).slice(0, accepted).some((q) => q.type === type));
 }
 
 export function generationEvent(progress, stage, counts = {}) {
@@ -540,15 +557,17 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
   do {
     const questions = progress.questions || [];
     const isFull = questions.length >= totalCount;
+    const finalWeeklyQuestion = weeklyFinalQuestions(payload, progress);
     if (isFull && (!needsReview || progress.uniquenessReviewed)) break;
-    if (isFull || (weekly && questions.length - (progress.reviewedCount || 0) >= batchSize)) {
+    const unreviewed = questions.length - (progress.reviewedCount || 0);
+    if (isFull || (weekly && unreviewed >= batchSize) || (finalWeeklyQuestion && unreviewed > 0)) {
       if (!weekly && (progress.reviewRounds || 0) >= 5)
         throw new Error("DeepSeek could not assemble a distinct, supported draft. Choose fewer questions or add more covered class materials.");
       progress = generationEvent(progress, "reviewing_uniqueness", { saved: questions.length });
       await checkpoint(progress);
       const review = assessmentDraftReview(questions, history, payload.concept_interview, progress.reviewedCount);
       progress = applyAssessmentDraftReview(progress, history, await callDeepSeekJson(
-        env, review.system, review.input, singleStep ? 35000 : 45000,
+        env, review.system, review.input, singleStep ? 35000 : finalWeeklyQuestion ? 90000 : 45000, finalWeeklyQuestion && !singleStep,
       ), payload.concept_interview, weekly);
       await checkpoint(progress);
       if (singleStep) break;
@@ -576,6 +595,7 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
         ? (weekly ? WEEKLY_INTERVIEW_INSTRUCTIONS : payload.kind === "daily" ? DAILY_CONCEPT_INSTRUCTIONS : INTERVIEW_INSTRUCTIONS) +
           " Never repeat or paraphrase an earlier question." +
           (weeklyReplacement ? " " + WEEKLY_REPLACEMENT_INSTRUCTIONS : "") +
+          (finalWeeklyQuestion ? " " + WEEKLY_FINAL_QUESTION_INSTRUCTIONS : "") +
           (plan.pool ? " Propose independent alternatives from different unused lesson details. Each candidate must test a different idea from the others and from saved questions." : "")
         : `You are a senior Cloud & DevOps instructor at ARKS Global Asia. Generate ${requested.length} rigorous questions grounded in the supplied approved class materials. Never repeat or paraphrase an earlier question. Return {"questions":[...]}. ${GENERATION_SCHEMA_PROMPT}`,
       {
@@ -586,7 +606,8 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
         ...(weekly && { prior_weekly_questions_to_avoid: history.map((q) => q.prompt.slice(0, 200)) }),
         rejected_questions_to_avoid: progress.rejectedPrompts || [],
       },
-      timeout,
+      finalWeeklyQuestion && !singleStep ? 90000 : timeout,
+      finalWeeklyQuestion && !singleStep,
     ).catch((error) => {
       if (weekly && error instanceof DeepSeekOutputLimit) return { questions: [] };
       if (error.name === "TimeoutError") {

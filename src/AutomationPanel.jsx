@@ -1,3 +1,4 @@
+import { campusUrl } from "./session.js";
 import React, { useEffect, useState } from "react";
 import { detectResourceFormat } from "../shared/formats.js";
 import ClassroomDayFilter from "./ClassroomDayFilter.jsx";
@@ -18,7 +19,7 @@ import {
 
 async function request(path, body) {
   const r = await fetch(
-    "/api/admin/automation/" + path,
+    campusUrl("/api/admin/automation/" + path),
     body
       ? {
           method: "POST",
@@ -34,7 +35,7 @@ async function request(path, body) {
 
 async function adminRequest(path, body) {
   const r = await fetch(
-    "/api/" + path,
+    campusUrl("/api/" + path),
     body
       ? {
           method: "POST",
@@ -785,7 +786,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                     </span>
                     {i.file_id && (
                       <a
-                        href={"/api/files/" + i.file_id + "?inline=1"}
+                        href={campusUrl("/api/files/" + i.file_id + "?inline=1")}
                         target="_blank"
                         rel="noreferrer"
                         className="text-btn"
@@ -1145,7 +1146,7 @@ function ReviewForm({ item: i, submit, busy, error }) {
         {i.file_id && (
           <a
             className="button secondary"
-            href={"/api/files/" + i.file_id + "?inline=1"}
+            href={campusUrl("/api/files/" + i.file_id + "?inline=1")}
             target="_blank"
             rel="noreferrer"
           >

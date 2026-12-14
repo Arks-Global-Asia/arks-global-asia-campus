@@ -1,3 +1,4 @@
+import { campusUrl, isStandalone } from "./session.js";
 import PushPreferences from "./PushPreferences.jsx";
 import StaffAlertForm from "./StaffAlertForm.jsx";
 import { ALERT_PRIORITIES, alertPriority } from "../shared/notifications.js";
@@ -166,7 +167,7 @@ const isStaffRole = (role) => role === "admin" || role === "trainer";
 
 async function api(path, body) {
   const r = await fetch(
-    "/api/" + path,
+    campusUrl("/api/" + path),
     body instanceof FormData
       ? { method: "POST", body }
       : body
@@ -300,9 +301,7 @@ function App() {
     [busy, setBusy] = useState(false),
     [onboarding, setOnboarding] = useState(false),
     [install, setInstall] = useState(null);
-  const [appInstalled, setAppInstalled] = useState(() =>
-    navigator.standalone === true || Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches),
-  );
+  const [appInstalled, setAppInstalled] = useState(isStandalone);
   const noticeTimer = useRef();
   const examRunning = useRef(null);
   const examStarting = useRef(false);
@@ -743,7 +742,7 @@ function App() {
       });
     }
     try {
-      await fetch("/api/tests/interrupt", {
+      await fetch(campusUrl("/api/tests/interrupt"), {
         method: "POST", credentials: "same-origin", keepalive: true,
         headers: { "Content-Type": "application/json" }, body: payload,
       });
@@ -1954,7 +1953,7 @@ function App() {
                     </a>
                   )}
                   {c.file_id && (
-                    <a href={"/api/files/" + c.file_id}>Download document</a>
+                    <a href={campusUrl("/api/files/" + c.file_id)}>Download document</a>
                   )}
                 </section>
               ))}
@@ -3225,7 +3224,7 @@ function App() {
                                     </button>
                                     <a
                                       className="text-btn"
-                                      href={"/api/result-pdf/" + t.id}
+                                      href={campusUrl("/api/result-pdf/" + t.id)}
                                     >
                                       PDF
                                     </a>
@@ -5294,7 +5293,7 @@ function App() {
                 <div className="row gap wrap">
                   <a
                     className="button secondary"
-                    href={"/api/files/" + modal.item.file_id + "?inline=1"}
+                    href={campusUrl("/api/files/" + modal.item.file_id + "?inline=1")}
                     target="_blank"
                     rel="noreferrer"
                   >
@@ -5302,7 +5301,7 @@ function App() {
                   </a>
                   <a
                     className="button secondary"
-                    href={"/api/files/" + modal.item.file_id}
+                    href={campusUrl("/api/files/" + modal.item.file_id)}
                   >
                     <Download size={15} /> Download submission
                   </a>
@@ -6539,8 +6538,8 @@ function ResourceDetail({
       fileMime.includes("powerpoint"));
   const isSlidesPdf = isPdfFile && c.kind === "slides";
   const slidePreview = c.kind === "slides" && c.preview_file_id;
-  const inlineHref = c.file_id ? "/api/files/" + c.file_id + "?inline=1" : "";
-  const downloadHref = c.file_id ? "/api/files/" + c.file_id : "";
+  const inlineHref = c.file_id ? campusUrl("/api/files/" + c.file_id + "?inline=1") : "";
+  const downloadHref = c.file_id ? campusUrl("/api/files/" + c.file_id) : "";
 
   const fmt = detectResourceFormat(c);
   const projectFile = c.kind === "project" && projectAssetKind(c);
@@ -6564,7 +6563,7 @@ function ResourceDetail({
         </div>
       )}
       {(slidePreview || isPdfFile || (isPptFile && /\.pptx$/i.test(fileName))) && (
-        <ResourcePreview key={slidePreview || c.file_id} href={slidePreview ? "/api/files/" + slidePreview + "?inline=1" : inlineHref} title={c.title} presentation={Boolean(slidePreview || isPptFile || isSlidesPdf)} pptx={!slidePreview && isPptFile} />
+        <ResourcePreview key={slidePreview || c.file_id} href={slidePreview ? campusUrl("/api/files/" + slidePreview + "?inline=1") : inlineHref} title={c.title} presentation={Boolean(slidePreview || isPptFile || isSlidesPdf)} pptx={!slidePreview && isPptFile} />
       )}
       <p className="prewrap resource-text">
         {c.body || "Your instructor has shared this resource with your class."}
@@ -6858,7 +6857,7 @@ function ResourceDetail({
                       <p className="prewrap">{s.body}</p>
                       {s.file_id && (
                         <p>
-                          <a href={"/api/files/" + s.file_id}>
+                          <a href={campusUrl("/api/files/" + s.file_id)}>
                             Download your attachment
                             {s.file_name ? ` (${s.file_name})` : ""}
                           </a>
@@ -7257,7 +7256,7 @@ function StudentAssessmentResults({
                 </Button>
                 <a
                   className="button secondary"
-                  href={"/api/result-pdf/" + a.id}
+                  href={campusUrl("/api/result-pdf/" + a.id)}
                 >
                   <Download size={14} /> Download PDF
                 </a>
@@ -7321,7 +7320,7 @@ function Result({ result: r, onRefresh, onPerformance }) {
           · Review your diagnostic coaching report and answers below.
         </p>
         {r.id && (
-          <a className="button secondary" href={"/api/result-pdf/" + r.id}>
+          <a className="button secondary" href={campusUrl("/api/result-pdf/" + r.id)}>
             Download branded result PDF
           </a>
         )}
@@ -7780,7 +7779,7 @@ function Editor({ entity, item, data, user, save }) {
           {v.file_id && (
             <p className="green">
               Attachment ready ·{" "}
-              <a href={"/api/files/" + v.file_id}>Download</a>{" "}
+              <a href={campusUrl("/api/files/" + v.file_id)}>Download</a>{" "}
               <button
                 type="button"
                 className="text-btn"

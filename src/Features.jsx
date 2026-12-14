@@ -1,3 +1,4 @@
+import { campusUrl } from "./session.js";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { readApiResponse } from "./api-response.js";
 import { QUESTION_TYPES } from "../shared/assessment.js";
@@ -7,7 +8,7 @@ import React, { useEffect, useRef, useState } from "react";
 
 export async function request(path, body) {
   const r = await fetch(
-    "/api/" + path,
+    campusUrl("/api/" + path),
     body
       ? {
           method: "POST",
@@ -220,7 +221,7 @@ export function Login({ onLogin, installApp }) {
         ) : !config ? (
           <p role="status">Checking sign-in availability…</p>
         ) : config.google_ready ? (
-          <a className="button" href="/api/auth/google/start">
+          <a className="button" href={campusUrl("/api/auth/google/start")}>
             Continue with Google
           </a>
         ) : (
@@ -793,7 +794,7 @@ function BatchSettings({ batch, data, save, pending, features }) {
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const upRes = await fetch("/api/upload", { method: "POST", body: fd });
+      const upRes = await fetch(campusUrl("/api/upload"), { method: "POST", body: fd });
       const upData = await upRes.json();
       if (!upRes.ok) throw new Error(upData.error || "File upload failed.");
       const saved = await request("admin/save", {

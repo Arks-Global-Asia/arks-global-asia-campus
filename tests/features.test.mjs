@@ -123,8 +123,8 @@ test("verified Google sign-in preserves legacy enrollments and distinguishes a m
     if (address === "https://www.googleapis.com/oauth2/v3/certs") return Response.json({ keys });
     throw new Error("Unexpected upstream request: " + address);
   };
-  async function signIn(email) {
-    const start = await call("auth/google/start", null, null);
+  async function signIn(email, mode = "") {
+    const start = await call("auth/google/start" + mode, null, null);
     assert.equal(start.status, 302);
     const params = new URL(start.headers.get("location")).searchParams;
     token = await new SignJWT({ email, email_verified: true, nonce: params.get("nonce") })
@@ -137,6 +137,13 @@ test("verified Google sign-in preserves legacy enrollments and distinguishes a m
     const login = await signIn("legacy.student@arks.test");
     assert.equal(login.status, 302);
     const cookie = login.headers.get("set-cookie").split(";")[0];
+    const installed = await signIn("legacy.student@arks.test", "?campus_app=1");
+    assert.equal(installed.status, 302);
+    assert.match(installed.headers.get("set-cookie"), /^arks_app_session=.*Max-Age=31536000$/);
+    const appCookie = installed.headers.get("set-cookie").split(";")[0];
+    assert.equal((await call("bootstrap", null, null, appCookie)).status, 401);
+    const reopened = await call("bootstrap?campus_app=1", null, null, appCookie);
+    assert.equal((await reopened.json()).user.id, "legacy-student");
     const blocked = await (await call("bootstrap", null, null, cookie)).json();
     assert.equal(blocked.user.id, "legacy-student");
     assert.deepEqual(blocked.batches, []);

@@ -16,8 +16,15 @@ import {
 const jwks = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs"),
 );
-const cookie = (value, age = 28800) =>
-  `arks_session=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
+const browserAge = 8 * 3600;
+const appAge = 365 * 86400;
+// Display mode selects a cookie, never a role or proof of identity.
+const appRequest = (req) => new URL(req.url).searchParams.get("campus_app") === "1";
+const cookieName = (app) => app ? "arks_app_session" : "arks_session";
+const sessionId = (token, app) => hash(app ? "app:" + token : token);
+const expires = (age) => new Date(Date.now() + age * 1000).toISOString();
+const cookie = (value, app, age) =>
+  `${cookieName(app)}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const getCookie = (r, name) =>
   r.headers
     .get("cookie")
@@ -50,31 +57,39 @@ async function passwordHash(password, salt) {
     .map((x) => x.toString(16).padStart(2, "0"))
     .join("");
 }
-async function session(db, user) {
+async function session(db, user, app) {
+  const age = app ? appAge : browserAge;
   const raw = uid() + uid();
   await run(
     db,
     "INSERT INTO auth_sessions (id,user_id,expires) VALUES (?,?,?)",
-    await hash(raw),
+    await sessionId(raw, app),
     user.id,
-    new Date(Date.now() + 8 * 3600000).toISOString(),
+    expires(age),
   );
-  return cookie(raw);
+  return cookie(raw, app, age);
 }
-export async function sessionUser(req, env) {
-  const token = getCookie(req, "arks_session");
+export async function sessionUser(req, env, headers) {
+  const app = appRequest(req);
+  const token = getCookie(req, cookieName(app));
   if (!token) return null;
+  const id = await sessionId(token, app);
   const u = await one(
     env.DB,
     "SELECT u.* FROM users u JOIN auth_sessions s ON s.user_id=u.id WHERE s.id=? AND s.expires>?",
-    await hash(token),
+    id,
     now(),
   );
   if (!u || !u.active) return null;
+  if (app && headers && req.method === "GET" && new URL(req.url).pathname === "/api/bootstrap") {
+    await run(env.DB, "UPDATE auth_sessions SET expires=? WHERE id=? AND expires>?", expires(appAge), id, now());
+    headers["Set-Cookie"] = cookie(token, true, appAge);
+  }
   return u;
 }
 export async function authRoutes(req, env) {
-  const p = new URL(req.url).pathname,
+  const app = appRequest(req),
+    p = new URL(req.url).pathname,
     db = env.DB;
   if (p === "/api/auth/config")
     return json({
@@ -83,9 +98,9 @@ export async function authRoutes(req, env) {
       public_origin: resolvePublicOrigin(req, env),
     });
   if (p === "/api/auth/logout" && req.method === "POST") {
-    const t = getCookie(req, "arks_session");
-    if (t) await run(db, "DELETE FROM auth_sessions WHERE id=?", await hash(t));
-    return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
+    const t = getCookie(req, cookieName(app));
+    if (t) await run(db, "DELETE FROM auth_sessions WHERE id=?", await sessionId(t, app));
+    return json({ ok: true }, 200, { "Set-Cookie": cookie("", app, 0) });
   }
   if (p === "/api/auth/admin" && req.method === "POST") {
     const d = await req.json(),
@@ -123,13 +138,14 @@ export async function authRoutes(req, env) {
       fail(401, "Email or password is incorrect.");
     await run(db, "DELETE FROM auth_limits WHERE id=?", key);
     return json({ ok: true, role: u.role }, 200, {
-      "Set-Cookie": await session(db, u),
+      "Set-Cookie": await session(db, u, app),
     });
   }
   if (p === "/api/auth/google/start") {
     if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET)
       fail(503, "Google sign-in has not been configured yet.");
-    const state = uid() + uid(),
+    // Bind display mode to the stored, single-use OAuth state across redirects.
+    const state = (app ? "app." : "") + uid() + uid(),
       nonce = uid();
     await run(
       db,
@@ -251,7 +267,7 @@ export async function authRoutes(req, env) {
       status: 302,
       headers: {
         Location: "/",
-        "Set-Cookie": await session(db, u),
+        "Set-Cookie": await session(db, u, state.startsWith("app.")),
         "Cache-Control": "no-store",
       },
     });

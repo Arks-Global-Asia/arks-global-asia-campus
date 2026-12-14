@@ -1878,3 +1878,33 @@ test("syncEnrollmentFeesToCourse syncs 0-fee student enrollments to the tagged C
   assert.match(mpJson.syllabus[0].title, /Day 1/i);
   assert.match(mpJson.syllabus[1].title, /Day 2/i);
 });
+
+test("installed sessions renew independently of eight-hour browser sessions", async () => {
+  const { env, call } = await campus();
+  const credentials = { email: "head@arks.test", password: "head-admin-secure-password-123" };
+  await call(owner, "admin/password", { ...credentials, name: "Head Admin", role: "admin" });
+  env.AUTH_MODE = "google";
+  const request = (path, cookie = "", body) => api(new Request("https://campus.test/api/" + path, {
+    headers: { cookie, "Content-Type": "application/json" },
+    method: body ? "POST" : "GET",
+    body: JSON.stringify(body),
+  }), env);
+  const app = "?campus_app=1";
+  const browserCookie = (await request("auth/admin", "", credentials)).headers.get("set-cookie");
+  const appCookie = (await request("auth/admin" + app, "", credentials)).headers.get("set-cookie");
+  assert.match(browserCookie, /^arks_session=.*Max-Age=28800$/);
+  assert.match(appCookie, /^arks_app_session=.*HttpOnly; Secure; SameSite=Lax; Max-Age=31536000$/);
+  const both = [browserCookie, appCookie].map(c => c.split(";")[0]).join("; ");
+  const browser = await request("bootstrap", both);
+  assert.equal(browser.status, 200);
+  assert.equal(browser.headers.get("set-cookie"), null);
+  await env.DB.prepare("UPDATE auth_sessions SET expires=? WHERE expires<?")
+    .bind("2000-01-01", new Date(Date.now() + 86400000).toISOString()).run();
+  assert.equal((await request("bootstrap", both)).status, 401);
+  const installed = await request("bootstrap" + app, both);
+  assert.equal(installed.status, 200);
+  assert.equal(installed.headers.get("set-cookie"), appCookie);
+  const logout = await request("auth/logout" + app, both, {});
+  assert.match(logout.headers.get("set-cookie"), /^arks_app_session=;.*Max-Age=0$/);
+  assert.equal((await request("bootstrap" + app, both)).status, 401);
+});

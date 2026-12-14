@@ -224,8 +224,8 @@ async function visibleContent(db, u, cid, batch) {
     fail(404, "Resource not found.");
   return c;
 }
-async function identity(req, db, env) {
-  const signedIn = await sessionUser(req, env);
+async function identity(req, db, env, headers) {
+  const signedIn = await sessionUser(req, env, headers);
   if (signedIn) return signedIn;
   if (env.AUTH_MODE === "google" || env.LOCAL_DEV_OWNER !== "true")
     fail(401, "Sign in to access your campus.");
@@ -319,7 +319,8 @@ async function handle(req, env) {
     if (response) return response;
     fail(404, "Authentication endpoint not found.");
   }
-  const u = await identity(req, db, env);
+  const sessionHeaders = {};
+  const u = await identity(req, db, env, sessionHeaders);
   if (p === "/api/notifications" && req.method === "GET")
     return json({ notifications: await campusInbox(db, u) });
   const push = await pushRoutes(p, req, env, u);
@@ -379,7 +380,7 @@ async function handle(req, env) {
           "SELECT DISTINCT c.* FROM courses c JOIN batches b ON b.course_id=c.id JOIN enrollments e ON e.batch_id=b.id WHERE e.user_id=?",
           u.id,
         );
-    return json({ user: u, batches, courses, pending_group_batches: pendingGroupBatches });
+    return json({ user: u, batches, courses, pending_group_batches: pendingGroupBatches }, 200, sessionHeaders);
   }
   if (p === "/api/profile" && req.method === "POST") {
     const d = await req.json();

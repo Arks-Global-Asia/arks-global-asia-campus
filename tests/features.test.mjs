@@ -559,7 +559,7 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
     { mode: "daily", class_date: "2026-11-18", force_daily_on_sunday: true },
     { mode: "weekly", week_start: "2026-11-16", week_end: "2026-11-21" },
   ]) {
-    const result = await (await call("admin/trigger-scheduled-tests", { batch_id: "sandbox", ...selection })).json();
+    const result = await (await call("automation/schedule-assessments", { batch_id: "sandbox", ...selection }, "service")).json();
     assert.equal(result.results[0].reason, "topics_not_covered");
     assert.match(result.message, /batch coverage ends at Day 0/);
     assert.equal(result.results[0].job_id, undefined);

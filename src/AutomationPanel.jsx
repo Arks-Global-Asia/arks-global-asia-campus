@@ -1,3 +1,4 @@
+import { advancesCoverage, namedClassDay } from "../shared/classroom.js";
 import { timestamp } from "../shared/class-time.js";
 import { campusUrl } from "./session.js";
 import React, { useEffect, useState } from "react";
@@ -654,6 +655,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                     I confirm these pending class materials are safe to publish
                     to students.
                   </label>
+                  <small>Publishing lesson materials advances each batch to its highest published day and unlocks published tests through that day.</small>
                 </div>
                 <div className="row gap wrap">
                   <button
@@ -1120,6 +1122,7 @@ function ReviewForm({ item: i, submit, busy, error }) {
     confirmed_student_safe: false,
     note: "",
   });
+  const namedDay = namedClassDay(v.title, i.source_path);
   return (
     <form
       className="form"
@@ -1189,17 +1192,19 @@ function ReviewForm({ item: i, submit, busy, error }) {
           />
         </label>
         <label>
-          Topic number
+          Topic number {namedDay && "(from title or filename)"}
           <input
             required
             min="1"
             max="100"
             type="number"
-            value={v.topic_order}
+            value={namedDay ?? v.topic_order}
+            readOnly={Boolean(namedDay)}
             onChange={(e) => setV({ ...v, topic_order: e.target.value })}
           />
         </label>
       </div>
+      {advancesCoverage(v.kind) && <small>Publishing marks this batch as taught through Day {namedDay ?? v.topic_order} and unlocks published tests through that day.</small>}
       <label>
         Instructions for students
         <textarea

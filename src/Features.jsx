@@ -1358,10 +1358,23 @@ function SourceTime({ resource }) {
   return <small>Class {materialDate(resource)} · {resource.published_at ? "Published" : "Created"} {timestamp(resource.published_at || resource.created)}</small>;
 }
 
-function ScheduledSources({ candidates, covered }) {
-  const eligible = candidates.filter((c) => c.topic_order <= covered);
-  const excludedDays = [...new Set(candidates.filter((c) => c.topic_order > covered).map((c) => c.topic_order))]
-    .sort((a, b) => a - b);
+function CoverageNotice({ candidates, batch, pending, save }) {
+  const day = Math.max(0, ...candidates.map(c => c.topic_order));
+  if (day <= batch.covered) return null;
+  return (
+    <div>
+      <p>Coverage is recorded through Day {batch.covered}. You can generate a draft now.
+        Students can start it once it’s published and coverage reaches Day {day}.</p>
+      <button type="button" className="button secondary" disabled={pending} onClick={() => {
+        if (window.confirm(`Have you taught all topics through Day ${day} in ${batch.name}? This unlocks published assessments and test links through that day for students. Drafts stay private.`))
+          save("admin/confirm-coverage", { batch_id: batch.id, day });
+      }}>Confirm taught through Day {day}</button>
+    </div>
+  );
+}
+
+function ScheduledSources({ candidates, batch, pending, save }) {
+  const eligible = [...candidates].sort((a, b) => a.topic_order - b.topic_order || a.created.localeCompare(b.created)).slice(0, 30);
   return (
     <div className="info-strip" style={{ marginBottom: 0 }}>
       <div>
@@ -1372,9 +1385,8 @@ function ScheduledSources({ candidates, covered }) {
             <ul>{eligible.map((c) => <li key={c.id}>Day {c.topic_order} · {c.title}<br /><SourceTime resource={c} /></li>)}</ul>
           </details>
         )}
-        {excludedDays.length > 0 && (
-          <p>Batch coverage ends at Day {covered}. Update Topics covered in class in Curriculum &amp; Batches for taught material from {excludedDays.map((day) => `Day ${day}`).join(", ")}.</p>
-        )}
+        {candidates.length > 30 && <p>Using the first 30 sources by topic and creation time. Narrow the dates to change this selection.</p>}
+        <CoverageNotice candidates={eligible} batch={batch} pending={pending} save={save} />
         {!candidates.length && (
           <p>No notes or slides with text or a file match these dates. Check the class date in Drive Sync &amp; Inbox. Recordings and links alone cannot supply questions.</p>
         )}
@@ -1402,7 +1414,7 @@ function Studio({
   const [chosen, setChosen] = useState([]),
     [kind, setKind] = useState("daily"),
     [count, setCount] = useState(20);
-  const sourceCandidates = data.content.filter(
+  const materials = data.content.filter(
     (c) =>
       c.published &&
       c.course_id === batch.course_id &&
@@ -1410,19 +1422,18 @@ function Studio({
       INTERVIEW_SOURCE_KINDS.includes(c.kind) &&
       (String(c.body || "").trim() || c.file_id),
   );
-  const materials = sourceCandidates.filter((c) => c.topic_order <= batch.covered);
   const dates = eligibleDates(materials);
   const latest = dates[0];
   const availableClassDates = dates.slice(0, 8);
   const dailyClassDate = selectedDate ?? (dates.includes(defaults.yesterday) ? defaults.yesterday : latest || defaults.yesterday);
-  const dailyMatchingMaterials = sourceCandidates.filter((c) =>
+  const dailyMatchingMaterials = materials.filter((c) =>
     materialDate(c) === dailyClassDate,
   );
   const validDailyCount = dailyQuestionCount === "" ||
     (Number.isInteger(Number(dailyQuestionCount)) && Number(dailyQuestionCount) >= 10 && Number(dailyQuestionCount) <= 100);
   const validWeeklyCount = Number.isInteger(Number(weeklyQuestionCount)) &&
     Number(weeklyQuestionCount) >= 25 && Number(weeklyQuestionCount) <= 100;
-  const weeklyMatchingMaterials = sourceCandidates.filter((c) =>
+  const weeklyMatchingMaterials = materials.filter((c) =>
     materialDate(c) >= weekStart && materialDate(c) <= weekEnd,
   );
 
@@ -1435,7 +1446,7 @@ function Studio({
             <p>
               <b>Mon–Sat 9:00 AM IST:</b> Generates a 20–40+ question{" "}
               <b>Draft</b> quiz on interview concepts using a mix of question types
-              and approved notes or slides for covered topics. Trainers review
+              and published notes or slides. Automatic runs use recorded coverage. Staff can draft from any published notes or slides in this batch. Trainers review
               &amp; publish before students see it.
               <br />
               <b>Sunday 9:00 AM IST:</b> Generates a 25–50+ question{" "}
@@ -1543,13 +1554,13 @@ function Studio({
                 )}
               </div>
             )}
-            <ScheduledSources candidates={dailyMatchingMaterials} covered={batch.covered} />
+            <ScheduledSources candidates={dailyMatchingMaterials} batch={batch} pending={pending} save={save} />
             <div className="row gap wrap">
               <button
                 type="button"
                 className="button"
                 disabled={pending || !dailyClassDate || !validDailyCount || !features.engine_ready ||
-                  !dailyMatchingMaterials.some((c) => c.topic_order <= batch.covered)}
+                  !dailyMatchingMaterials.length}
                 onClick={async () => {
                   const res = await save("admin/trigger-scheduled-tests", {
                     batch_id: batch.id,
@@ -1619,7 +1630,7 @@ function Studio({
                 Start date must be on or before the end date.
               </p>
             )}
-            <ScheduledSources candidates={weeklyMatchingMaterials} covered={batch.covered} />
+            <ScheduledSources candidates={weeklyMatchingMaterials} batch={batch} pending={pending} save={save} />
             <div className="row gap wrap">
               <button
                 type="button"
@@ -1631,7 +1642,7 @@ function Studio({
                   weekStart > weekEnd ||
                   !validWeeklyCount ||
                   !features.engine_ready ||
-                  !weeklyMatchingMaterials.some((c) => c.topic_order <= batch.covered)
+                  !weeklyMatchingMaterials.length
                 }
                 onClick={async () => {
                   const res = await save("admin/trigger-scheduled-tests", {
@@ -1677,7 +1688,7 @@ function Studio({
           });
         }}
       >
-        <h3>Generate an assessment from covered topics</h3>
+        <h3>Generate an assessment from published materials</h3>
         <p>
           DeepSeek uses published notes and slides. Daily, weekly and monthly tests mix objective questions, practical scenarios and written answers by default.
         </p>
@@ -1751,7 +1762,7 @@ function Studio({
           </small>
         </fieldset>
         <div className="row between wrap">
-          <b>Select notes and slides for covered topics ({chosen.length} selected)</b>
+          <b>Select published notes and slides ({chosen.length} selected)</b>
           <div className="row gap">
             <button
               type="button"
@@ -1769,6 +1780,7 @@ function Studio({
             </button>
           </div>
         </div>
+        <CoverageNotice candidates={materials.filter(c => chosen.includes(c.id))} batch={batch} pending={pending} save={save} />
         <div className="material-picker">
           {materials.map((c) => {
             const fmt = detectResourceFormat(c);

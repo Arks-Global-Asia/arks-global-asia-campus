@@ -99,6 +99,10 @@ test("student and administrator DOM workflows render and assessment interaction 
       document.querySelector(".batch-select"),
       "Expected top-right batch switcher in Student View",
     );
+    await env.DB.prepare("UPDATE users SET onboarded=1 WHERE id='owner'").run();
+    env.DEEPSEEK_API_KEY = "fixture-key";
+    await env.DB.prepare("UPDATE batches SET covered=15 WHERE id='sandbox'").run();
+    await env.DB.prepare("UPDATE content SET topic_order=17 WHERE kind IN ('notes','slides')").run();
     await settle(() => button("Admin portal").click());
     assert.match(document.body.textContent, /Make room for what’s next/);
     assert.equal(
@@ -164,6 +168,16 @@ test("student and administrator DOM workflows render and assessment interaction 
     await settle(() => button("AI Studio & 9 AM Schedule").click());
     await settle(() => button("Run 9 AM Daily Test").click());
     assert.match(document.body.textContent, /Latest eligible class/);
+    assert.equal(button("Generate Daily Draft").disabled, false);
+    assert.match(document.body.textContent, /Coverage is recorded through Day 15/);
+    window.confirm = () => false;
+    await settle(() => button("Confirm taught through Day 17").click());
+    const coverage = async () => (await env.DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first()).covered;
+    assert.equal(await coverage(), 15);
+    window.confirm = () => true;
+    await settle(() => button("Confirm taught through Day 17").click());
+    assert.equal(await coverage(), 17);
+    delete env.DEEPSEEK_API_KEY;
     assert.equal(document.querySelectorAll('input[name="question_type"]:checked').length, 8);
     assert.match(document.querySelector(".material-picker").textContent, /IST/);
     await settle(() => button("Switch to student view").click());

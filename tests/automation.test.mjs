@@ -196,6 +196,7 @@ test("Drive paths preserve original filenames and an unchanged re-scan fills leg
   assert.equal(classifyMaterial("voice.wav", "batch/materials", "application/octet-stream"), "recording");
   assert.equal((await call("admin/automation/review", { id: audioId, action: "approve", confirmed_student_safe: true }, owner)).status, 200);
   const campus = await call("campus?batch=sandbox", null, owner);
+  assert.equal((await env.DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first()).covered, 15);
   const published = campus.data.content.find((row) => row.title === "Reviewed title");
   assert.equal(detectResourceFormat(published).label, "Audio · M4A");
   assert.equal(published.source_path, undefined);
@@ -232,6 +233,7 @@ test("day folders keep project ZIP and PDF drafts together without publishing in
     item_ids: drafts.map(({ id }) => id), confirmed_student_safe: true,
   }, owner);
   assert.equal(approval.data.approved_count, 3);
+  assert.equal((await env.DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first()).covered, 16);
   const notices = (await env.DB.prepare("SELECT title FROM campus_notifications").all()).results;
   assert.deepEqual(notices.map((notice) => notice.title), ["3 new resources published"]);
   const published = (await campus()).filter((row) => row.kind === "project");
@@ -276,6 +278,8 @@ test("staff can publish a project ZIP and PDF together for one batch and day", a
     assert.equal((await call("admin/create-project", project, owner)).status, 200);
   }
   const { data } = await call("campus?batch=sandbox", null, owner);
+  assert.equal((await call("admin/create-project", { ...project, topic_order: 30 }, owner)).status, 200);
+  assert.equal((await env.DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first()).covered, 16);
   const assets = data.content.filter((row) => row.kind === "project");
   assert.deepEqual(assets.map(({ file_id }) => file_id).sort(), [project.guide_file_id, project.source_file_id]);
   assert.ok(assets.every((row) => row.topic_order === 16 && row.batch_id === "sandbox"));

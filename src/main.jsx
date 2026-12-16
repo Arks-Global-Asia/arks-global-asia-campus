@@ -6,7 +6,7 @@ import { ALERT_PRIORITIES, alertPriority } from "../shared/notifications.js";
 import { readApiResponse } from "./api-response.js";
 import ResourcePreview from "./ResourcePreview.jsx";
 import ClassroomDayFilter from "./ClassroomDayFilter.jsx";
-import { groupByClassDay, groupProjectMaterials, numberedProject, projectAssetKind } from "../shared/classroom.js";
+import { advancesCoverage, namedClassDay, groupByClassDay, groupProjectMaterials, numberedProject, projectAssetKind } from "../shared/classroom.js";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { QuestionInput, MixedQuestionBuilder } from "./QuestionControls.jsx";
 import {
@@ -6459,6 +6459,7 @@ function ProjectUpload({ batches, selectedBatch, selectedDay, busy, save }) {
           <option value="publish">Publish to this batch</option>
         </select>
       </label>
+      <small>Publishing uses the day in the project title or filename, falling back to the selected class day. It unlocks published tests through that day.</small>
       <Button disabled={busy || !sourceId || !guideId}>Save project</Button>
     </form>
   );
@@ -7550,6 +7551,9 @@ function Editor({ entity, item, data, user, save }) {
     batchOpts = data.batches
       .filter((b) => !v.course_id || b.course_id === v.course_id)
       .map((b) => [b.id, b.name]);
+  const namedDay = entity === "content" && v.batch_id && Number(v.published) && advancesCoverage(v.kind)
+    ? namedClassDay(v.title, v.file_id && v.file_name) : null;
+  const publicationDay = namedDay ?? Number(v.topic_order);
   const isEditingExistingCourse = entity === "courses" && Boolean(item?.id);
   const field = (
     key,
@@ -7749,8 +7753,18 @@ function Editor({ entity, item, data, user, save }) {
           )}
           <div className="form-grid">
             {field("topic", "Topic name")}
-            {field("topic_order", "Class day / topic number", "number")}
+            {namedDay ? (
+              <label>Class day / topic number
+                <input type="number" value={namedDay} readOnly />
+                <small>From the resource title or filename. The title takes priority.</small>
+              </label>
+            ) : field("topic_order", "Class day / topic number", "number")}
           </div>
+          {Number(v.published) && v.batch_id && advancesCoverage(v.kind) &&
+            (!Number(item?.published) || Number(item.topic_order) !== publicationDay || item.kind !== v.kind) &&
+            publicationDay > data.batches.find(b => b.id === v.batch_id)?.covered ? (
+              <p className="info-strip">Publishing marks this batch as taught through Day {publicationDay} and unlocks published tests through that day.</p>
+            ) : null}
           {field(
             "body",
             "Instructions / content",
@@ -7785,7 +7799,7 @@ function Editor({ entity, item, data, user, save }) {
           )}
           <FileUpload
             accept={v.kind === "project" ? ".zip,.pdf,application/zip,application/pdf" : undefined}
-            onUploaded={(id) => setV((current) => ({ ...current, file_id: id }))}
+            onUploadedMeta={(id, name) => setV((current) => ({ ...current, file_id: id, file_name: name }))}
           />
           {v.kind === "slides" && <div className="panel">
             <h4>PDF slide preview</h4>

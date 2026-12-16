@@ -1,3 +1,4 @@
+import { publicationCoverage, reconcilePublishedDays } from "./coverage.js";
 import { materialTimes, releasedAt } from "./material-time.js";
 import { pushRoutes, notifyCampus } from "./push.js";
 import { announcePublishedResources, campusInbox, emitCampusNotification, listUserNotifications, sendStaffAlert } from "./notifications.js";
@@ -47,7 +48,7 @@ import {
   saveSource,
 } from "./automation.js";
 import { seed } from "./seed.js";
-import { projectAssetKind } from "../shared/classroom.js";
+import { advancesCoverage, namedClassDay, projectAssetKind } from "../shared/classroom.js";
 
 // Expose the file format for link-only imports without exposing their Drive folder paths.
 const testPublication = "(SELECT MAX(a.created) FROM audit a WHERE a.action='publish:tests' AND a.entity=tests.id) AS published_at";
@@ -356,6 +357,7 @@ async function handle(req, env) {
     await purgeTestSandboxBatchIfRealBatchExists(db);
     await syncEnrollmentFeesToCourse(db);
     const staffUser = isStaff(u);
+    if (u.role === "admin") await reconcilePublishedDays(db);
     let batches = staffUser
       ? await rows(db, "SELECT * FROM batches ORDER BY start_date DESC")
       : await rows(
@@ -1202,7 +1204,7 @@ async function adminApi(req, db, u, p, env) {
   if (action === "create-project") {
     const batch = await member(db, u, required(d.batch_id, "Batch", 100));
     const title = required(d.title, "Project title", 160);
-    const day = integer(d.topic_order, "class day", 1, 100);
+    let day = integer(d.topic_order, "class day", 1, 100);
     const projectId = required(d.request_id, "Project request ID", 36);
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(projectId))
       fail(400, "Invalid project request ID.");
@@ -1210,11 +1212,14 @@ async function adminApi(req, db, u, p, env) {
       { fileId: d.source_file_id, type: "zip", label: "Source code ZIP" },
       { fileId: d.guide_file_id, type: "pdf", label: "Guide or challenge PDF" },
     ];
+    const fileNames = [];
     for (const { fileId, type, label } of files) {
       const file = fileId && await one(db, "SELECT name,mime FROM files WHERE id=? AND owner_id=?", fileId, u.id);
       if (!file || projectAssetKind(file) !== type) fail(400, `Upload a valid ${label} for this project.`);
+      fileNames.push(file.name);
     }
     const published = d.published === true ? 1 : 0;
+    if (published) day = namedClassDay(title, ...fileNames) ?? day;
     const created = now();
     const results = await db.batch([
       ...files.map(({ fileId, type, label }) =>
@@ -1225,6 +1230,7 @@ async function adminApi(req, db, u, p, env) {
       ),
       db.prepare("INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING")
         .bind(projectId, u.id, "save:project", projectId, created),
+      ...(published ? publicationCoverage(db, batch.id, "project", day, `${projectId}-zip`) : []),
     ]);
     if (published && results[0]?.meta?.changes) await announcePublishedResources(db, env, {
       batchId: batch.id, courseId: batch.course_id, resources: [{ kind: "project", title }],
@@ -1296,6 +1302,7 @@ async function adminApi(req, db, u, p, env) {
     let fields;
     let wasTestPublished = false;
     let wasContentPublished = false;
+    let coverageUpdates = [];
     if (kind === "courses") {
       admin(u);
       const old = await one(db, "SELECT * FROM courses WHERE id=?", key);
@@ -1508,13 +1515,18 @@ async function adminApi(req, db, u, p, env) {
       }
       if (v.starts_at && isNaN(Date.parse(v.starts_at)))
         fail(400, "Choose a valid session date.");
+      let day = v.topic_order;
+      if (Number(v.published) && v.batch_id && advancesCoverage(v.kind)) {
+        const file = v.file_id && await one(db, "SELECT name FROM files WHERE id=?", v.file_id);
+        day = namedClassDay(v.title, file?.name) ?? day;
+      }
       fields = {
         course_id: v.course_id,
         batch_id: v.batch_id || null,
         kind: v.kind,
         title: required(v.title, "Title"),
         topic: required(v.topic, "Topic"),
-        topic_order: integer(v.topic_order, "topic number", 1, 100),
+        topic_order: integer(day, "topic number", 1, 100),
         body: String(v.body || "").slice(0, 30000),
         url: url(v.url),
         starts_at: v.starts_at ? new Date(v.starts_at).toISOString() : "",
@@ -1524,6 +1536,8 @@ async function adminApi(req, db, u, p, env) {
         published: Number(v.published) ? 1 : 0,
         created: old?.created || now(),
       };
+      if (fields.published && (!wasContentPublished || old.topic_order !== fields.topic_order || old.kind !== fields.kind))
+        coverageUpdates = publicationCoverage(db, fields.batch_id, fields.kind, fields.topic_order, key);
     } else if (kind === "tests") {
       let qs;
       try {
@@ -1582,6 +1596,7 @@ async function adminApi(req, db, u, p, env) {
       `INSERT INTO ${kind} (id,${keys.join(",")}) VALUES (?,${keys.map(() => "?").join(",")}) ON CONFLICT(id) DO UPDATE SET ${keys.map((k) => `${k}=excluded.${k}`).join(",")}`,
     ).bind(key, ...vals);
     if (kind === "content") await db.batch([statement,
+      ...coverageUpdates,
       db.prepare("UPDATE import_items SET status=?,reviewed_by=?,reviewed_at=? WHERE content_id=? AND status=?")
         .bind(fields.published ? "published" : "unpublished", u.id, now(), key, fields.published ? "unpublished" : "published"),
     ]);

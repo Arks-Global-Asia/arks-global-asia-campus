@@ -170,6 +170,8 @@ test("trainer Studio queues a generation request and the worker publishes a revi
   const note = await DB.prepare(
     "SELECT id FROM content WHERE kind='notes' AND course_id='devops' LIMIT 1",
   ).first();
+  await DB.prepare("UPDATE batches SET covered=15 WHERE id='sandbox'").run();
+  await DB.prepare("UPDATE content SET topic_order=16,created='2026-12-06T02:00:00.000Z' WHERE id=?").bind(note.id).run();
   const request = {
     batch_id: "sandbox",
     title: "Git assessment draft",
@@ -178,7 +180,7 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     source_ids: [note.id],
     question_types: ["mcq", "ordering"],
   };
-  for (const [id, kind, order] of [["lab-only-source", "lab", 1], ["uncovered-note", "notes", 100]]) {
+  for (const [id, kind, order] of [["lab-only-source", "lab", 1], ["image-only", "image", 16]]) {
     await DB.prepare(`INSERT INTO content (id,course_id,batch_id,kind,title,topic,topic_order,body,published,created)
       VALUES (?,'devops','sandbox',?,'Test material','Git',?,'A lesson about Git concepts and operations.',1,'2026-12-06T02:00:00.000Z')`)
       .bind(id, kind, order).run();
@@ -206,11 +208,15 @@ test("trainer Studio queues a generation request and the worker publishes a revi
     assert.equal(claim.kind, "generate_test");
     assert.equal(claim.payload.concept_interview, true);
     assert.match(claim.payload.interview_instructions, /practice quiz.*interviews/i);
-    const skipped = await call("trainer", "admin/trigger-scheduled-tests", {
+    const daily = await call("trainer", "admin/trigger-scheduled-tests", {
       mode: "daily", batch_id: "sandbox", class_date: "2026-12-06",
       force_daily_on_sunday: true,
     });
-    assert.equal((await skipped.json()).results[0].reason, "topics_not_covered");
+    const [scheduled] = (await daily.json()).results;
+    assert.equal(scheduled.status, "queued");
+    const job = await DB.prepare("SELECT payload FROM engine_jobs WHERE id=?").bind(scheduled.job_id).first();
+    assert.equal(JSON.parse(job.payload).topic_order, 16);
+    assert.equal(claim.payload.topic_order, 16);
     const candidate = {
       type: "mcq",
       prompt: "A teammate wants to inspect which files changed before committing. Which command should they run?",
@@ -277,7 +283,16 @@ test("trainer Studio queues a generation request and the worker publishes a revi
       200,
     );
     const campus = await (await call("learner", "campus?batch=sandbox")).json();
-    assert.ok(campus.tests.some((item) => item.id === draft.id));
+    assert.equal(campus.tests.find(item => item.id === draft.id).locked, true);
+    const start = () => call("learner", "tests/start", { batch_id: "sandbox", test_id: draft.id, session: "learner-session" });
+    assert.equal((await start()).status, 403);
+    const confirm = (who, day) => call(who, "admin/confirm-coverage", { batch_id: "sandbox", day });
+    assert.equal((await confirm("other", 17)).status, 403);
+    assert.equal((await confirm("learner", 17)).status, 403);
+    assert.equal((await confirm("trainer", 17)).status, 200);
+    assert.equal((await confirm("trainer", 16)).status, 200);
+    assert.equal((await DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first()).covered, 17);
+    assert.equal((await start()).status, 200);
     assert.ok(campus.notifications.some((notice) => notice.kind === "test_published" && notice.entity_id === draft.id));
   } finally {
     globalThis.fetch = beforeFetch;
@@ -290,7 +305,8 @@ test("managed Azure weekly drafts resume after a failed step and regenerate afte
     DEEPSEEK_API_KEY: "fixture-key",
     DEEPSEEK_MODEL: "deepseek-chat",
   });
-  await DB.prepare("UPDATE content SET created='2026-11-20T10:00:00.000Z' WHERE kind='notes' AND course_id='devops'").run();
+  await DB.prepare("UPDATE batches SET covered=15 WHERE id='sandbox'").run();
+  await DB.prepare("UPDATE content SET topic_order=17,created='2026-11-20T10:00:00.000Z' WHERE kind='notes' AND course_id='devops'").run();
   const evidence = "Git status shows staged, modified, and untracked files in the working tree.";
   await DB.prepare("UPDATE content SET body=? WHERE kind='notes' AND course_id='devops'").bind(evidence).run();
   const beforeFetch = globalThis.fetch;
@@ -369,6 +385,7 @@ test("managed Azure weekly drafts resume after a failed step and regenerate afte
     const admin = await (await call("trainer", "admin/data")).json();
     const draft = admin.tests.find((item) => item.id === outcome.test_id);
     assert.equal(draft.published, 0);
+    assert.equal(draft.topic_order, 17);
     assert.equal(JSON.parse(draft.questions).length, outcome.count);
     assert.deepEqual(new Set(JSON.parse(draft.questions).map(q => q.type)),
       new Set(["mcq", "multi_select", "true_false", "fill_blank", "matching", "ordering", "scenario", "short_answer"]));
@@ -1053,4 +1070,70 @@ test("Wave 3 & 4: deny-retry finalizes 0/100 pts, lab naming standardizes & queu
   assert.ok(Array.isArray(perf.internal) && perf.internal.length > 0);
   assert.equal((await call("other", "student/performance?batch=sandbox&user_id=learner")).status, 403);
   assert.equal((await call("trainer", "student/performance?batch=sandbox&user_id=learner")).status, 200);
+});
+
+test("publishing a lesson advances only that batch and never rolls coverage backwards", async () => {
+  const { call, DB } = await fixture({ IMPORTER_TOKEN_SHA256: await hash("test-importer") });
+  await DB.prepare("UPDATE batches SET covered=15 WHERE id='sandbox'").run();
+  await DB.prepare("INSERT INTO batches (id,course_id,name,start_date,end_date,covered) SELECT 'second',course_id,'Second',start_date,end_date,10 FROM batches WHERE id='sandbox'").run();
+  const coverage = async () => (await DB.prepare("SELECT covered FROM batches WHERE id='sandbox'").first()).covered;
+  const save = async (values, actor = "trainer") => {
+    const response = await call(actor, "admin/save", { entity: "content", values: {
+      course_id: "devops", batch_id: "sandbox", kind: "notes", topic: "Docker", title: "Class notes",
+      topic_order: 18, body: "Docker class notes", published: 1, ...values,
+    }});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const { id } = await save({ published: 0 });
+  await save({ batch_id: "", topic_order: 25 }, "owner");
+  await save({ kind: "live", topic_order: 24, starts_at: "2027-01-01T12:00:00Z" });
+  assert.equal(await coverage(), 15);
+  await save({ id });
+  assert.equal(await coverage(), 18);
+  const published = await DB.prepare("SELECT created FROM audit WHERE entity=? AND action='publish:content'").bind(id).first();
+  const tomorrow = new Date(Date.parse(published.created) + 86400000).toISOString();
+  const schedule = await (await call("service", "automation/schedule-assessments", {
+    reference_date: tomorrow, mode: "daily", force_daily_on_sunday: true,
+  })).json();
+  const job = await DB.prepare("SELECT payload FROM engine_jobs WHERE id=?").bind(schedule.results[0].job_id).first();
+  assert.ok(JSON.parse(job.payload).source_ids.includes(id));
+  assert.equal(JSON.parse(job.payload).topic_order, 18);
+  await save({ topic_order: 16 });
+  await save({ id, published: 0 });
+  assert.equal(await coverage(), 18);
+  await save({ kind: "image", topic_order: 19 });
+  assert.equal(await coverage(), 19);
+  assert.equal((await DB.prepare("SELECT covered FROM batches WHERE id='second'").first()).covered, 10);
+});
+
+test("existing Day16 and Day17 publications catch up coverage once without republishing", async () => {
+  const { call, DB } = await fixture();
+  // Simulate a database populated before this release.
+  await DB.prepare("DELETE FROM settings WHERE key='coverage-from-published-names-v1'").run();
+  await DB.prepare("UPDATE batches SET covered=15 WHERE id='sandbox'").run();
+  await DB.prepare("INSERT INTO files(id,owner_id,name,mime,size,created) VALUES ('lesson','owner','ARKS_Global_Asia_Day17_Docker.pdf','application/pdf',100,?)").bind(new Date().toISOString()).run();
+  for (const [title, kind, published, file, batch] of [
+    ["ARKS_Global_Asia_Day16_Dockerfile_Optimization_Student_Notes", "notes", 1, null, "sandbox"],
+    ["Docker slides", "slides", 1, "lesson", "sandbox"],
+    ["Day 21 notes", "notes", 0, null, "sandbox"],
+    ["Day-22 meeting", "live", 1, null, "sandbox"],
+    ["Day23", "notes", 1, null, null],
+    ["Holiday99", "image", 1, null, "sandbox"],
+  ]) {
+    await DB.prepare(`INSERT INTO content(id,course_id,batch_id,title,kind,published,file_id,topic,topic_order,created)
+      VALUES (?,'devops',?,?,?,?,?,'Docker',1,?)`).bind(title, batch, title, kind, published, file, new Date().toISOString()).run();
+  }
+  const coverage = async () => (await (await call("owner", "bootstrap")).json()).batches.find(b => b.id === "sandbox").covered;
+  assert.equal(await coverage(), 17);
+  await DB.prepare("UPDATE batches SET covered=16 WHERE id='sandbox'").run();
+  assert.equal(await coverage(), 16);
+  const published = await call("owner", "admin/save", { entity: "content", values: {
+    title: "ARKS_day_018_Storage", course_id: "devops", batch_id: "sandbox",
+    kind: "notes", topic: "Storage", topic_order: 1, published: 1, file_id: "lesson",
+  } });
+  assert.equal(published.status, 200);
+  assert.equal(await coverage(), 18);
+  const { id } = await published.json();
+  assert.equal((await DB.prepare("SELECT topic_order FROM content WHERE id=?").bind(id).first()).topic_order, 18);
 });

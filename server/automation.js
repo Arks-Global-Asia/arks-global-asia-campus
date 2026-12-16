@@ -1,9 +1,10 @@
+import { publicationCoverage } from "./coverage.js";
 import { classDay } from "../shared/class-time.js";
 import { announcePublishedResources } from "./notifications.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
 import { staff, isBatchAssignedToTrainer, member } from "./common.js";
 import { detectResourceFormat } from "../shared/formats.js";
-import { numberedProject, projectAssetKind } from "../shared/classroom.js";
+import { namedClassDay, numberedProject, projectAssetKind } from "../shared/classroom.js";
 
 const now = () => new Date().toISOString(),
   uuid = () => crypto.randomUUID();
@@ -38,7 +39,7 @@ const text = (v, label, max = 500) => {
 };
 const fileId = (v) =>
   typeof v === "string" && /^[a-zA-Z0-9_-]{10,200}$/.test(v);
-const dayFolderPattern = /^day[ _-]*0*(\d{1,3})(?=$|[ ._-])/i;
+const dayFolderPattern = /^day[ _-]*0*(100|[1-9]\d?)(?=$|[ ._-])/i;
 
 export const STUDENT_CONTENT_KINDS = [
   "notes",
@@ -215,7 +216,7 @@ function folderDay(path) {
 
 function lesson(name, path) {
   const combined = `${path}/${name}`;
-  const m = combined.match(/(?:day|lesson|topic|module)[ _-]*0*(\d{1,3})/i);
+  const m = combined.match(/(?:^|[^a-z0-9])(?:day|lesson|topic|module)[ _-]*0*(100|[1-9]\d?)(?![a-z0-9])/i);
   return m ? Number(m[1]) : 1;
 }
 
@@ -457,7 +458,7 @@ export async function adminAutomation(req, env, u) {
     );
     if (newer)
       fail(409, "A newer revision is available. Review the latest revision.");
-    const order = Number(d.topic_order || i.topic_order);
+    const order = namedClassDay(d.title || i.title, i.source_path) ?? Number(d.topic_order || i.topic_order);
     if (!Number.isInteger(order) || order < 1 || order > 100)
       fail(400, "Topic number must be between 1 and 100.");
     let url = i.source_url;
@@ -539,6 +540,7 @@ export async function adminAutomation(req, env, u) {
           "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)",
         )
         .bind(uuid(), u.id, "publish:import", i.id, timestamp),
+      ...publicationCoverage(db, i.batch_id, effectiveKind, order, cid),
     ]);
     await announcePublishedResources(db, env, {
       batchId: i.batch_id, courseId: i.course_id, resources: [{ id: cid, kind: effectiveKind, title }],
@@ -607,7 +609,9 @@ export async function adminAutomation(req, env, u) {
         i.drive_file_id,
       );
       const cid = previous?.content_id || uuid();
-      const order = Number(d.topic_order || i.topic_order) || 1;
+      const order = namedClassDay(i.title, i.source_path) ?? Number(d.topic_order || i.topic_order || 1);
+      if (!Number.isInteger(order) || order < 1 || order > 100)
+        fail(400, "Topic number must be between 1 and 100.");
       const topic = String(
         d.topic ||
           (i.topic === "Needs topic review" ? `Topic ${order}` : i.topic),
@@ -626,7 +630,7 @@ export async function adminAutomation(req, env, u) {
             i.kind,
             title,
             topic,
-            Math.min(100, Math.max(1, order)),
+            order,
             "",
             i.file_id ? "" : i.source_url,
             "",
@@ -647,12 +651,13 @@ export async function adminAutomation(req, env, u) {
           .bind(
             cid,
             topic,
-            Math.min(100, Math.max(1, order)),
+            order,
             String(d.note || "Bunch approved").slice(0, 2000),
             u.id,
             timestamp,
             i.id,
           ),
+        ...publicationCoverage(db, i.batch_id, i.kind, order, cid),
       ]);
       contentIds.push(cid);
       if (!notices.has(i.batch_id)) notices.set(i.batch_id, { batchId: i.batch_id, courseId: i.course_id, resources: [] });
@@ -967,7 +972,7 @@ export async function serviceAutomation(req, env) {
         kind = classifyMaterial(name, path, mime, sourceCfg),
         url = driveUrl(v.url, v.drive_file_id),
         dayFromFolder = folderDay(path),
-        order = Math.min(100, Math.max(1, dayFromFolder ?? lesson(name, path))),
+        order = Math.min(100, Math.max(1, namedClassDay(name) ?? dayFromFolder ?? lesson(name, path))),
         classDate = extractClassDate(v),
         size = Number(v.size || 0);
       if (!Number.isSafeInteger(size) || size < 0)

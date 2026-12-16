@@ -36,3 +36,19 @@ export function projectAssetKind(item) {
   if (mime === "application/pdf") return "pdf";
   return "";
 }
+
+// A scheduled session, syllabus or test link does not establish that a lesson was taught.
+export function advancesCoverage(kind) {
+  return ["notes", "slides", "image", "recording", "guide", "lab", "project"].includes(kind);
+}
+
+// Match the Day token in e.g. ARKS_Global_Asia_Day17_Docker_Notes.pdf.
+// An edited resource title takes priority over its attachment name.
+export function namedClassDay(...names) {
+  for (const name of names) {
+    const filename = String(name || "").split(/[\\/]/).pop();
+    const match = filename.match(/(?:^|[^a-z0-9])day[ _-]*0*(100|[1-9]\d?)(?![a-z0-9])/i);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}

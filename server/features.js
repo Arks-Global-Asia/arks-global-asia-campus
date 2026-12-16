@@ -1,3 +1,4 @@
+import { reconcilePublishedDays } from "./coverage.js";
 import { materialTimes, releasedAt } from "./material-time.js";
 import { classWindow, timestamp } from "../shared/class-time.js";
 import { notifyCampus } from "./push.js";
@@ -321,6 +322,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
     };
   }
 
+  if (!options.trainer_user) await reconcilePublishedDays(db);
   let activeBatches = options.batch_id
     ? await rows(
         db,
@@ -427,7 +429,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       );
 
       const uniqueMaterials = [
-        ...new Map(weekMaterials.filter((m) => m.topic_order <= b.covered).map((m) => [m.id, m])).values(),
+        ...new Map(weekMaterials.filter((m) => options.trainer_user || m.topic_order <= b.covered).map((m) => [m.id, m])).values(),
       ].slice(0, 30);
 
       if (!uniqueMaterials.length) {
@@ -457,7 +459,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         question_types: spec.question_types,
         duration: Math.max(45, Math.min(120, Math.round(count * 1.5))),
         course_id: b.course_id,
-        topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
+        topic_order: maxTopicOrder,
         source_ids: uniqueMaterials.map((c) => c.id),
         concept_interview: true,
         auto_publish: false,
@@ -510,7 +512,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       );
 
       const uniqueMaterials = [
-        ...new Map(dayMaterials.filter((item) => item.topic_order <= b.covered).map((item) => [item.id, item])).values(),
+        ...new Map(dayMaterials.filter((item) => options.trainer_user || item.topic_order <= b.covered).map((item) => [item.id, item])).values(),
       ].slice(0, 30);
 
       if (!uniqueMaterials.length) {
@@ -542,7 +544,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         question_types: spec.question_types,
         duration: spec.duration,
         course_id: b.course_id,
-        topic_order: Math.max(1, Math.min(b.covered ?? maxTopicOrder, maxTopicOrder)),
+        topic_order: maxTopicOrder,
         source_ids: uniqueMaterials.map((c) => c.id),
         concept_interview: true,
         auto_publish: false,
@@ -573,9 +575,9 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
     queuedCount > 0
       ? dispatchError || `Saved ${queuedCount} ${mode} draft request${queuedCount > 1 ? "s" : ""}. Track generation in Assessments.`
       : skippedReason === "no_class_materials"
-        ? `No published notes or slides for covered topics on ${results[0]?.class_date || "the selected date"}.`
+        ? `No published notes or slides on ${results[0]?.class_date || "the selected date"}.`
         : skippedReason === "no_classes_this_week"
-          ? `No published notes or slides for covered topics between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
+          ? `No published notes or slides between ${results[0]?.week_start || ""} and ${results[0]?.week_end || ""}.`
           : skippedReason === "topics_not_covered"
             ? `Published notes or slides were found, but batch coverage ends at Day ${results[0].covered}. Update Topics covered in class for lessons already taught.`
             : skippedReason === "already_published"
@@ -1033,6 +1035,20 @@ export async function featureRoutes(req, env, u) {
   }
   if (p === "/api/admin/password" && req.method === "POST")
     return setAdminPassword(db, u, await req.json());
+  if (p === "/api/admin/confirm-coverage" && req.method === "POST") {
+    staff(u);
+    const { batch_id, day } = await req.json();
+    const batch = await member(db, u, batch_id);
+    if (!Number.isInteger(day) || day < 1 || day > 100)
+      fail(400, "Choose a class day from 1 to 100.");
+    const changed = await run(db,
+      "UPDATE batches SET covered=? WHERE id=? AND covered<?", day, batch.id, day);
+    if (changed.meta?.changes) {
+      await run(db, "INSERT INTO audit (id,actor,action,entity,created) VALUES (?,?,?,?,?)",
+        uid(), u.id, `confirm:coverage:day-${day}`, batch.id, now());
+    }
+    return json({ message: `Coverage recorded through at least Day ${day} for ${batch.name}.` });
+  }
   if (p === "/api/admin/batch-config" && req.method === "POST") {
     staff(u);
     const d = await req.json();
@@ -1774,9 +1790,9 @@ export async function featureRoutes(req, env, u) {
         b.course_id,
         b.id,
       );
-      if (!c || !INTERVIEW_SOURCE_KINDS.includes(c.kind) || c.topic_order > b.covered ||
+      if (!c || !INTERVIEW_SOURCE_KINDS.includes(c.kind) ||
           (!String(c.body || "").trim() && !c.file_id))
-        fail(400, "Choose published class notes or slides for topics marked covered in this batch.");
+        fail(400, "Choose published class notes or slides with text or a file from this batch.");
       selected.push(c);
     }
     const spec = calculateAssessmentSpec(selected, d.kind);
@@ -2024,7 +2040,7 @@ export async function engineRoutes(req, env) {
     try {
       body = await req.json();
     } catch {}
-    return json(await scheduleAssessmentsForCampus(db, env, body));
+    return json(await scheduleAssessmentsForCampus(db, env, { ...body, trainer_user: null }));
   }
   if (p === "/api/automation/groups" && req.method === "GET")
     return json({
@@ -2108,7 +2124,7 @@ export async function engineRoutes(req, env) {
         }
       }
       const batch = payload.concept_interview
-        ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", j.batch_id)
+        ? await one(db, "SELECT course_id FROM batches WHERE id=?", j.batch_id)
         : null;
       if (payload.kind === "weekly") {
         payload.prior_weekly_questions_to_avoid = (await weeklyQuestionHistory(db, j, payload))
@@ -2121,9 +2137,9 @@ export async function engineRoutes(req, env) {
           id,
         );
         if (!c || (payload.concept_interview && (!batch || c.course_id !== batch.course_id ||
-            (c.batch_id && c.batch_id !== j.batch_id) || c.topic_order > batch.covered ||
+            (c.batch_id && c.batch_id !== j.batch_id) || c.topic_order > payload.topic_order ||
             !INTERVIEW_SOURCE_KINDS.includes(c.kind)))) {
-          const error = "An assessment source is no longer approved or covered. Check the batch coverage and materials.";
+          const error = "A selected source changed or is no longer published for this batch. Select the materials again.";
           await run(db, "UPDATE engine_jobs SET status='failed',error=?,finished=? WHERE id=? AND lease=?", error, now(), j.id, lease);
           fail(409, error);
         }

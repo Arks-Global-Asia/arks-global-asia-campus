@@ -135,7 +135,7 @@ async function extractFileText(bytes, fileName = "", mime = "") {
 async function collectSourceText(db, env, job, payload) {
   const sourceIds = payload.source_ids || [];
   const batch = payload.concept_interview
-    ? await one(db, "SELECT course_id,covered FROM batches WHERE id=?", job.batch_id)
+    ? await one(db, "SELECT course_id FROM batches WHERE id=?", job.batch_id)
     : null;
   const parts = [];
   for (const sourceId of sourceIds) {
@@ -145,9 +145,9 @@ async function collectSourceText(db, env, job, payload) {
       sourceId,
     );
     if (!c || (payload.concept_interview && (!batch || c.course_id !== batch.course_id ||
-        (c.batch_id && c.batch_id !== job.batch_id) || c.topic_order > batch.covered ||
+        (c.batch_id && c.batch_id !== job.batch_id) || c.topic_order > payload.topic_order ||
         !INTERVIEW_SOURCE_KINDS.includes(c.kind)))) {
-      throw new Error("An assessment source is no longer approved or covered. Check the batch coverage and materials.");
+      throw new Error("A selected source changed or is no longer published for this batch. Select the materials again.");
     }
     let body = String(c.body || "").trim();
     if (c.file_id && env?.BUCKET) {
@@ -180,7 +180,7 @@ async function collectSourceText(db, env, job, payload) {
   const combined = parts.join("\n\n").trim();
   if (!combined) {
     throw new Error(
-      "Add readable class notes or slides for the covered topics before generating questions.",
+      "Add readable class notes or slides for this batch before generating questions.",
     );
   }
   return combined.slice(0, 160000);
@@ -562,7 +562,7 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
     const unreviewed = questions.length - (progress.reviewedCount || 0);
     if (isFull || (weekly && unreviewed >= batchSize) || (finalWeeklyQuestion && unreviewed > 0)) {
       if (!weekly && (progress.reviewRounds || 0) >= 5)
-        throw new Error("DeepSeek could not assemble a distinct, supported draft. Choose fewer questions or add more covered class materials.");
+        throw new Error("DeepSeek could not assemble a distinct, supported draft. Choose fewer questions or add more published class materials.");
       progress = generationEvent(progress, "reviewing_uniqueness", { saved: questions.length });
       await checkpoint(progress);
       const review = assessmentDraftReview(questions, history, payload.concept_interview, progress.reviewedCount);
@@ -621,7 +621,7 @@ async function generateTestDirect(db, env, job, payload, singleStep) {
       batchSize, history);
     await checkpoint(progress);
     if (!weekly && progress.questions.length < totalCount && generationExhausted(progress, totalCount, batchSize)) {
-      throw new Error("DeepSeek could not provide enough distinct questions supported by the class materials. Choose a lower count or add more covered notes or slides.");
+      throw new Error("DeepSeek could not provide enough distinct questions supported by the class materials. Choose a lower count or add more published notes or slides.");
     }
   } while (!singleStep);
 

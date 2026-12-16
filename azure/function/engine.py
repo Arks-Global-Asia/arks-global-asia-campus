@@ -59,7 +59,7 @@ def source_text(portal, job):
         if not c:
             raise ScanError('An approved source is no longer available.')
         if interview and c.get('kind') not in ('notes', 'slides'):
-            raise ScanError('Written interviews require covered class notes or slides.')
+            raise ScanError('Assessments require published class notes or slides.')
         body = c.get('body') or ''
         if c.get('file_id'):
             data = job_file(portal, job, c['file_id'])
@@ -76,7 +76,7 @@ def source_text(portal, job):
             parts.append(f"### {c['title']} (Topic: {c.get('topic', 'General')})\n{body}")
     text = '\n\n'.join(parts)
     if not parts:
-        raise ScanError('Add readable class notes or slides for the covered topics before generating questions.')
+        raise ScanError('Add readable class notes or slides for this batch before generating questions.')
     if len(text) > 160000:
         text = text[:160000]
     return text
@@ -271,7 +271,7 @@ def generate(portal, job):
         progress = checkpoint('batch_checked', candidates=candidates)
         questions = progress['questions']
         if not weekly and progress['exhausted'] and len(questions) < p['count']:
-            raise ScanError('DeepSeek could not provide enough distinct questions supported by the class materials. Choose a lower count or add more covered notes or slides.')
+            raise ScanError('DeepSeek could not provide enough distinct questions supported by the class materials. Choose a lower count or add more published notes or slides.')
     checkpoint('finishing_draft')
     return {'questions': questions}
 

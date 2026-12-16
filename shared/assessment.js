@@ -83,7 +83,10 @@ export function validQuestion(q) {
 export function normalizeQuestions(qs) {
   const weights = qs.map((q) => (Number(q.marks) > 0 ? Number(q.marks) : 1)),
     sum = weights.reduce((a, b) => a + b, 0),
-    units = weights.map((w) => Math.floor((w / sum) * 10000));
+    // Do not redistribute hundredths when a published test is normalized again at start.
+    cents = weights.map(w => Math.round(w * 100)),
+    units = cents.reduce((a, b) => a + b, 0) === 10000 && weights.every((w, i) => w === cents[i] / 100)
+      ? cents : weights.map((w) => Math.floor((w / sum) * 10000));
   for (let n = 10000 - units.reduce((a, b) => a + b, 0), i = 0; n > 0; n--, i++)
     units[i % units.length]++;
   return qs.map((q, i) => ({

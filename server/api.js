@@ -35,6 +35,7 @@ import {
 import { authRoutes, sessionUser } from "./auth.js";
 import {
   featureRoutes,
+  savedAssessment,
   queueJob,
   wakeEngine,
   sanitizeSummary,
@@ -1102,6 +1103,22 @@ function existingPaymentResponse(record, enrollmentId, amount, paidAt) {
   }, 409);
 }
 
+async function announceTest(db, env, test) {
+  await emitCampusNotification(db, env, {
+    audience: "student",
+    batchId: test.batch_id,
+    courseId: test.course_id,
+    kind: "test_published",
+    title: `New assessment published: ${test.title}`,
+    body: `${test.duration} min · 100 pts · Available in Assessments.`,
+    linkTab: "tests",
+    entityId: test.id,
+    pushTarget: test.batch_id
+      ? { batchId: test.batch_id }
+      : { courseId: test.course_id },
+  });
+}
+
 async function adminApi(req, db, u, p, env) {
   if (p === "/api/admin/data" && req.method === "GET") {
     await purgeTestSandboxBatchIfRealBatchExists(db);
@@ -1237,6 +1254,13 @@ async function adminApi(req, db, u, p, env) {
     });
     return json({ id: projectId, published });
   }
+  if (action === "preview-saved-test")
+    return json(await savedAssessment(db, u, d, false));
+  if (action === "publish-saved-test") {
+    const test = await savedAssessment(db, u, d, true);
+    await announceTest(db, env, test);
+    return json({ ok: true, id: test.id });
+  }
   if (action === "publish-test") {
     const test = await one(
       db,
@@ -1261,21 +1285,7 @@ async function adminApi(req, db, u, p, env) {
       nextPublished ? "publish:tests" : "unpublish:tests",
       test.id,
     );
-    if (nextPublished === 1) {
-      await emitCampusNotification(db, env, {
-        audience: "student",
-        batchId: test.batch_id,
-        courseId: test.course_id,
-        kind: "test_published",
-        title: `New assessment published: ${test.title}`,
-        body: `${test.duration} min · 100 pts · Available in Assessments.`,
-        linkTab: "tests",
-        entityId: test.id,
-        pushTarget: test.batch_id
-          ? { batchId: test.batch_id }
-          : { courseId: test.course_id },
-      });
-    }
+    if (nextPublished === 1) await announceTest(db, env, test);
     return json({ ok: true, id: test.id, published: nextPublished });
   }
   if (action === "unpublish-content") {

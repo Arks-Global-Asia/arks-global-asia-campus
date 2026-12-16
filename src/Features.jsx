@@ -2,7 +2,7 @@ import { eligibleDates, materialDate, timestamp } from "../shared/class-time.js"
 import { campusUrl } from "./session.js";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { readApiResponse } from "./api-response.js";
-import { QUESTION_TYPES } from "../shared/assessment.js";
+import { QUESTION_TYPES, answerText, written } from "../shared/assessment.js";
 import { MIXED_TYPES, INTERVIEW_SOURCE_KINDS } from "../shared/interview.js";
 import { detectResourceFormat } from "../shared/formats.js";
 import React, { useEffect, useRef, useState } from "react";
@@ -19,6 +19,69 @@ export async function request(path, body) {
       : {},
   );
   return readApiResponse(r);
+}
+
+function SavedSetReview({ job, refresh }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function review() {
+    setBusy(true);
+    setError("");
+    try {
+      setPreview(await request("admin/preview-saved-test", { id: job.id }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function publish() {
+    if (!window.confirm(`Publish “${preview.title}” to ${preview.batch} with ${preview.questions.length} questions for 100 marks? Students will be notified.`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await request("admin/publish-saved-test", { id: job.id, fingerprint: preview.fingerprint });
+      setPreview(null);
+      refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div>
+      {!preview ? (
+        <button type="button" className="button" disabled={busy} onClick={review}>
+          Review &amp; publish {job.generated_count} saved · 100 marks
+        </button>
+      ) : (
+        <section className="builder-item" style={{ overflowWrap: "anywhere" }}>
+          <h4>{preview.batch} · {preview.questions.length} questions · 100 marks · {preview.duration} min</h4>
+          <p>Marks are scaled to 100 using the saved question weights. Check the answers, sources and repeated questions before publishing. This skips further AI review and may omit requested formats.</p>
+          {preview.locked && <p>Students can start this test once batch coverage reaches its topic.</p>}
+          <ol style={{ maxHeight: "45vh", overflowY: "auto", paddingLeft: "1.6rem" }}>
+            {preview.questions.map((q, index) => (
+              <li key={index}>
+                <strong>{q.prompt}</strong>
+                <p>{QUESTION_TYPES[q.type]} · {q.marks.toFixed(2)} marks</p>
+                {Array.isArray(q.options) && q.options.length > 0 && <p>{q.options.join(" · ")}</p>}
+                <p>Answer — {written(q) ? q.answer : answerText(q, q.answer, true)}</p>
+                {typeof q.rubric === "string" && <p>{q.rubric}</p>}
+                {q.source_quote && <blockquote>{q.source_quote}</blockquote>}
+              </li>
+            ))}
+          </ol>
+          <div className="row gap wrap">
+            <button type="button" className="button" disabled={busy} onClick={publish}>Publish {preview.questions.length} questions</button>
+            <button type="button" className="button secondary" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
+          </div>
+        </section>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
 }
 
 export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
@@ -92,6 +155,7 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
   function eventLabel(event) {
     switch (event.stage) {
       case "retry_queued": return "Retry requested. Any saved questions will be reused.";
+      case "staff_published": return `Staff published ${event.saved} saved questions for 100 marks.`;
       case "review_saved": return `Question target set to ${event.saved}. The saved questions will go through review.`;
       case "reading_sources": return "Reading approved class materials.";
       case "requesting_questions": return event.filling
@@ -140,16 +204,17 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
             <p aria-live="polite">
               {working === job.id || job.status === "running"
                 ? "Generating with DeepSeek…"
-                : { pending: "Queued", failed: "Generation failed", complete: "Draft generated" }[job.status] || job.status}
+                : { pending: "Queued", failed: "Generation failed", complete: job.published_saved ? "Published saved questions · 100 marks" : "Draft generated" }[job.status] || job.status}
               {job.question_count > 0 && ` · ${job.generated_count} of ${job.question_count} questions saved`}
               {job.original_question_count > 0 && ` · Originally requested ${job.original_question_count}`}
             </p>
             {job.error && <p>{job.error}</p>}
+            {job.can_publish_saved && <SavedSetReview job={job} refresh={refreshStatus} />}
           </div>
           <div className="row gap wrap">
             {job.can_review_saved && (
               <button type="button" className="button secondary" disabled={Boolean(retrying)} onClick={() => retry(job.id, true)}>
-                Review {job.generated_count} saved questions
+                Run AI review on {job.generated_count} saved questions
               </button>
             )}
             {job.can_retry && (

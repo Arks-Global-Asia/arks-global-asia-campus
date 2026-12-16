@@ -155,6 +155,16 @@ test("student and administrator DOM workflows render and assessment interaction 
       new Date().toISOString(),
       JSON.stringify({ questions: [{ prompt: "Question one" }], events: [{ stage: "batch_checked", at: new Date().toISOString(), accepted: 1, duplicates: 1, invalid: 0, saved: 1 }] }),
     ).run();
+    await env.DB.prepare(
+      "INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created,status,result) VALUES ('partial-test','generate_test','sandbox','partial-test',?,?,'failed',?)",
+    ).bind(
+      JSON.stringify({ title: "Short Git test", count: 20, kind: "daily", course_id: "devops", duration: 30,
+        source_ids: ["notes-git"], topic_order: 17, concept_interview: true, question_types: ["mcq", "ordering"] }),
+      new Date().toISOString(),
+      JSON.stringify({ questions: Array.from({ length: 18 }, (_, i) => ({
+        type: "mcq", prompt: `Git example ${i + 1}?`, options: ["git status", "git log"], answer: 0,
+      })) }),
+    ).run();
     await settle(() => button("Assessments & Labs").click());
     const details = [...document.querySelectorAll("details")].find((entry) =>
       entry.querySelector("summary")?.textContent === "Weekly assessment progress fixture",
@@ -165,6 +175,16 @@ test("student and administrator DOM workflows render and assessment interaction 
     assert.equal(details.open, true);
     assert.match(details.textContent, /1 saved, 1 duplicates skipped/);
     assert.match(details.querySelector("time").textContent, /IST/);
+    await settle(() => button("Review & publish 18 saved · 100 marks").click());
+    assert.match(document.body.textContent, /Git example 18/);
+    assert.match(document.body.textContent, /5.56 marks/);
+    window.confirm = () => false;
+    await settle(() => button("Publish 18 questions").click());
+    const savedTest = () => env.DB.prepare("SELECT published FROM tests WHERE id='partial-test'").first();
+    assert.ok(!await savedTest());
+    window.confirm = () => true;
+    await settle(() => button("Publish 18 questions").click());
+    assert.equal((await savedTest()).published, 1);
     await settle(() => button("AI Studio & 9 AM Schedule").click());
     await settle(() => button("Run 9 AM Daily Test").click());
     assert.match(document.body.textContent, /Latest eligible class/);

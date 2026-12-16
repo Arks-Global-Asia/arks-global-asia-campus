@@ -1137,3 +1137,48 @@ test("existing Day16 and Day17 publications catch up coverage once without repub
   const { id } = await published.json();
   assert.equal((await DB.prepare("SELECT topic_order FROM content WHERE id=?").bind(id).first()).topic_order, 18);
 });
+
+test("staff can preview and publish 18 of 20 saved questions for 100 marks without another AI call", async () => {
+  const { call, DB } = await fixture();
+  const id = "partial-daily";
+  const questions = Array.from({ length: 18 }, (_, i) => ({
+    type: "mcq", prompt: `Which Git command applies in example ${i}?`,
+    options: ["git status", "git log"], answer: 0, marks: 1,
+    source_quote: "Git status reports changes in the working tree.",
+  }));
+  const payload = {
+    kind: "daily", course_id: "devops", title: "Daily Git", duration: 30, count: 20,
+    topic_order: 2, source_ids: ["notes-git"], question_types: ["mcq", "ordering"], concept_interview: true,
+  };
+  await DB.prepare(`INSERT INTO engine_jobs(id,kind,batch_id,entity_id,payload,created,status,result)
+    VALUES (?,'generate_test','sandbox',?,?,?,'failed',?)`)
+    .bind(id, id, JSON.stringify(payload), new Date().toISOString(), JSON.stringify({ questions })).run();
+  const preview = role => call(role, "admin/preview-saved-test", { id });
+  const publish = (role, fingerprint) => call(role, "admin/publish-saved-test", { id, fingerprint });
+  const status = async () => (await (await call("trainer", "admin/assessment-generation?batch=sandbox")).json()).jobs.find(j => j.id === id);
+  assert.equal((await status()).can_publish_saved, true);
+  assert.equal((await preview("learner")).status, 403);
+  assert.equal((await preview("other")).status, 403);
+  const review = await (await preview("trainer")).json();
+  assert.equal(review.questions?.length, 18, review.error);
+  assert.equal(review.questions.reduce((sum, q) => sum + Math.round(q.marks * 100), 0), 10000);
+  assert.equal((await publish("other", review.fingerprint)).status, 403);
+  assert.equal((await publish("trainer", "stale")).status, 409);
+  await DB.prepare("UPDATE content SET published=0 WHERE id='notes-git'").run();
+  assert.equal((await publish("trainer", review.fingerprint)).status, 409);
+  await DB.prepare("UPDATE content SET published=1 WHERE id='notes-git'").run();
+  assert.equal((await publish("trainer", review.fingerprint)).status, 200);
+  assert.equal((await publish("trainer", review.fingerprint)).status, 409);
+  const done = await status();
+  assert.equal(done.status, "complete");
+  assert.equal(done.original_question_count, 20);
+  assert.equal(done.question_count, 18);
+  assert.equal(done.can_publish_saved, false);
+  const student = await (await call("learner", "tests/start", { test_id: id, batch_id: "sandbox", session: "partial-exam" })).json();
+  assert.deepEqual(student.questions.map(q => q.marks), review.questions.map(q => q.marks));
+  assert.ok(student.questions.every(q => !("answer" in q)));
+  const result = await (await call("learner", "tests/submit", {
+    attempt_id: student.id, session: "partial-exam", answers: questions.map(q => q.answer),
+  })).json();
+  assert.equal(result.score, 100);
+});

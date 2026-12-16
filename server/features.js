@@ -295,6 +295,64 @@ function canReviewSavedQuestions(job, payload, progress) {
     (payload.question_types || []).every((type) => saved.some((question) => question.type === type));
 }
 
+function hasSavedSet(job, payload, progress) {
+  const questions = progress.questions;
+  return job.status === "failed" && payload.concept_interview &&
+    Array.isArray(questions) && questions.length > 0 && questions.length <= payload.count &&
+    questions.every(validQuestion) &&
+    new Set(questions.map(q => questionPromptKey(q.prompt))).size === questions.length;
+}
+
+// Only the server's saved checkpoint can be published. A preview fingerprint
+// prevents a stale tab from publishing a different set after a retry.
+export async function savedAssessment(db, u, input, publish) {
+  const job = await one(db, "SELECT * FROM engine_jobs WHERE id=? AND kind='generate_test'", input.id);
+  if (!job?.batch_id) fail(404, "Generation job not found.");
+  const batch = await member(db, u, job.batch_id);
+  const payload = JSON.parse(job.payload);
+  const progress = JSON.parse(job.result || "{}");
+  if (!hasSavedSet(job, payload, progress) || batch.course_id !== payload.course_id)
+    fail(409, "No valid saved set is available. Refresh the generation jobs.");
+  if (await scheduledAssessmentBlock(db, job.entity_id))
+    fail(409, "This assessment already exists or was previously published.");
+  for (const id of payload.source_ids) {
+    const source = await one(db, `SELECT kind FROM content WHERE id=? AND published=1
+      AND course_id=? AND (batch_id=? OR batch_id IS NULL) AND topic_order<=?`,
+      id, batch.course_id, batch.id, payload.topic_order);
+    if (!source || !INTERVIEW_SOURCE_KINDS.includes(source.kind))
+      fail(409, "A source is no longer approved for this assessment.");
+  }
+  const questions = normalizeQuestions(progress.questions);
+  const fingerprint = await hash(JSON.stringify([job.id, job.payload, job.result]));
+  if (!publish) return { questions, fingerprint, title: payload.title, batch: batch.name,
+    duration: payload.duration, locked: payload.topic_order > batch.covered };
+  if (input.fingerprint !== fingerprint) fail(409, "Review the current questions before publishing.");
+  const published = now();
+  const auditId = uid();
+  const result = JSON.stringify(generationEvent({ questions, events: progress.events, publicationId: auditId },
+    "staff_published", { saved: questions.length }));
+  const finalPayload = JSON.stringify({ ...payload, original_question_count: payload.original_question_count ?? payload.count,
+    count: questions.length, question_types: [...new Set(questions.map(q => q.type))] });
+  // Claim this exact failed revision and create the test and audit entry atomically.
+  await db.batch([
+    db.prepare(`UPDATE engine_jobs SET status='complete',payload=?,result=?,finished=?,lease=NULL,error=NULL
+      WHERE id=? AND status='failed' AND payload=? AND result=?
+      AND NOT EXISTS (SELECT 1 FROM engine_jobs other WHERE other.kind='generate_test' AND other.entity_id=?
+        AND other.id<>? AND other.status IN ('pending','running'))`)
+      .bind(finalPayload, result, published, job.id, job.payload, job.result, job.entity_id, job.id),
+    db.prepare(`INSERT INTO tests(id,course_id,title,kind,topic_order,duration,questions,published,batch_id,source_ids,ai_generated)
+      SELECT entity_id,?,?,?,?,?,?,1,batch_id,?,1 FROM engine_jobs WHERE id=? AND result=?`)
+      .bind(payload.course_id, payload.title, payload.kind, payload.topic_order, payload.duration,
+        JSON.stringify(questions), JSON.stringify(payload.source_ids), job.id, result),
+    db.prepare(`INSERT INTO audit(id,actor,action,entity,created)
+      SELECT ?,?,'publish:tests',entity_id,? FROM engine_jobs WHERE id=? AND result=?`)
+      .bind(auditId, u.id, published, job.id, result),
+  ]);
+  if (!await one(db, "SELECT id FROM audit WHERE id=?", auditId))
+    fail(409, "This job changed. Refresh the generation jobs.");
+  return { id: job.entity_id, batch_id: batch.id, course_id: batch.course_id, title: payload.title, duration: payload.duration };
+}
+
 async function scheduledAssessmentBlock(db, testId) {
   const test = await one(db, "SELECT published FROM tests WHERE id=?", testId);
   if (Number(test?.published) === 1) return "already_published";
@@ -979,6 +1037,8 @@ export async function featureRoutes(req, env, u) {
         source_count: request.source_ids?.length || 0,
         events: progress.events || [],
         generated_count: progress.questions?.length || 0, can_advance: Boolean(canAdvance),
+        published_saved: Boolean(progress.publicationId),
+        can_publish_saved: Boolean(hasSavedSet(job, request, progress)),
         can_review_saved: Boolean(canReviewSavedQuestions({ kind: "generate_test", status: job.status }, request, progress)),
         can_retry: job.status === "failed" || (job.status === "pending" && !canAdvance) || (expired && !canAdvance),
         error: job.error || (expired && !canAdvance ? "The generation job stopped reporting progress. Use Retry to resume." : directUnavailable ? "DeepSeek is no longer configured on the portal server." : null),

@@ -581,7 +581,7 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
     .bind(runDaily.results[0].job_id)
     .first();
   const dailyPayload = JSON.parse(dailyJob.payload);
-  assert.deepEqual(dailyPayload.question_types, ["mcq", "multi_select", "true_false", "fill_blank", "matching", "ordering"]);
+  assert.deepEqual(dailyPayload.question_types, ["mcq", "multi_select", "true_false", "fill_blank", "matching", "ordering", "scenario", "short_answer"]);
   assert.equal(dailyPayload.auto_publish, false);
 
   // 4. Sunday 9:00 AM IST never runs a daily test even if mode='daily' is requested on Sunday
@@ -690,4 +690,31 @@ test("automated 9:00 AM IST daily test (20+ Qs Mon-Sat) and Sunday weekly test (
   ).json();
   assert.equal(disabledAuto.results[0].status, "skipped");
   assert.equal(disabledAuto.results[0].reason, "auto_schedule_disabled");
+});
+
+test("12:10 AM IST publication starts a new calendar day and is suggested for daily and weekly selection", async () => {
+  const { env, call } = await fixture();
+  const { classDay, eligibleDates, timestamp } = await import("../shared/class-time.js");
+  const release = "2026-11-22T18:40:00.000Z";
+  assert.equal(classDay(release), "2026-11-23");
+  assert.match(timestamp(release), /23 Nov 2026.*12:10 am IST/i);
+  assert.equal(classDay("2026-11-22T18:29:59.999Z"), "2026-11-22");
+  assert.equal(classDay("2026-11-22T18:30:00.000Z"), "2026-11-23");
+  await env.DB.prepare("UPDATE content SET created='2026-11-01T12:00:00.000Z'").run();
+  await env.DB.prepare("INSERT INTO audit(id,actor,action,entity,created) VALUES ('release','admin','publish:content','notes-git',?)").bind(release).run();
+  const admin = await (await call("admin/data")).json();
+  assert.equal(admin.content.find(c => c.id === "notes-git").published_at, release);
+  assert.deepEqual(eligibleDates([
+    { class_date: "2026-11-20", published_at: release },
+    admin.content.find(c => c.id === "notes-git"),
+  ]), ["2026-11-23", "2026-11-20"]);
+  for (const selection of [
+    { mode: "daily", class_date: "2026-11-23", force_daily_on_sunday: true },
+    { mode: "weekly", week_start: "2026-11-23", week_end: "2026-11-28" },
+  ]) {
+    const result = await (await call("admin/trigger-scheduled-tests", { batch_id: "sandbox", ...selection })).json();
+    assert.equal(result.results[0].status, "queued");
+    const job = await env.DB.prepare("SELECT payload FROM engine_jobs WHERE id=?").bind(result.results[0].job_id).first();
+    assert.deepEqual(JSON.parse(job.payload).source_ids, ["notes-git"]);
+  }
 });

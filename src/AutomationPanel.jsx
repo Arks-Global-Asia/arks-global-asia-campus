@@ -1,3 +1,4 @@
+import { timestamp } from "../shared/class-time.js";
 import { campusUrl } from "./session.js";
 import React, { useEffect, useState } from "react";
 import { detectResourceFormat } from "../shared/formats.js";
@@ -49,16 +50,7 @@ async function adminRequest(path, body) {
   return d;
 }
 
-const when = (s) =>
-  s
-    ? new Date(s).toLocaleString("en-IN", {
-        timeZone: "Asia/Kolkata",
-        day: "numeric",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      }) + " IST"
-    : "Not yet";
+const when = (value) => timestamp(value) || "Not yet";
 
 const label = {
   notes: "Notes",
@@ -566,7 +558,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                 {scopedRuns.map((r) => (
                   <tr key={r.id}>
                     <td>{r.batch_name}</td>
-                    <td>{when(r.started)}</td>
+                    <td>{when(r.started)}{r.finished && <div><small>Finished {when(r.finished)}</small></div>}</td>
                     <td>
                       <Badge value={r.status} />
                     </td>
@@ -782,7 +774,8 @@ export default function AutomationPanel({ batches, onPublished }) {
                   <div className="import-meta">
                     <span>
                       {i.file_id ? "Attachment copied to portal" : "Drive link"}{" "}
-                      · {when(i.created)}
+                      · Imported {when(i.created)}
+                      {i.reviewed_at && <> · {i.status === "published" ? "Published" : "Reviewed"} {when(i.reviewed_at)}</>}
                     </span>
                     {i.file_id && (
                       <a
@@ -832,7 +825,7 @@ export default function AutomationPanel({ batches, onPublished }) {
                     </button>
                   ) : (
                     <p className="help-note">
-                      {i.review_note || `Reviewed ${when(i.reviewed_at)}`}
+                      {i.review_note}
                     </p>
                   )}
                 </section>

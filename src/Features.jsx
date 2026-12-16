@@ -1,8 +1,9 @@
+import { eligibleDates, materialDate, timestamp } from "../shared/class-time.js";
 import { campusUrl } from "./session.js";
 import CampusPolicies from "./CampusPolicies.jsx";
 import { readApiResponse } from "./api-response.js";
 import { QUESTION_TYPES } from "../shared/assessment.js";
-import { DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES } from "../shared/interview.js";
+import { MIXED_TYPES, INTERVIEW_SOURCE_KINDS } from "../shared/interview.js";
 import { detectResourceFormat } from "../shared/formats.js";
 import React, { useEffect, useRef, useState } from "react";
 
@@ -97,7 +98,7 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
         ? `DeepSeek is trying up to ${event.requested} alternatives for ${event.filling === 1 ? "the final slot" : `${event.filling} remaining slots`}.`
         : `DeepSeek is generating up to ${event.requested} ${event.requested === 1 ? "question" : "questions"}.`;
       case "batch_checked": return `${event.accepted} saved, ${event.duplicates} duplicates skipped, ${event.invalid} invalid or unneeded. ${event.saved} saved in total.`;
-      case "reviewing_uniqueness": return "DeepSeek is reviewing the draft for repeated questions and checking the lesson evidence for written interviews.";
+      case "reviewing_uniqueness": return "DeepSeek is reviewing the draft for repeated questions and checking lesson evidence.";
       case "uniqueness_checked": return event.duplicates || event.unsupported
         ? `DeepSeek flagged ${event.duplicates || 0} repeated and ${event.unsupported || 0} unsupported questions. Generating replacements.`
         : "DeepSeek completed the draft review.";
@@ -122,12 +123,12 @@ export function AssessmentGenerationStatus({ batchId, onDraftReady }) {
           <div className="grow">
             <details>
               <summary><b>{job.title || "Assessment draft"}</b></summary>
-              <p>{job.source_count} approved source materials · Requested {new Date(job.created).toLocaleString()}</p>
+              <p>{job.source_count} approved source materials · Requested {timestamp(job.created)}{job.started && <> · Started {timestamp(job.started)}</>}{job.finished && <> · Finished {timestamp(job.finished)}</>}</p>
               {job.events?.length ? (
                 <ol aria-label="Generation activity">
                   {[...job.events].reverse().map((event, i) => (
                     <li key={`${event.at}-${job.events.length - i}`}>
-                      <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
+                      <time dateTime={event.at}>{timestamp(event.at)}</time>
                       {" · "}{eventLabel(event)}
                     </li>
                   ))}
@@ -1104,9 +1105,10 @@ function SopJob({ job, save, pending }) {
     <div className="panel">
       <div className="row between wrap gap">
         <b>SOP extraction · {job.status}</b>
+        {job.created && <small>Requested {timestamp(job.created)}</small>}
         {job.finished && (
           <small className="muted">
-            {new Date(job.finished).toLocaleString()}
+            Finished {timestamp(job.finished)}
           </small>
         )}
       </div>
@@ -1352,16 +1354,8 @@ function istScheduleDefaults() {
   };
 }
 
-function toIstDateKey(isoStr) {
-  if (!isoStr) return "";
-  const ms = Date.parse(isoStr);
-  if (isNaN(ms)) return "";
-  const d = new Date(ms + 330 * 60 * 1000);
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
-}
-
-function materialDate(resource) {
-  return resource.class_date || toIstDateKey(resource.created);
+function SourceTime({ resource }) {
+  return <small>Class {materialDate(resource)} · {resource.published_at ? "Published" : "Created"} {timestamp(resource.published_at || resource.created)}</small>;
 }
 
 function ScheduledSources({ candidates, covered }) {
@@ -1375,14 +1369,14 @@ function ScheduledSources({ candidates, covered }) {
         {eligible.length > 0 && (
           <details>
             <summary>View notes and slides</summary>
-            <ul>{eligible.map((c) => <li key={c.id}>Day {c.topic_order} · {c.title}</li>)}</ul>
+            <ul>{eligible.map((c) => <li key={c.id}>Day {c.topic_order} · {c.title}<br /><SourceTime resource={c} /></li>)}</ul>
           </details>
         )}
         {excludedDays.length > 0 && (
           <p>Batch coverage ends at Day {covered}. Update Topics covered in class in Curriculum &amp; Batches for taught material from {excludedDays.map((day) => `Day ${day}`).join(", ")}.</p>
         )}
         {!candidates.length && (
-          <p>No published notes or slides are tagged for this selection. Check the class date in Classroom &amp; Content → Drive Sync &amp; Inbox.</p>
+          <p>No notes or slides with text or a file match these dates. Check the class date in Drive Sync &amp; Inbox. Recordings and links alone cannot supply questions.</p>
         )}
       </div>
     </div>
@@ -1400,7 +1394,7 @@ function Studio({
   const defaults = istScheduleDefaults();
   const [jobError, setJobError] = useState("");
   const [scheduleModal, setScheduleModal] = useState(null);
-  const [dailyClassDate, setDailyClassDate] = useState(defaults.yesterday);
+  const [selectedDate, setDailyClassDate] = useState(null);
   const [dailyQuestionCount, setDailyQuestionCount] = useState("");
   const [weekStart, setWeekStart] = useState(defaults.weekStart);
   const [weekEnd, setWeekEnd] = useState(defaults.weekEnd);
@@ -1417,11 +1411,10 @@ function Studio({
       (String(c.body || "").trim() || c.file_id),
   );
   const materials = sourceCandidates.filter((c) => c.topic_order <= batch.covered);
-  const availableClassDates = [
-    ...new Set(materials.map(materialDate).filter(Boolean)),
-  ]
-    .sort((a, b) => b.localeCompare(a))
-    .slice(0, 8);
+  const dates = eligibleDates(materials);
+  const latest = dates[0];
+  const availableClassDates = dates.slice(0, 8);
+  const dailyClassDate = selectedDate ?? (dates.includes(defaults.yesterday) ? defaults.yesterday : latest || defaults.yesterday);
   const dailyMatchingMaterials = sourceCandidates.filter((c) =>
     materialDate(c) === dailyClassDate,
   );
@@ -1448,6 +1441,8 @@ function Studio({
               <b>Sunday 9:00 AM IST:</b> Generates a 25–50+ question{" "}
               <b>Draft</b> Weekly Assessment covering Monday–Saturday topics (or
               any custom date range below).
+              <br />
+              Class dates take priority. Drive imports can use the file date. Otherwise, the publication date in IST applies, so 12:10 AM belongs to the new day.
             </p>
           </div>
           <div className="row gap wrap">
@@ -1526,7 +1521,7 @@ function Studio({
                         style={{ cursor: "pointer", padding: "6px 10px" }}
                         onClick={() => setDailyClassDate(dKey)}
                       >
-                        {dKey}
+                        {dKey} · {materials.filter(c => materialDate(c) === dKey).length}
                       </button>
                     ))
                   ) : (
@@ -1537,6 +1532,17 @@ function Studio({
                 </div>
               </div>
             </div>
+            {latest && (
+              <div className="row gap wrap">
+                <small>Latest eligible class · {latest}{latest === defaults.today ? " (today)" : ""}</small>
+                {dailyClassDate !== latest && (
+                  <button type="button" className="text-btn" onClick={() => setDailyClassDate(latest)}>Use latest date</button>
+                )}
+                {selectedDate === null && !dates.includes(defaults.yesterday) && (
+                  <small>No eligible material yesterday. Showing the latest class.</small>
+                )}
+              </div>
+            )}
             <ScheduledSources candidates={dailyMatchingMaterials} covered={batch.covered} />
             <div className="row gap wrap">
               <button
@@ -1673,9 +1679,7 @@ function Studio({
       >
         <h3>Generate an assessment from covered topics</h3>
         <p>
-          DeepSeek uses published notes and slides. Daily tests use a mix of
-          formats to practise interview concepts. Weekly and monthly assessments
-          use written questions.
+          DeepSeek uses published notes and slides. Daily, weekly and monthly tests mix objective questions, practical scenarios and written answers by default.
         </p>
         {!features.engine_ready && (
           <p className="info-strip">
@@ -1726,16 +1730,16 @@ function Studio({
             Diagnostic Coach
           </b>
         </p>
-        <fieldset key={kind === "daily" ? "daily" : "written"}>
+        <fieldset key={kind}>
           <legend>Question types</legend>
           <div className="question-type-picker">
-            {(kind === "daily" ? [...DAILY_CONCEPT_QUESTION_TYPES, ...INTERVIEW_QUESTION_TYPES] : INTERVIEW_QUESTION_TYPES).map((type) => (
+            {MIXED_TYPES.map((type) => (
               <label className="row gap" key={type}>
                 <input
                   type="checkbox"
                   name="question_type"
                   value={type}
-                  defaultChecked={kind !== "daily" || DAILY_CONCEPT_QUESTION_TYPES.includes(type)}
+                  defaultChecked
                 />
                 {QUESTION_TYPES[type]}
               </label>
@@ -1785,7 +1789,7 @@ function Studio({
                   Topic {c.topic_order}: {c.title}{" "}
                   <small>
                     ({c.kind} · {fmt.label})
-                  </small>
+                  </small><br /><SourceTime resource={c} />
                 </span>
               </label>
             );

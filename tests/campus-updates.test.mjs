@@ -308,7 +308,7 @@ test("managed Azure weekly drafts resume after a failed step and regenerate afte
       decisions: input.draft.map((_, index) => ({ index, duplicate_of: null, supported: true })),
     }) } }] });
     assert.match(request.messages[0].content, /written|writing/i);
-    assert.deepEqual([...new Set(input.requested_types)].sort(), ["scenario", "short_answer"]);
+    assert.ok(input.requested_types.length > 0);
     return Response.json({ choices: [{ message: { content: JSON.stringify({
       questions: [{
         type: input.requested_types[0], prompt: "What is specific to the untaught product?",
@@ -370,6 +370,8 @@ test("managed Azure weekly drafts resume after a failed step and regenerate afte
     const draft = admin.tests.find((item) => item.id === outcome.test_id);
     assert.equal(draft.published, 0);
     assert.equal(JSON.parse(draft.questions).length, outcome.count);
+    assert.deepEqual(new Set(JSON.parse(draft.questions).map(q => q.type)),
+      new Set(["mcq", "multi_select", "true_false", "fill_blank", "matching", "ordering", "scenario", "short_answer"]));
     assert.ok(admin.notifications.some((notice) => notice.kind === "draft_test_ready" && notice.entity_id === draft.id));
 
     assert.equal((await call("trainer", "admin/delete", { entity: "tests", id: draft.id })).status, 200);

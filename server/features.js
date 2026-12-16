@@ -1,3 +1,5 @@
+import { materialTimes, releasedAt } from "./material-time.js";
+import { classWindow, timestamp } from "../shared/class-time.js";
 import { notifyCampus } from "./push.js";
 import { announcePublishedResources, emitCampusNotification } from "./notifications.js";
 import { sanitizeStudentFolderName } from "../shared/formats.js";
@@ -48,7 +50,7 @@ import {
 import { setAdminPassword } from "./auth.js";
 import { saveSource } from "./automation.js";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { DAILY_CONCEPT_INSTRUCTIONS, DAILY_CONCEPT_QUESTION_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_QUESTION_TYPES, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WEEKLY_FINAL_QUESTION_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
+import { DAILY_CONCEPT_INSTRUCTIONS, MIXED_TYPES, INTERVIEW_SOURCE_KINDS, INTERVIEW_INSTRUCTIONS, WEEKLY_INTERVIEW_INSTRUCTIONS, WEEKLY_REPLACEMENT_INSTRUCTIONS, WEEKLY_FINAL_QUESTION_INSTRUCTIONS, WRITTEN_GRADING_INSTRUCTIONS } from "../shared/interview.js";
 
 const VERIFIED_DOC_FALLBACKS = [
   { match: /k8s|kubernetes|kubectl|pod|deployment|helm/i, url: "https://kubernetes.io/docs/home/", title: "Kubernetes Official Documentation" },
@@ -83,7 +85,7 @@ export function calculateAssessmentSpec(resources = [], kind = "daily") {
   return {
     count,
     duration,
-    question_types: [...(kind === "daily" ? DAILY_CONCEPT_QUESTION_TYPES : INTERVIEW_QUESTION_TYPES)],
+    question_types: [...MIXED_TYPES],
   };
 }
 
@@ -389,13 +391,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         fail(400, "Choose a start and end date no more than one week apart.");
       }
 
-      const rangeStartUtc = new Date(
-        Date.UTC(sy, sm - 1, sd, 0, 0, 0, 0) - 330 * 60 * 1000,
-      ).toISOString();
-      const rangeEndUtc = new Date(
-        Date.UTC(ey, em - 1, ed, 23, 59, 59, 999) - 330 * 60 * 1000,
-      ).toISOString();
-
+      const [rangeStartUtc, rangeEndUtc] = classWindow(weekStart, weekEnd);
       const isCustomRange = spanDays !== 5 || new Date(weekStart + "T00:00:00Z").getUTCDay() !== 1;
       const entityId = isCustomRange
         ? `weekly-${b.id}-${weekStart}-to-${weekEnd}`
@@ -411,7 +407,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
       const weekMaterials = await rows(
         db,
         `SELECT c.* FROM content c
-         LEFT JOIN (SELECT content_id, MAX(NULLIF(class_date, '')) AS class_date FROM import_items WHERE status = 'published' GROUP BY content_id) i ON i.content_id = c.id
+         ${materialTimes}
          WHERE c.course_id = ?
           AND (c.batch_id = ? OR c.batch_id IS NULL)
           AND c.published = 1
@@ -419,7 +415,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
           AND (TRIM(COALESCE(c.body,'')) <> '' OR c.file_id IS NOT NULL)
           AND (
             (i.class_date >= ? AND i.class_date <= ?)
-            OR (COALESCE(i.class_date, '') = '' AND c.created >= ? AND c.created <= ?)
+            OR (COALESCE(i.class_date, '') = '' AND COALESCE(${releasedAt}, c.created) >= ? AND COALESCE(${releasedAt}, c.created) < ?)
           )
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
@@ -491,19 +487,11 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
         continue;
       }
 
-      // Use the selected calendar day in IST for materials without a tagged class date.
-      const [y, m, d] = targetClassDate.split("-").map(Number);
-      const windowStartUtc = new Date(
-        Date.UTC(y, m - 1, d, 0, 0, 0, 0) - 330 * 60 * 1000,
-      ).toISOString();
-      const windowEndUtc = new Date(
-        Date.UTC(y, m - 1, d, 23, 59, 59, 999) - 330 * 60 * 1000,
-      ).toISOString();
-
+      const [windowStartUtc, windowEndUtc] = classWindow(targetClassDate);
       const dayMaterials = await rows(
         db,
         `SELECT c.* FROM content c
-         LEFT JOIN (SELECT content_id, MAX(NULLIF(class_date, '')) AS class_date FROM import_items WHERE status = 'published' GROUP BY content_id) i ON i.content_id = c.id
+         ${materialTimes}
          WHERE c.course_id = ?
            AND (c.batch_id = ? OR c.batch_id IS NULL)
            AND c.published = 1
@@ -511,7 +499,7 @@ export async function scheduleAssessmentsForCampus(db, env, options = {}) {
            AND (TRIM(COALESCE(c.body,'')) <> '' OR c.file_id IS NOT NULL)
            AND (
              i.class_date = ?
-             OR (COALESCE(i.class_date, '') = '' AND c.created >= ? AND c.created <= ?)
+             OR (COALESCE(i.class_date, '') = '' AND COALESCE(${releasedAt}, c.created) >= ? AND COALESCE(${releasedAt}, c.created) < ?)
            )
          ORDER BY c.topic_order ASC, c.created ASC`,
         b.course_id,
@@ -1800,12 +1788,9 @@ export async function featureRoutes(req, env, u) {
         Array.isArray(d.question_types) && d.question_types.length ? d.question_types : spec.question_types.slice(0, count),
       ),
     ];
-    const allowedTypes = d.kind === "daily"
-      ? [...DAILY_CONCEPT_QUESTION_TYPES, ...INTERVIEW_QUESTION_TYPES]
-      : INTERVIEW_QUESTION_TYPES;
     if (
       !types.length ||
-      types.some((t) => !allowedTypes.includes(t)) ||
+      types.some((t) => !MIXED_TYPES.includes(t)) ||
       types.length > count
     )
       fail(
@@ -2550,7 +2535,8 @@ async function resultPdf(a) {
       " pts | Grading: " +
       a.grading_status,
   );
-  text("Submitted: " + a.submitted);
+  if (a.started) text("Started: " + timestamp(a.started));
+  text("Submitted: " + timestamp(a.submitted));
 
   let summary = {};
   try {

@@ -1,3 +1,4 @@
+import { materialTimes, releasedAt } from "./material-time.js";
 import { pushRoutes, notifyCampus } from "./push.js";
 import { announcePublishedResources, campusInbox, emitCampusNotification, listUserNotifications, sendStaffAlert } from "./notifications.js";
 import {
@@ -49,6 +50,7 @@ import { seed } from "./seed.js";
 import { projectAssetKind } from "../shared/classroom.js";
 
 // Expose the file format for link-only imports without exposing their Drive folder paths.
+const testPublication = "(SELECT MAX(a.created) FROM audit a WHERE a.action='publish:tests' AND a.entity=tests.id) AS published_at";
 const importedResourceMime = `CASE WHEN c.kind IN ('recording','project') THEN (
   SELECT CASE
     WHEN c.kind='project' AND LOWER(i.source_path) LIKE '%.zip' THEN 'application/zip'
@@ -400,16 +402,16 @@ async function handle(req, env) {
     const b = await member(db, u, batch);
     const content = await rows(
       db,
-      `SELECT c.*, f.name AS file_name, f.mime AS file_mime,
+      `SELECT c.*, i.class_date, ${releasedAt} AS published_at, f.name AS file_name, f.mime AS file_mime,
         ${importedResourceMime}
-        FROM content c LEFT JOIN files f ON f.id = c.file_id WHERE c.course_id=? AND (c.batch_id IS NULL OR c.batch_id=?) AND c.published=1 ORDER BY c.topic_order, c.created`,
+        FROM content c ${materialTimes} LEFT JOIN files f ON f.id = c.file_id WHERE c.course_id=? AND (c.batch_id IS NULL OR c.batch_id=?) AND c.published=1 ORDER BY c.topic_order, c.created`,
       b.course_id,
       batch,
     );
     const overview = await attemptOverview(db, { userId: u.id, batchId: batch });
     const tests = await rows(
       db,
-      "SELECT id,title,kind,topic_order,duration,ai_generated,batch_id FROM tests WHERE course_id=? AND published=1 AND (batch_id IS NULL OR batch_id=?)",
+      `SELECT id,title,kind,topic_order,duration,ai_generated,batch_id, ${testPublication} FROM tests WHERE course_id=? AND published=1 AND (batch_id IS NULL OR batch_id=?)`,
       b.course_id,
       batch,
     );
@@ -794,6 +796,8 @@ async function handle(req, env) {
     if (a.submitted)
       return json({
         id: a.id,
+        started: a.started,
+        submitted: a.submitted,
         grading_status: a.grading_status,
         feedback: JSON.parse(a.feedback || "[]"),
         summary: JSON.parse(a.summary || "{}"),
@@ -864,6 +868,8 @@ async function handle(req, env) {
     }
     return json({
       id: a.id,
+      started: saved.started,
+      submitted: saved.submitted,
       grading_status: saved.grading_status,
       score: saved.score,
       total: saved.total,
@@ -897,6 +903,8 @@ async function handle(req, env) {
     if (!a.submitted) fail(400, "Test not submitted yet.");
     return json({
       id: a.id,
+      started: a.started,
+      submitted: a.submitted,
       feedback: JSON.parse(a.feedback || "[]"),
       summary: JSON.parse(a.summary || "{}"),
       grading_status: a.grading_status,
@@ -1123,13 +1131,17 @@ async function adminApi(req, db, u, p, env) {
         const overview = await attemptOverview(db);
         data.attempts = overview.attempts;
         data.assessment_schema_ready = overview.ready;
+      } else if (n === "tests") {
+        data.tests = await rows(db, `SELECT tests.*, ${testPublication},
+          (SELECT MAX(j.finished) FROM engine_jobs j WHERE j.entity_id=tests.id AND j.kind='generate_test' AND j.status='complete') AS generated_at,
+          (SELECT MAX(a.created) FROM audit a WHERE a.entity=tests.id AND a.action='save:tests') AS saved_at
+          FROM tests LIMIT 5000`);
       } else if (n === "content") {
         data.content = await rows(
           db,
-          `SELECT c.*, f.name AS file_name, f.mime AS file_mime,
-            (SELECT MAX(NULLIF(i.class_date, '')) FROM import_items i WHERE i.content_id=c.id AND i.status='published') AS class_date,
+          `SELECT c.*, i.class_date, ${releasedAt} AS published_at, f.name AS file_name, f.mime AS file_mime,
             ${importedResourceMime}
-            FROM content c LEFT JOIN files f ON f.id = c.file_id ORDER BY c.created DESC LIMIT 5000`,
+            FROM content c ${materialTimes} LEFT JOIN files f ON f.id = c.file_id ORDER BY c.created DESC LIMIT 5000`,
         );
       } else if (n === "submissions") {
         data.submissions = await rows(
@@ -1670,6 +1682,7 @@ async function adminApi(req, db, u, p, env) {
           : { courseId: fields.course_id },
       });
     } else if (kind === "content" && fields.published && !wasContentPublished) {
+      await log(db, u, "publish:content", key);
       await announcePublishedResources(db, env, {
         batchId: fields.batch_id, courseId: fields.course_id,
         resources: [{ id: key, kind: fields.kind, title: fields.title }],
@@ -2017,6 +2030,7 @@ async function adminApi(req, db, u, p, env) {
       );
     }
     await log(db, u, "complete:session", session.id);
+    if (recordingId) await log(db, u, "publish:content", recordingId);
     if (recordingId) await announcePublishedResources(db, env, {
       batchId: session.batch_id, courseId: session.course_id,
       resources: [{ id: recordingId, kind: "recording", title: `${session.title} — Recording` }],

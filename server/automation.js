@@ -1,6 +1,7 @@
+import { classDay } from "../shared/class-time.js";
 import { announcePublishedResources } from "./notifications.js";
 import { engineRoutes, engineFile, wakeEngine } from "./features.js";
-import { staff, istDateInfo, isBatchAssignedToTrainer, member } from "./common.js";
+import { staff, isBatchAssignedToTrainer, member } from "./common.js";
 import { detectResourceFormat } from "../shared/formats.js";
 import { numberedProject, projectAssetKind } from "../shared/classroom.js";
 
@@ -230,9 +231,9 @@ function extractClassDate(item) {
   if (isoMatch) return isoMatch[1];
   const ts = item.modified_time || item.revision || "";
   if (typeof ts === "string" && /^\d{4}-\d{2}-\d{2}T/.test(ts)) {
-    return istDateInfo(ts).dateKey;
+    return classDay(ts) || classDay(now());
   }
-  return istDateInfo().dateKey;
+  return classDay(now());
 }
 
 export async function saveSource(

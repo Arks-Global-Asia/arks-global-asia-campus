@@ -160,6 +160,12 @@ test("student and administrator DOM workflows render and assessment interaction 
     await settle(() => details.querySelector("summary").click());
     assert.equal(details.open, true);
     assert.match(details.textContent, /1 saved, 1 duplicates skipped/);
+    assert.match(details.querySelector("time").textContent, /IST/);
+    await settle(() => button("AI Studio & 9 AM Schedule").click());
+    await settle(() => button("Run 9 AM Daily Test").click());
+    assert.match(document.body.textContent, /Latest eligible class/);
+    assert.equal(document.querySelectorAll('input[name="question_type"]:checked').length, 8);
+    assert.match(document.querySelector(".material-picker").textContent, /IST/);
     await settle(() => button("Switch to student view").click());
     await settle(() =>
       [...document.querySelectorAll("nav button")]
@@ -181,6 +187,7 @@ test("student and administrator DOM workflows render and assessment interaction 
       );
     }
     assert.match(document.body.textContent, /100 \/ 100 marks/);
+    assert.match(document.body.textContent, /Submitted .*IST/);
     assert.match(document.body.textContent, /KEY STRENGTHS/);
     assert.match(document.body.textContent, /AREAS FOR IMPROVEMENT/);
     assert.match(

@@ -1,3 +1,4 @@
+import { timestamp } from "../shared/class-time.js";
 import { campusUrl, isStandalone } from "./session.js";
 import PushPreferences from "./PushPreferences.jsx";
 import StaffAlertForm from "./StaffAlertForm.jsx";
@@ -181,14 +182,18 @@ async function api(path, body) {
   return readApiResponse(r);
 }
 
-const date = (s) =>
-  s
-    ? new Intl.DateTimeFormat("en", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }).format(new Date(s))
-    : "Not scheduled";
+function date(value) {
+  if (!value) return "Not scheduled";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return timestamp(value);
+  return new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Kolkata", month: "short", day: "numeric", year: "numeric",
+  }).format(new Date(value));
+}
+
+function ResourceTime({ item }) {
+  if (!item.published_at && !item.created) return null;
+  return <small>{item.class_date && <>Class {item.class_date} · </>}{item.published && item.published_at ? "Published " + timestamp(item.published_at) : "Created " + timestamp(item.created)}</small>;
+}
 
 const money = (n, c = "INR") =>
   new Intl.NumberFormat("en-IN", {
@@ -886,6 +891,7 @@ function App() {
               <Badge tone={fmt.tone}>{fmt.label}</Badge>
             </div>
             <h3>{c.title}</h3>
+          <ResourceTime item={c} />
             <p className="card-brief">
               {c.body || "Revisit this class at your own pace."}
             </p>
@@ -946,6 +952,7 @@ function App() {
         <div className="resource-body">
           <small>{c.topic}</small>
           <h3>{c.title}</h3>
+          <ResourceTime item={c} />
           <div className="row between">
             <span>
               {c.kind === "lab"
@@ -974,11 +981,11 @@ function App() {
           <span>
             {s.starts_at
               ? new Date(s.starts_at).toLocaleDateString("en", {
-                  month: "short",
+                  month: "short", timeZone: batch.timezone,
                 })
               : "TBD"}
           </span>
-          <b>{s.starts_at ? new Date(s.starts_at).getDate() : "—"}</b>
+          <b>{s.starts_at ? new Date(s.starts_at).toLocaleDateString("en", { day: "numeric", timeZone: batch.timezone }) : "—"}</b>
         </div>
         <div className="grow">
           <Badge tone={live ? "green" : ""}>
@@ -1067,6 +1074,8 @@ function App() {
                 {t.locked ? <Lock size={17} /> : <ClipboardCheck size={19} />}
               </div>
               <h3>{t.title}</h3>
+              {t.published_at && <small>Published {timestamp(t.published_at)}</small>}
+              {r[0]?.submitted && <div><small>Submitted {timestamp(r[0].submitted)}</small></div>}
               <p>{t.duration} minutes · 100 points · One attempt</p>
               {blocked && <p role="status">Attempt blocked. {attempt.interruption}{attempt.retry_status === "denied" ? " Your retry request was declined." : ""}</p>}
               <div className="test-bottom">
@@ -1946,6 +1955,7 @@ function App() {
               .map((c) => (
                 <section className="panel prose" key={c.id}>
                   <h2>{c.title}</h2>
+                  <ResourceTime item={c} />
                   <p className="prewrap">{c.body}</p>
                   {c.url && (
                     <a href={c.url} target="_blank" rel="noreferrer">
@@ -4071,7 +4081,7 @@ function App() {
                                       }
                                     />
                                   )}{" "}
-                                  <b>{v.title}</b>
+                                  <b>{v.title}</b><br /><ResourceTime item={v} />
                                 </td>
                                 <td>
                                   <div className="row gap wrap">
@@ -4177,6 +4187,9 @@ function App() {
                               <>
                                 <td>
                                   <b>{v.title}</b>
+                                  {v.generated_at && <div><small>Generated {timestamp(v.generated_at)}</small></div>}
+                                  {v.saved_at && <div><small>Saved {timestamp(v.saved_at)}</small></div>}
+                                  {v.published_at && <div><small>Last published {timestamp(v.published_at)}</small></div>}
                                 </td>
                                 <td>
                                   <div className="row gap wrap">
@@ -5728,9 +5741,10 @@ function App() {
                 <h3>Assessments and resources</h3>
                 {data.attempts.slice(0, 5).map((a) => <div className="row between gap" key={a.id}>
                   <span>{tests.find((t) => t.id === a.test_id)?.title || "Assessment"}</span>
+                  <small>{a.submitted ? "Submitted" : "Started"} {timestamp(a.submitted || a.started)}</small>
                   {a.submitted ? <button className="text-btn" onClick={() => viewResult(a.id)}>View result</button> : a.retry_status && <Badge>Retry {a.retry_status}</Badge>}
                 </div>)}
-                {[...data.content].filter((c) => ["notes", "slides", "guide", "image"].includes(c.kind)).sort((a, b) => String(b.created).localeCompare(String(a.created))).slice(0, 4).map((c) => <div key={c.id}><button className="text-btn" onClick={() => openResource(c)}>{c.title}</button></div>)}
+                {[...data.content].filter((c) => ["notes", "slides", "guide", "image"].includes(c.kind)).sort((a, b) => String(b.created).localeCompare(String(a.created))).slice(0, 4).map((c) => <div key={c.id}><button className="text-btn" onClick={() => openResource(c)}>{c.title}</button> <ResourceTime item={c} /></div>)}
               </div>}
               {adminMode && <button className="text-btn" onClick={() => { setModal(null); navigateAdmin("reports"); }}>Review results and retry requests</button>}
               {data?.submissions
@@ -5816,6 +5830,7 @@ function AssessmentPreviewModal({
           <b>{totalMarks} pts total</b>
         </div>
         <h3 style={{ fontSize: "18px", marginTop: "12px" }}>{item.title}</h3>
+        <ResourceTime item={item} />
         <p style={{ marginBottom: "14px" }}>
           <b>Batch:</b> {batchLabel} · <b>Unlocks after:</b> Topic{" "}
           {item.topic_order} · <b>Duration:</b> {item.duration} min ·{" "}
@@ -7312,6 +7327,8 @@ function Result({ result: r, onRefresh, onPerformance }) {
           <small> / {r.total || 100} pts</small>
         </div>
         <h3>Diagnostic Coaching &amp; Points Breakdown</h3>
+        {r.started && <div><small>Started {timestamp(r.started)}</small></div>}
+        {r.submitted && <div><small>Submitted {timestamp(r.submitted)}</small></div>}
         <p>
           {r.score} / {r.total} marks ({r.score} / {r.total || 100} pts){" "}
           {r.grading_status !== "complete" && r.questions.some(written)
